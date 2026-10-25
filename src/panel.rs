@@ -4780,9 +4780,10 @@ fn switcher_fade(switcher: &Rc<Switcher>, showing: bool) {
             return glib::ControlFlow::Break;
         }
         let t = (start.elapsed().as_secs_f64() / SWITCH_FADE.as_secs_f64()).clamp(0.0, 1.0);
-        // The same curve as the question's plate: an opacity wants to move at a
-        // visible rate for the whole phase, not sit still and then arrive.
-        owned.canvas.set_opacity(from + (to - from) * ease_in_out(t));
+        // Linear: the grid arrives at a constant rate. A curve on a thing this
+        // brief is a curve nobody reads, and it spends the first frames moving
+        // slower than the key did.
+        owned.canvas.set_opacity(from + (to - from) * t);
         if t >= 1.0 {
             owned.canvas.set_opacity(to);
             if !showing {
