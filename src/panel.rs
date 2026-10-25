@@ -218,6 +218,12 @@ const SWITCH_GAP: i32 = 10;
 const SWITCH_PAD: i32 = 12;
 /// How close to the screen's edge a row of cards may come.
 const SWITCH_EDGE: i32 = 64;
+/// How long the grid takes to come up or go away.
+///
+/// Shorter than a menu's: Alt+Tab is answered at the speed of the key, and the
+/// cards are only useful once they are readable, so a long arrival is a delay
+/// in the way of the thing the key asked for.
+const SWITCH_FADE: Duration = Duration::from_millis(120);
 
 /// How often an open menu asks for fresh previews, so a window that is animating
 /// or playing video reads as live rather than frozen.
@@ -4411,16 +4417,18 @@ struct SwitchCard {
 /// card per open window and the selected one outlined.
 ///
 /// It never takes the keyboard: the compositor reads the keys that step it, and
-/// this is only what those keys look like. Nor does it fade: the point of it is
-/// to be read while a key is held, and an arrival animation would be a delay
-/// between the key and the answer.
+/// this is only what those keys look like. It fades in and out like the panel's
+/// other surfaces — on the canvas, never on the window, because the window is
+/// the whole output and fading it would damage every pixel of it on every tick.
 struct Switcher {
     window: gtk4::Window,
     canvas: DrawingArea,
     /// Where the cards' close and focus requests go.
     stream: Channel,
-    /// Whether the grid is on screen.
+    /// Whether the grid is up, or on its way in or out.
     shown: Cell<bool>,
+    /// Bumped by every fade, so only the newest one touches the opacity.
+    fade_token: Cell<u64>,
     /// The window the cards are currently pointing at.
     selected: Cell<u64>,
     /// Where the pointer is, in the grid's coordinates.
@@ -4463,6 +4471,7 @@ fn build_switcher(app: &Application, monitor: &gdk::Monitor, stream: Channel) ->
         stream,
         canvas: canvas.clone(),
         shown: Cell::new(false),
+        fade_token: Cell::new(0),
         selected: Cell::new(0),
         pointer: Cell::new(None),
         cards: RefCell::new(Vec::new()),
@@ -4673,6 +4682,11 @@ fn switcher_show(
 
     switcher.selected.set(selected);
     if !switcher.shown.get() {
+        // Nothing to show only when the window is genuinely new: a grid caught
+        // on its way out turns around from where it is rather than blinking.
+        if !switcher.window.is_visible() {
+            switcher.canvas.set_opacity(0.0);
+        }
         // The surface is hidden between uses, so this is where the monitor takes
         // effect: the screen the window that had the focus is on.
         if let Some(display) = gdk::Display::default()
@@ -4682,6 +4696,7 @@ fn switcher_show(
         }
         switcher.shown.set(true);
         switcher.window.present();
+        switcher_fade(switcher, true);
     }
     switcher.canvas.queue_draw();
     switcher_refresh(switcher, channel);
@@ -4744,7 +4759,39 @@ fn switcher_hide(switcher: &Rc<Switcher>) {
         return;
     }
     switcher.shown.set(false);
-    switcher.window.set_visible(false);
+    switcher_fade(switcher, false);
+}
+
+/// Fade the grid in or out.
+///
+/// The canvas, not the window: the window is the whole output, and its opacity
+/// would damage every pixel of it on every tick — the same mistake the panel's
+/// dialog used to make. The canvas is the grid's own rectangle, and the cards
+/// are the only thing on it that changes.
+fn switcher_fade(switcher: &Rc<Switcher>, showing: bool) {
+    let token = switcher.fade_token.get().wrapping_add(1);
+    switcher.fade_token.set(token);
+    let owned = switcher.clone();
+    let start = Instant::now();
+    let from = switcher.canvas.opacity();
+    let to = if showing { 1.0 } else { 0.0 };
+    glib::timeout_add_local(Duration::from_millis(16), move || {
+        if owned.fade_token.get() != token {
+            return glib::ControlFlow::Break;
+        }
+        let t = (start.elapsed().as_secs_f64() / SWITCH_FADE.as_secs_f64()).clamp(0.0, 1.0);
+        // The same curve as the question's plate: an opacity wants to move at a
+        // visible rate for the whole phase, not sit still and then arrive.
+        owned.canvas.set_opacity(from + (to - from) * ease_in_out(t));
+        if t >= 1.0 {
+            owned.canvas.set_opacity(to);
+            if !showing {
+                owned.window.set_visible(false);
+            }
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 fn switcher_set_image(
