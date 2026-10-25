@@ -374,9 +374,14 @@ struct Frame {
     /// How much of it the kernel has already taken. Only the front frame is ever
     /// partial.
     written: usize,
-    /// Whether this frame carries pixels, which decides whether a newer window list may
-    /// discard it.
-    is_image: bool,
+    /// Whether this frame is a window list, and so is superseded by a newer one.
+    ///
+    /// Only the list. A preview is superseded by nothing — the panel asked for
+    /// those pixels — and an ordinary request (`switch_end`, `close`, `force`)
+    /// is not stale because a window moved. Treating every text frame as
+    /// supersedable threw away requests that arrived just before the snapshot
+    /// they changed, which is exactly when they matter.
+    supersedes: bool,
 }
 
 impl FrameWriter {
@@ -400,24 +405,25 @@ impl FrameWriter {
 
     /// Queue a preview frame at the back.
     pub fn push_image(&mut self, bytes: Vec<u8>) {
-        self.push_back(bytes, true);
+        self.push_back(bytes, false);
     }
 
-    fn push_back(&mut self, bytes: Vec<u8>, is_image: bool) {
+    fn push_back(&mut self, bytes: Vec<u8>, supersedes: bool) {
         self.queued += bytes.len();
         self.pending.push_back(Frame {
             bytes,
             written: 0,
-            is_image,
+            supersedes,
         });
     }
 
     /// Queue a frame ahead of everything not yet partly transmitted, superseding it.
     ///
-    /// Used for the window list, which is what the panel needs in order to stay usable
-    /// at all: a preview it has not been sent yet is stale the moment a window moves,
-    /// and an older window list is stale the moment this one exists. So everything still
-    /// queued goes, and the frame that supersedes it goes first.
+    /// Used for the window list, which is what the panel needs in order to stay
+    /// usable at all: an older window list is stale the moment this one exists,
+    /// so any still queued goes and the new one takes its place. Nothing else
+    /// queued is touched: a preview has been paid for, and a request queued a
+    /// moment ago is not stale because a window moved.
     ///
     /// "Ahead of everything" is the subtlety. The frame at the front may already be part
     /// way into the socket, and its remaining bytes are owed to the reader, so the new
@@ -425,21 +431,14 @@ impl FrameWriter {
     /// emit the tail of one frame between the head of another and its own body — the
     /// stream corruption the length prefix exists to make impossible.
     pub fn push_priority(&mut self, message: &str) {
-        // Only *text* is superseded. A queued preview used to be dropped here too, on the
-        // reasoning that it was stale the moment a window moved — but the sender had
-        // already recorded that window as previewed, so the frame was thrown away and
-        // never asked for again. The cell then stayed blank for as long as the menu stayed
-        // open, which is exactly the "the previews never appear" symptom. A preview that
-        // is genuinely too far behind is bounded by the backlog check where it is queued,
-        // and a stale one is replaced by the next one a moment later anyway.
-        self.drop_queued(|frame| !frame.is_image);
+        self.drop_queued(|frame| frame.supersedes);
         let bytes = encode_text(message);
         self.queued += bytes.len();
         let position = usize::from(self.pending.front().is_some_and(|f| f.written > 0));
         self.pending.insert(position, Frame {
             bytes,
             written: 0,
-            is_image: false,
+            supersedes: true,
         });
     }
 
@@ -757,11 +756,11 @@ mod tests {
         let mut writer = FrameWriter::new();
         writer.push_image(encode_image(1, 4, 4, &pixels).unwrap());
         writer.push_image(encode_image(2, 4, 4, &pixels).unwrap());
-        writer.push_text("list\t0");
 
         let whole = writer.next_chunk().unwrap().len();
         // Only one byte of the first frame reached the kernel.
         writer.advance(1);
+        writer.push_priority("list\t0");
 
         writer.push_priority("list\t1");
         // The image at the front is still there, mid-transmission — one byte of it already
@@ -772,15 +771,46 @@ mod tests {
         let second = encode_image(2, 4, 4, &pixels).unwrap();
         assert_eq!(
             writer.queued(),
-            // The rest of the first image, the preview behind it, and the new window list
-            // in front of both.
-            first.len() - 1 + second.len() + encode_text("list\t1").len()
+            // The rest of the first image, the new window list, and the preview behind it.
+            first.len() - 1 + encode_text("list\t1").len() + second.len()
         );
         assert_eq!(
             writer.next_chunk().unwrap().len(),
             whole - 1,
             "the partly-transmitted frame was dropped"
         );
+    }
+
+    #[test]
+    fn a_window_list_does_not_throw_away_requests_queued_before_it() {
+        // The bug this is for: a `switch_end` sent as Alt came up was dropped by
+        // the snapshot that the focus change itself produced, so the cards stayed
+        // on screen. A request is not stale because a window moved; only an older
+        // window list is.
+        let mut writer = FrameWriter::new();
+        writer.push_text("switch_end");
+        writer.push_text("force");
+        writer.push_priority("list\t0");
+        writer.push_priority("list\t1");
+
+        let mut wire = Vec::new();
+        while let Some(chunk) = writer.next_chunk() {
+            let taken = chunk.len();
+            wire.extend_from_slice(chunk);
+            writer.advance(taken);
+        }
+        let mut reader = FrameReader::new();
+        reader.feed(&wire);
+        let mut got = Vec::new();
+        while let Some(frame) = reader.next_frame() {
+            got.push(frame.expect("a stream this writer produced is readable"));
+        }
+        assert_eq!(got.len(), 3, "a request was dropped with the old lists");
+        assert!(got.contains(&b"switch_end".to_vec()));
+        assert!(got.contains(&b"force".to_vec()));
+        // The older list went; the newer one is the list the panel reads.
+        assert!(got.contains(&b"list\t1".to_vec()));
+        assert!(!got.contains(&b"list\t0".to_vec()));
     }
 
     #[test]
