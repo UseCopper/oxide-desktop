@@ -18,7 +18,7 @@ use smithay::{
         self, Axis, AxisSource, Device, DeviceCapability, Event, InputBackend, InputEvent, InputTime,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
-    desktop::{WindowSurfaceType, layer_map_for_output},
+    desktop::{WindowSurfaceType, layer_map_for_output, space::SpaceElement},
     input::{
         keyboard::{FilterResult, Keysym, ModifiersState, keysyms as xkb},
         pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, MotionEvent},
@@ -278,19 +278,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// Show the panel the cards, or update which one is highlighted.
     ///
     /// The compositor owns the order (it is the z-order, and the panel has no
-    /// idea what that is), so the whole list goes with every step. It is small:
-    /// one number per open window.
+    /// idea what that is), so the whole list goes with every step: each window's
+    /// id and shape, which is all the panel needs to draw its card.
     fn show_switcher(&mut self, switcher: &WindowSwitcher) {
         let selected = switcher
             .windows
             .get(switcher.index)
             .map(|window| self.panel_id(window))
             .unwrap_or(0);
-        let ids: Vec<u64> = switcher
-            .windows
-            .iter()
-            .map(|window| self.panel_id(window))
-            .collect();
         // The screen the question is asked on is the one the window that had the
         // focus is on, not whichever one the cards would land on by default.
         let (x, y, width, height) = switcher
@@ -310,9 +305,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             })
             .unwrap_or((0, 0, 0, 0));
         let mut message = format!("switch\t{x}\t{y}\t{width}\t{height}\t{selected}");
-        for id in ids {
-            message.push('\t');
-            message.push_str(&id.to_string());
+        for window in &switcher.windows {
+            let id = self.panel_id(window);
+            // The decorated size is the shape of the picture the card will get;
+            // without it the panel could only draw boxes of one size.
+            let size = window.geometry().size;
+            message.push_str(&format!("\t{id}\t{}\t{}", size.w, size.h));
         }
         if let Some(panel) = self.panel_ipc.as_mut() {
             panel.send_message(&message);

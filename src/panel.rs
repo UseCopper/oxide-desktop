@@ -205,23 +205,19 @@ const PREVIEW_TARGET: (i32, i32) = (PREVIEW_MAX_CELL, PREVIEW_HEIGHT);
 const WANTED: u8 = 1;
 const REFRESH: u8 = 0;
 
-/// Alt+Tab's cards: one size for every window, laid out as a grid in the middle
-/// of the screen.
-///
-/// Fixed rather than following each window's shape like the menu's row: the
-/// cards are a grid, and a grid whose cells have different widths is not one.
-const SWITCH_CARD_WIDTH: i32 = 208;
+/// Alt+Tab's cards: one height, and each card's width following its own
+/// window's shape — a wide window makes a wide card, a portrait one a narrow
+/// card. A row of identical boxes was wasted space on every window that was not
+/// average, and the thumbnail inside was letterboxed into it.
 const SWITCH_PREVIEW_HEIGHT: i32 = 124;
-/// The most cards in one row; more windows wrap into another row.
-const SWITCH_COLUMNS: usize = 5;
+/// The bounds that keep a card useful: narrower than this has no room for a
+/// title, wider than this lets one window fill the screen.
+const SWITCH_MIN_WIDTH: i32 = 140;
+const SWITCH_MAX_WIDTH: i32 = 340;
 const SWITCH_GAP: i32 = 10;
 const SWITCH_PAD: i32 = 12;
-/// What the compositor is asked to fit a switch preview into: the cell's body,
-/// inside the border and below the titlebar.
-const SWITCH_TARGET: (i32, i32) = (
-    SWITCH_CARD_WIDTH - CELL_BORDER * 2,
-    SWITCH_PREVIEW_HEIGHT,
-);
+/// How close to the screen's edge a row of cards may come.
+const SWITCH_EDGE: i32 = 64;
 
 /// How often an open menu asks for fresh previews, so a window that is animating
 /// or playing video reads as live rather than frozen.
@@ -4400,11 +4396,14 @@ fn dialog_fade_plate(dialog: &Rc<Dialog>, showing: bool) {
     });
 }
 
-/// A card in the Alt+Tab grid: which window it is, what to call it, and its
-/// picture once the compositor has sent one.
+/// A card in the Alt+Tab grid: which window it is, what to call it, the shape
+/// that decides how big the card is, and its picture once the compositor has
+/// sent one.
 struct SwitchCard {
     id: u64,
     title: String,
+    /// The window's decorated size, which is the shape of its picture.
+    size: (i32, i32),
     preview: Option<Preview>,
 }
 
@@ -4472,27 +4471,85 @@ fn build_switcher(app: &Application, monitor: &gdk::Monitor) -> Rc<Switcher> {
     switcher
 }
 
-/// Where the cards go, and how big the grid is.
-fn switch_layout(count: usize) -> (Vec<Rect>, i32, i32) {
-    let columns = count.clamp(1, SWITCH_COLUMNS);
-    let rows = count.div_ceil(columns);
-    let card_height = TITLEBAR_HEIGHT + CELL_BORDER + SWITCH_PREVIEW_HEIGHT;
-    let mut cells = Vec::with_capacity(count);
-    for index in 0..count {
-        let column = (index % columns) as i32;
-        let row = (index / columns) as i32;
-        cells.push(Rect {
-            x: SWITCH_PAD + column * (SWITCH_CARD_WIDTH + SWITCH_GAP),
-            y: SWITCH_PAD + row * (card_height + SWITCH_GAP),
-            width: SWITCH_CARD_WIDTH,
-            height: card_height,
-        });
+/// How wide a card is for a window of this shape.
+///
+/// The same rule as the preview menu's row — one height for every picture, the
+/// width from the window's own aspect at that height — with a floor and a
+/// ceiling so a letterbox-shaped window still has room for a title and a very
+/// wide one cannot fill the screen by itself.
+fn switch_card_width(width: i32, height: i32) -> i32 {
+    if width <= 0 || height <= 0 {
+        return SWITCH_MIN_WIDTH;
     }
-    let width =
-        SWITCH_PAD * 2 + columns as i32 * SWITCH_CARD_WIDTH + (columns as i32 - 1) * SWITCH_GAP;
-    let height =
-        SWITCH_PAD * 2 + rows as i32 * card_height + (rows as i32 - 1) * SWITCH_GAP;
-    (cells, width, height)
+    let fitted =
+        (f64::from(width) * f64::from(SWITCH_PREVIEW_HEIGHT) / f64::from(height)).round() as i32;
+    fitted.clamp(SWITCH_MIN_WIDTH, SWITCH_MAX_WIDTH)
+}
+
+/// Lay the cards out in rows that each fit `room`, and size the grid to them.
+///
+/// Every card is as wide as its own picture: they are packed into a row until
+/// the next one would not fit, then the row starts again below. Each row is
+/// centred on the widest one, so the grid reads as a block rather than as a
+/// ragged left edge.
+fn switch_layout(sizes: &[(i32, i32)], room: i32) -> (Vec<Rect>, i32, i32) {
+    let card_height = TITLEBAR_HEIGHT + CELL_BORDER + SWITCH_PREVIEW_HEIGHT;
+    let content_room = (room - SWITCH_PAD * 2).max(SWITCH_MIN_WIDTH);
+    let widths: Vec<i32> = sizes
+        .iter()
+        .map(|(width, height)| switch_card_width(*width, *height))
+        .collect();
+
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row: Vec<usize> = Vec::new();
+    let mut row_width = 0;
+    for (index, width) in widths.iter().enumerate() {
+        let added = if row.is_empty() {
+            *width
+        } else {
+            SWITCH_GAP + *width
+        };
+        if !row.is_empty() && row_width + added > content_room {
+            rows.push(std::mem::take(&mut row));
+            row.push(index);
+            row_width = *width;
+        } else {
+            row.push(index);
+            row_width += added;
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+
+    let row_width = |row: &[usize]| {
+        row.iter().map(|index| widths[*index]).sum::<i32>()
+            + SWITCH_GAP * (row.len() as i32 - 1)
+    };
+    let grid = rows.iter().map(|row| row_width(row)).max().unwrap_or(0);
+    let row_count = rows.len() as i32;
+    let height = if row_count == 0 {
+        SWITCH_PAD * 2
+    } else {
+        SWITCH_PAD * 2 + row_count * card_height + (row_count - 1) * SWITCH_GAP
+    };
+
+    let mut cells = vec![Rect::default(); sizes.len()];
+    let mut y = SWITCH_PAD;
+    for row in &rows {
+        let mut x = SWITCH_PAD + (grid - row_width(row)) / 2;
+        for index in row {
+            cells[*index] = Rect {
+                x,
+                y,
+                width: widths[*index],
+                height: card_height,
+            };
+            x += widths[*index] + SWITCH_GAP;
+        }
+        y += card_height + SWITCH_GAP;
+    }
+    (cells, grid + SWITCH_PAD * 2, height)
 }
 
 /// Show the cards for the windows the compositor named, or move the highlight.
@@ -4506,17 +4563,23 @@ fn switcher_show(
     windows: &[WindowInfo],
     output: (i32, i32, i32, i32),
     selected: u64,
-    order: &[u64],
+    order: &[(u64, i32, i32)],
     channel: &Channel,
 ) {
     let same = {
         let cards = switcher.cards.borrow();
-        cards.len() == order.len() && cards.iter().zip(order).all(|(card, id)| card.id == *id)
+        cards.len() == order.len()
+            && cards
+                .iter()
+                .zip(order)
+                .all(|(card, (id, width, height))| {
+                    card.id == *id && card.size == (*width, *height)
+                })
     };
     if !same {
         let cards: Vec<SwitchCard> = order
             .iter()
-            .map(|id| {
+            .map(|(id, width, height)| {
                 let title = windows
                     .iter()
                     .find(|info| info.id == *id)
@@ -4525,11 +4588,21 @@ fn switcher_show(
                 SwitchCard {
                     id: *id,
                     title,
+                    size: (*width, *height),
                     preview: None,
                 }
             })
             .collect();
-        let (layout, width, height) = switch_layout(cards.len());
+        // Never wider than the screen it is on, with room to breathe at the
+        // edges. An output the compositor could not name falls back to a plain
+        // 1400: the cards wrap somewhere sensible either way.
+        let room = if output.2 > 0 {
+            output.2 - SWITCH_EDGE * 2
+        } else {
+            1400
+        };
+        let sizes: Vec<(i32, i32)> = cards.iter().map(|card| card.size).collect();
+        let (layout, width, height) = switch_layout(&sizes, room);
         switcher.canvas.set_content_width(width);
         switcher.canvas.set_content_height(height);
         *switcher.layout.borrow_mut() = layout;
@@ -4550,33 +4623,37 @@ fn switcher_show(
     }
     switcher.canvas.queue_draw();
 
-    let missing: Vec<u64> = switcher
-        .cards
-        .borrow()
+    let cards = switcher.cards.borrow();
+    let missing: Vec<(u64, i32)> = cards
         .iter()
         .filter(|card| card.preview.is_none())
-        .map(|card| card.id)
+        .map(|card| (card.id, switch_card_width(card.size.0, card.size.1)))
         .collect();
-    let stale: Vec<u64> = switcher
-        .cards
-        .borrow()
+    let stale: Vec<(u64, i32)> = cards
         .iter()
         .filter(|card| card.preview.is_some())
-        .map(|card| card.id)
+        .map(|card| (card.id, switch_card_width(card.size.0, card.size.1)))
         .collect();
-    for id in missing {
+    drop(cards);
+    for (id, width) in missing {
         channel.send(&format!(
             "preview\t{}\t{}\t{}\t{}",
-            id, SWITCH_TARGET.0, SWITCH_TARGET.1, WANTED
+            id,
+            (width - CELL_BORDER * 2).max(1),
+            SWITCH_PREVIEW_HEIGHT,
+            WANTED
         ));
     }
     // What is already here is asked to keep up rather than to be rendered
     // again: a window playing video should not be shown frozen for as long as
     // the cards are up.
-    for id in stale {
+    for (id, width) in stale {
         channel.send(&format!(
             "preview\t{}\t{}\t{}\t{}",
-            id, SWITCH_TARGET.0, SWITCH_TARGET.1, REFRESH
+            id,
+            (width - CELL_BORDER * 2).max(1),
+            SWITCH_PREVIEW_HEIGHT,
+            REFRESH
         ));
     }
 }
@@ -6652,7 +6729,9 @@ enum PanelEvent {
         /// panel matches it against GDK's monitors.
         output: (i32, i32, i32, i32),
         selected: u64,
-        order: Vec<u64>,
+        /// Each window's id, width and height. The size is the window's
+        /// decorated one, and is what the card's proportions come from.
+        order: Vec<(u64, i32, i32)>,
     },
     /// Alt was let go, or Escape was pressed: take the cards down.
     SwitchEnd,
@@ -9458,11 +9537,12 @@ fn parse_snapshot(fields: &[String]) -> Option<Vec<WindowInfo>> {
     Some(windows)
 }
 
-/// `switch\t<x>\t<y>\t<w>\t<h>\t<selected>\t<id>...`.
+/// `switch\t<x>\t<y>\t<w>\t<h>\t<selected>\t<id>\t<width>\t<height>...`.
 ///
 /// The output is the compositor's logical layout of the screen the window that
-/// had the focus is on; the ids are the windows in the order the cards should be
-/// drawn, which is the compositor's z-order, most recent first.
+/// had the focus is on; the rest are the windows in the order the cards should
+/// be drawn — the compositor's z-order, most recent first — each with the shape
+/// its card takes.
 fn parse_switch(fields: &[String]) -> Option<PanelEvent> {
     let [_, x, y, width, height, selected, order @ ..] = fields else {
         return None;
@@ -9474,9 +9554,18 @@ fn parse_switch(fields: &[String]) -> Option<PanelEvent> {
         height.parse().ok()?,
     );
     let selected = selected.parse().ok()?;
-    let order: Vec<u64> = order
-        .iter()
-        .filter_map(|field| field.parse().ok())
+    if order.is_empty() || order.len() % 3 != 0 {
+        return None;
+    }
+    let order: Vec<(u64, i32, i32)> = order
+        .chunks_exact(3)
+        .filter_map(|window| {
+            Some((
+                window[0].parse().ok()?,
+                window[1].parse().ok()?,
+                window[2].parse().ok()?,
+            ))
+        })
         .collect();
     if order.is_empty() {
         return None;
@@ -12346,10 +12435,11 @@ mod tests {
 
     #[test]
     fn the_switch_message_names_its_screen_and_its_windows() {
-        let fields: Vec<String> = "switch\t1920\t0\t2560\t1440\t7\t7\t9\t11"
-            .split('\t')
-            .map(str::to_string)
-            .collect();
+        let fields: Vec<String> =
+            "switch\t1920\t0\t2560\t1440\t7\t7\t800\t600\t9\t1920\t1080"
+                .split('\t')
+                .map(str::to_string)
+                .collect();
         match parse_switch(&fields) {
             Some(PanelEvent::Switch {
                 output,
@@ -12358,35 +12448,50 @@ mod tests {
             }) => {
                 assert_eq!(output, (1920, 0, 2560, 1440));
                 assert_eq!(selected, 7);
-                assert_eq!(order, vec![7, 9, 11]);
+                assert_eq!(order, vec![(7, 800, 600), (9, 1920, 1080)]);
             }
             other => panic!("{other:?}"),
         }
-        // A message with no windows is not a grid.
-        let none: Vec<String> = "switch\t0\t0\t1920\t1080\t1"
-            .split('\t')
-            .map(str::to_string)
-            .collect();
-        assert!(parse_switch(&none).is_none());
+        // A message with no windows, or one cut off mid-shape, is not a grid.
+        for none in [
+            "switch\t0\t0\t1920\t1080\t1",
+            "switch\t0\t0\t1920\t1080\t1\t7\t800",
+        ] {
+            let fields: Vec<String> = none.split('\t').map(str::to_string).collect();
+            assert!(parse_switch(&fields).is_none());
+        }
     }
 
     #[test]
-    fn the_switch_grid_wraps_onto_another_row() {
-        let (cells, width, height) = switch_layout(1);
+    fn switch_cards_take_their_own_shape_and_wrap_across_screens() {
+        let card_height = TITLEBAR_HEIGHT + CELL_BORDER + SWITCH_PREVIEW_HEIGHT;
+        let (cells, width, height) = switch_layout(&[(1600, 900)], 4000);
         assert_eq!(cells.len(), 1);
         assert_eq!((cells[0].x, cells[0].y), (SWITCH_PAD, SWITCH_PAD));
-        let card_height = TITLEBAR_HEIGHT + CELL_BORDER + SWITCH_PREVIEW_HEIGHT;
         assert_eq!(height, SWITCH_PAD * 2 + card_height);
-        assert_eq!(width, SWITCH_PAD * 2 + SWITCH_CARD_WIDTH);
+        // 16:9 at the preview height, not a fixed 208.
+        assert_eq!(cells[0].width, 220);
+        assert_eq!(width, SWITCH_PAD * 2 + 220);
 
-        // One past a full row starts a second one at the same left edge.
-        let (cells, _, height) = switch_layout(SWITCH_COLUMNS + 1);
-        assert_eq!(cells.len(), SWITCH_COLUMNS + 1);
-        assert_eq!(cells[SWITCH_COLUMNS].x, SWITCH_PAD);
+        // A wide window and a portrait one are different widths; the portrait
+        // one stops at the floor so its title still has room.
+        let (cells, _, _) = switch_layout(&[(1600, 900), (900, 1600)], 4000);
+        assert_eq!(cells[0].width, 220);
+        assert_eq!(cells[1].width, SWITCH_MIN_WIDTH);
+        assert_eq!(cells[0].y, cells[1].y);
+
+        // Narrow room wraps the third card onto a second row, and each row is
+        // centred on the widest one rather than sharing a left edge.
+        let (cells, width, height) = switch_layout(&[(1600, 900), (900, 1600), (1600, 900)], 400);
+        let row = 220 + SWITCH_GAP + SWITCH_MIN_WIDTH;
+        assert_eq!(cells[0].y, SWITCH_PAD);
         assert_eq!(
-            cells[SWITCH_COLUMNS].y,
-            SWITCH_PAD + card_height + SWITCH_GAP
+            cells[2].y,
+            SWITCH_PAD + card_height + SWITCH_GAP,
+            "the third card did not wrap"
         );
+        assert_eq!(cells[2].x, SWITCH_PAD + (row - 220) / 2);
+        assert_eq!(width, SWITCH_PAD * 2 + row);
         assert_eq!(height, SWITCH_PAD * 2 + 2 * card_height + SWITCH_GAP);
     }
 }
