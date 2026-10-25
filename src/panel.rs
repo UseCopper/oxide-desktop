@@ -26,7 +26,7 @@ use gtk4_layer_shell::{Edge, Layer, LayerShell};
 
 use crate::panel_proto;
 
-const PANEL_HEIGHT: i32 = 40;
+pub(crate) const PANEL_HEIGHT: i32 = 40;
 /// Each app is a 1:1 square.
 const SQUARE_SIZE: i32 = 36;
 /// The gap between one square and the next: the row box's own spacing.
@@ -6805,6 +6805,59 @@ button.dialog-button.dialog-confirm:disabled {{
     border-color: rgba(255, 255, 255, {cell_edge_a});
     color: rgba(232, 232, 232, 0.4);
 }}
+/* A notification is one of the panel's plates, with the app's mark, what it
+   says, and the answers it offers. It reads as the same object as the menus
+   because it is the same object: the same fill, edge and radius. */
+.notifications {{
+    background-color: transparent;
+}}
+.notification {{
+    padding: 10px 12px;
+    background-color: rgba({panel_r}, {panel_g}, {panel_b}, 0.95);
+    border: 1px solid rgba(255, 255, 255, {cell_edge_a});
+    border-radius: {menu_radius}px;
+}}
+/* A critical one says so at its edge; the fill stays the panel's. */
+.notification.critical {{
+    border-color: rgba({r}, {g}, {b}, 0.8);
+}}
+.notification-app {{
+    color: rgba(232, 232, 232, 0.6);
+    font-size: 11px;
+}}
+.notification-summary {{
+    color: #e8e8e8;
+    font-weight: 600;
+}}
+.notification-body {{
+    color: rgba(232, 232, 232, 0.85);
+}}
+button.notification-close {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 2px;
+    min-width: 0;
+    min-height: 0;
+    color: rgba(232, 232, 232, 0.7);
+}}
+button.notification-close:hover {{
+    background-color: rgba(255, 255, 255, {task_hover});
+    border-radius: {cell_radius}px;
+}}
+button.notification-action {{
+    background-color: rgba(255, 255, 255, {cell_fill_a});
+    background-image: none;
+    border: 1px solid rgba(255, 255, 255, {cell_edge_a});
+    border-radius: {cell_radius}px;
+    color: #e8e8e8;
+    padding: 4px 10px;
+    font-weight: 500;
+}}
+button.notification-action:hover {{
+    background-color: rgba(255, 255, 255, {task_hover});
+}}
 "
     )
 }
@@ -7131,6 +7184,8 @@ fn build_ui(app: &Application, socket: Option<Rc<UnixStream>>) {
     // about — and cannot be missed by.
     let channel = Channel::new(socket.clone());
     let (bar, bar_row, tasks) = build_bar_window(app, &monitor);
+    // The session's notifications: the name and the cards under the bar.
+    crate::notifications::install(app, &monitor);
     // The same handle, not a copy of the socket: a reconnect is then a single assignment
     // and there is no second place where a menu can still be holding the connection that
     // just died. The context menu used to be given its own, and nothing ever set it, so

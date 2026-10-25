@@ -18,6 +18,7 @@ pub mod input_handler;
 pub mod libei;
 pub mod output;
 pub mod panel;
+pub mod notifications;
 pub mod panel_conf;
 pub mod panel_ipc;
 pub mod panel_proto;
