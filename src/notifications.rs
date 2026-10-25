@@ -118,10 +118,21 @@ struct Notifier {
 
 /// Take the notification name and start showing what arrives.
 ///
-/// The name is owned with `REPLACE`, so this can take over from a daemon that
-/// allows it — the panel is the session's shell, and a notification daemon
-/// left over from something else is not more entitled to the name than it is.
+/// The name is only taken if the session has no notification daemon. A GNOME
+/// or KDE session already has one, and a panel running inside it — as this one
+/// does when the compositor is nested for testing — is a guest, not the shell:
+/// taking notifications away from the session that owns the screen would be
+/// the wrong answer even where the bus would allow it. If the name is free we
+/// own it, allow ourselves to be replaced, and queue if someone arrives later.
 pub fn install(app: &gtk4::Application, monitor: &gdk::Monitor) {
+    let connection = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        Ok(connection) => connection,
+        Err(err) => {
+            tracing::info!(%err, "notifications: no session bus; notifications are off");
+            return;
+        }
+    };
+
     let window = gtk4::Window::builder()
         .application(app)
         .decorated(false)
@@ -156,24 +167,51 @@ pub fn install(app: &gtk4::Application, monitor: &gdk::Monitor) {
         active: RefCell::new(Vec::new()),
     });
 
+    if let Some(owner) = name_owner(&connection) {
+        tracing::info!(
+            %owner,
+            "notifications: another daemon owns the name; leaving the session's notifications to it"
+        );
+        return;
+    }
+    notifier.register(&connection);
+
     let acquired = notifier.clone();
     let lost = notifier.clone();
-    gio::bus_own_name(
-        gio::BusType::Session,
+    gio::bus_own_name_on_connection(
+        &connection,
         NAME,
-        gio::BusNameOwnerFlags::ALLOW_REPLACEMENT | gio::BusNameOwnerFlags::REPLACE,
-        move |connection, _name| {
-            acquired.register(&connection);
-        },
-        |_, _| tracing::info!("notifications: the name is ours"),
+        gio::BusNameOwnerFlags::ALLOW_REPLACEMENT,
         move |connection, _| {
-            // The connection survives a lost name when the loss is a replacement;
-            // keeping it means the registration (and our signals) still work if
-            // the name comes back without a new bus connection.
-            lost.connection.replace(connection);
-            tracing::warn!("notifications: the name was taken or the bus went away");
+            acquired.connection.replace(Some(connection));
+            tracing::info!("notifications: the name is ours");
+        },
+        move |_, _| {
+            // Either a newer daemon replaced us (allowed above) or the bus went
+            // away. Either way the cards are no longer the session's to show.
+            lost.connection.replace(None);
+            tracing::info!("notifications: the name is not ours any more");
         },
     );
+}
+
+/// Which connection currently owns the notification name, if any.
+fn name_owner(connection: &gio::DBusConnection) -> Option<String> {
+    let reply = connection
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            Some(&(NAME,).to_variant()),
+            Some(glib::VariantTy::new("(s)").ok()?),
+            gio::DBusCallFlags::NONE,
+            500,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    let (owner,): (String,) = reply.get()?;
+    Some(owner)
 }
 
 impl Notifier {
