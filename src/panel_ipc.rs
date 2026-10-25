@@ -725,7 +725,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
         for message in messages {
             match message {
-                PanelMessage::Focus(id) => self.focus_panel_window(id),
+                PanelMessage::Focus(id) => {
+                    // A click on a card is a decision: the grid is over, and
+                    // that is the window. (The panel has taken itself down; the
+                    // end message is for any other way focus can be asked for
+                    // while the cards are up.)
+                    if self.switcher.take().is_some() {
+                        self.hide_switcher();
+                    }
+                    self.focus_panel_window(id);
+                }
                 PanelMessage::Close(id) => self.close_panel_window(id),
                 PanelMessage::Launch(id) => self.launch_app(&id),
                 PanelMessage::Logout => self.begin_session_end(EndSession::Logout),

@@ -4417,10 +4417,14 @@ struct SwitchCard {
 struct Switcher {
     window: gtk4::Window,
     canvas: DrawingArea,
+    /// Where the cards' close and focus requests go.
+    stream: Channel,
     /// Whether the grid is on screen.
     shown: Cell<bool>,
     /// The window the cards are currently pointing at.
     selected: Cell<u64>,
+    /// Where the pointer is, in the grid's coordinates.
+    pointer: Cell<Option<(f64, f64)>>,
     /// The cards, in the compositor's order.
     cards: RefCell<Vec<SwitchCard>>,
     /// Where each card is drawn, kept for the painter and for the size the
@@ -4428,7 +4432,7 @@ struct Switcher {
     layout: RefCell<Vec<Rect>>,
 }
 
-fn build_switcher(app: &Application, monitor: &gdk::Monitor) -> Rc<Switcher> {
+fn build_switcher(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> Rc<Switcher> {
     let window = gtk4::Window::builder().application(app).build();
     window.set_decorated(false);
     window.add_css_class("panel-window");
@@ -4456,9 +4460,11 @@ fn build_switcher(app: &Application, monitor: &gdk::Monitor) -> Rc<Switcher> {
 
     let switcher = Rc::new(Switcher {
         window,
+        stream,
         canvas: canvas.clone(),
         shown: Cell::new(false),
         selected: Cell::new(0),
+        pointer: Cell::new(None),
         cards: RefCell::new(Vec::new()),
         layout: RefCell::new(Vec::new()),
     });
@@ -4467,6 +4473,54 @@ fn build_switcher(app: &Application, monitor: &gdk::Monitor) -> Rc<Switcher> {
     canvas.set_draw_func(move |_, context, width, height| {
         draw_switcher(&painted, context, width, height);
     });
+
+    // Hovering a card shows its close square, the same way a preview cell's
+    // does. The pointer is kept so the painter knows which card it is over.
+    let motion = gtk4::EventControllerMotion::new();
+    motion.connect_motion({
+        let switcher = switcher.clone();
+        move |_, x, y| {
+            switcher.pointer.set(Some((x, y)));
+            switcher.canvas.queue_draw();
+        }
+    });
+    motion.connect_leave({
+        let switcher = switcher.clone();
+        move |_| {
+            switcher.pointer.set(None);
+            switcher.canvas.queue_draw();
+        }
+    });
+    canvas.add_controller(motion);
+
+    // A click is a choice: the card focuses its window and takes the grid
+    // down, and the close square closes the window instead while leaving the
+    // grid up. Alt is still held, so the compositor still owns the keyboard.
+    let click = gtk4::GestureClick::new();
+    click.set_button(gdk::BUTTON_PRIMARY);
+    click.connect_pressed({
+        let switcher = switcher.clone();
+        move |_, _, x, y| {
+            let Some((index, over_close)) = switcher_hit(&switcher, (x, y)) else {
+                return;
+            };
+            let Some(id) = switcher
+                .cards
+                .borrow()
+                .get(index)
+                .map(|card| card.id)
+            else {
+                return;
+            };
+            if over_close {
+                switcher.stream.send(&format!("close\t{id}"));
+            } else {
+                switcher.stream.send(&format!("focus\t{id}"));
+                switcher_hide(&switcher);
+            }
+        }
+    });
+    canvas.add_controller(click);
 
     switcher
 }
@@ -4577,6 +4631,13 @@ fn switcher_show(
                 })
     };
     if !same {
+        // Anything that already has a picture keeps it: a window closing from
+        // the grid is a new list, not a reason to reload every other card.
+        let mut old: HashMap<u64, Preview> =
+            std::mem::take(&mut *switcher.cards.borrow_mut())
+                .into_iter()
+                .filter_map(|card| card.preview.map(|preview| (card.id, preview)))
+                .collect();
         let cards: Vec<SwitchCard> = order
             .iter()
             .map(|(id, width, height)| {
@@ -4589,7 +4650,7 @@ fn switcher_show(
                     id: *id,
                     title,
                     size: (*width, *height),
-                    preview: None,
+                    preview: old.remove(id),
                 }
             })
             .collect();
@@ -4607,6 +4668,7 @@ fn switcher_show(
         switcher.canvas.set_content_height(height);
         *switcher.layout.borrow_mut() = layout;
         *switcher.cards.borrow_mut() = cards;
+        drop(old);
     }
 
     switcher.selected.set(selected);
@@ -4622,40 +4684,59 @@ fn switcher_show(
         switcher.window.present();
     }
     switcher.canvas.queue_draw();
+    switcher_refresh(switcher, channel);
+}
 
+/// Ask for the cards' pictures: the missing ones to be rendered, the rest to
+/// catch up if the window has moved.
+///
+/// Called when the grid opens and again on the panel's preview timer, so a
+/// window playing video keeps moving while Alt is held instead of freezing at
+/// whatever picture the last Tab happened to ask for.
+fn switcher_refresh(switcher: &Rc<Switcher>, channel: &Channel) {
+    if !switcher.shown.get() {
+        return;
+    }
     let cards = switcher.cards.borrow();
-    let missing: Vec<(u64, i32)> = cards
-        .iter()
-        .filter(|card| card.preview.is_none())
-        .map(|card| (card.id, switch_card_width(card.size.0, card.size.1)))
-        .collect();
-    let stale: Vec<(u64, i32)> = cards
-        .iter()
-        .filter(|card| card.preview.is_some())
-        .map(|card| (card.id, switch_card_width(card.size.0, card.size.1)))
-        .collect();
-    drop(cards);
-    for (id, width) in missing {
+    for card in cards.iter() {
+        let width = switch_card_width(card.size.0, card.size.1);
+        let request = if card.preview.is_none() { WANTED } else { REFRESH };
         channel.send(&format!(
             "preview\t{}\t{}\t{}\t{}",
-            id,
+            card.id,
             (width - CELL_BORDER * 2).max(1),
             SWITCH_PREVIEW_HEIGHT,
-            WANTED
+            request
         ));
     }
-    // What is already here is asked to keep up rather than to be rendered
-    // again: a window playing video should not be shown frozen for as long as
-    // the cards are up.
-    for (id, width) in stale {
-        channel.send(&format!(
-            "preview\t{}\t{}\t{}\t{}",
-            id,
-            (width - CELL_BORDER * 2).max(1),
-            SWITCH_PREVIEW_HEIGHT,
-            REFRESH
-        ));
+}
+
+/// Which card is under a point in the grid, and whether the point is on its
+/// close square.
+fn switcher_hit(switcher: &Rc<Switcher>, (x, y): (f64, f64)) -> Option<(usize, bool)> {
+    let layout = switcher.layout.borrow();
+    for (index, cell) in layout.iter().enumerate() {
+        if x < f64::from(cell.x)
+            || x > f64::from(cell.x + cell.width)
+            || y < f64::from(cell.y)
+            || y > f64::from(cell.y + cell.height)
+        {
+            continue;
+        }
+        let titlebar = Rect {
+            x: cell.x,
+            y: cell.y,
+            width: cell.width,
+            height: TITLEBAR_HEIGHT,
+        };
+        let square = close_rect(&titlebar);
+        let over_close = x >= f64::from(square.x)
+            && x <= f64::from(square.x + square.width)
+            && y >= f64::from(square.y)
+            && y <= f64::from(square.y + square.height);
+        return Some((index, over_close));
     }
+    None
 }
 
 fn switcher_hide(switcher: &Rc<Switcher>) {
@@ -4757,7 +4838,11 @@ fn draw_switcher(switcher: &Rc<Switcher>, context: &gtk4::cairo::Context, width:
 
     let selected = switcher.selected.get();
     let accent = accent_rgb();
-    for (card, cell) in cards.iter().zip(layout.iter()) {
+    let hovered = switcher
+        .pointer
+        .get()
+        .and_then(|position| switcher_hit(switcher, position));
+    for (index, (card, cell)) in cards.iter().zip(layout.iter()).enumerate() {
         set_source(context, CELL_FILL);
         rounded_top_rectangle(
             context,
@@ -4769,7 +4854,20 @@ fn draw_switcher(switcher: &Rc<Switcher>, context: &gtk4::cairo::Context, width:
         );
         let _ = context.fill();
 
-        draw_switch_title(context, cell, &card.title);
+        let titlebar = Rect {
+            x: cell.x,
+            y: cell.y,
+            width: cell.width,
+            height: TITLEBAR_HEIGHT,
+        };
+        // The same title and close square as a preview cell in the panel's
+        // menu: the title gives the square its room, and the square only
+        // appears once the pointer is on the card.
+        draw_title(context, &titlebar, &card.title);
+        let over_cell = hovered.is_some_and(|(hovered, _)| hovered == index);
+        let over_close = hovered.is_some_and(|(hovered, close)| hovered == index && close);
+        draw_close(context, &titlebar, over_cell, over_close);
+
         if let Some(preview) = card.preview.as_ref() {
             draw_preview(context, cell, preview);
         }
@@ -4793,32 +4891,6 @@ fn draw_switcher(switcher: &Rc<Switcher>, context: &gtk4::cairo::Context, width:
         );
         let _ = context.stroke();
     }
-}
-
-/// A card's title, across its titlebar and cut to fit.
-fn draw_switch_title(context: &gtk4::cairo::Context, cell: &Rect, title: &str) {
-    context.select_font_face(
-        "sans-serif",
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Normal,
-    );
-    context.set_font_size(TITLE_FONT_SIZE);
-    set_source(context, (TITLE_COLOUR.0, TITLE_COLOUR.1, TITLE_COLOUR.2, 1.0));
-    let budget = f64::from((cell.width - TITLE_INSET * 2).max(0));
-    let shown = truncate_to_width(title, budget, &|candidate| text_width(context, candidate));
-    let Ok(extents) = context.text_extents(&shown) else {
-        return;
-    };
-    let baseline = centred_baseline(
-        f64::from(cell.y) + f64::from(TITLEBAR_HEIGHT) / 2.0,
-        extents.y_bearing(),
-        extents.height(),
-    );
-    let _ = context.move_to(
-        f64::from(cell.x) + f64::from(TITLE_INSET),
-        baseline,
-    );
-    let _ = context.show_text(&shown);
 }
 
 /// A button in the foot of the app menu: an icon, and what it does in a tooltip.
@@ -7029,7 +7101,7 @@ fn build_ui(app: &Application, socket: Option<Rc<UnixStream>>) {
     let dialog = build_dialog(app, &monitor, channel.clone());
     // The Alt+Tab grid. Its own surface, like the question: it is a thing over
     // every window and under the pointer's application, and it is not the bar.
-    let switcher = build_switcher(app, &monitor);
+    let switcher = build_switcher(app, &monitor, channel.clone());
     let (launcher, launcher_button) = build_launcher(app, &monitor, channel.clone(), dialog.clone());
     bar_row.prepend(&launcher_button);
     let hover = Rc::new(Hover::default());
@@ -7406,6 +7478,7 @@ fn start_polling(
     let channel_refresh = channel.clone();
     let windows_refresh = windows.clone();
     let menu_tick = menu.clone();
+    let switcher_tick = switcher.clone();
 
     glib::timeout_add_local(POLL_INTERVAL, move || {
         // Anything the socket would not take last time goes first.
@@ -7534,6 +7607,10 @@ fn start_polling(
     glib::timeout_add_local(PREVIEW_REFRESH, move || {
         let snapshot = windows_refresh.borrow().clone();
         menu_refresh(&menu_tick, &snapshot, &channel_refresh);
+        // The grid is up only while Alt is held, but that is exactly when its
+        // pictures have to keep moving: it used to ask only when Tab was
+        // pressed, so a held Alt showed whatever the last step had caught.
+        switcher_refresh(&switcher_tick, &channel_refresh);
         glib::ControlFlow::Continue
     });
 }

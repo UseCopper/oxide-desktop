@@ -317,10 +317,45 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
-    fn hide_switcher(&mut self) {
+    pub(crate) fn hide_switcher(&mut self) {
         if let Some(panel) = self.panel_ipc.as_mut() {
             panel.send_message("switch_end");
         }
+    }
+
+    /// Take a window out of the switcher because it has been closed from the
+    /// cards, without leaving the grid.
+    ///
+    /// Closing a window from the cards is closing one window, not choosing
+    /// where to go: the grid stays, minus that card. Fewer than two windows is
+    /// no longer a choice, and the cards go.
+    fn drop_from_switcher(&mut self, gone: &[WindowElement]) {
+        let Some(mut switcher) = self.switcher.take() else {
+            return;
+        };
+        let selected = switcher
+            .windows
+            .get(switcher.index)
+            .and_then(|window| window.with_state(|state| state.panel_id));
+        switcher
+            .windows
+            .retain(|window| !gone.contains(window) && !window.is_ghosting());
+        if switcher.windows.len() < 2 {
+            self.hide_switcher();
+            return;
+        }
+        // Keep the highlight on the window it was on, where that one is still
+        // there; otherwise the same place in the shorter list.
+        switcher.index = selected
+            .and_then(|id| {
+                switcher
+                    .windows
+                    .iter()
+                    .position(|window| window.with_state(|state| state.panel_id) == Some(id))
+            })
+            .unwrap_or_else(|| switcher.index.min(switcher.windows.len() - 1));
+        self.show_switcher(&switcher);
+        self.switcher = Some(switcher);
     }
 
     /// Finish the switcher once Alt is no longer held.
@@ -332,9 +367,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// closes a frame late. The keyboard's own modifier state is the truth, and
     /// it is cheaper to ask every frame than to trust one event.
     pub fn tick_switcher(&mut self) {
-        if self.switcher.is_none() {
+        let Some(switcher) = self.switcher.as_ref() else {
             return;
-        }
+        };
         let alt = self
             .seat
             .get_keyboard()
@@ -342,7 +377,26 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .unwrap_or(false);
         if !alt {
             self.finish_switcher();
+            return;
         }
+        // A window closed while the cards were up -- from its own close
+        // square, from its client, from anywhere -- is no longer a place to go.
+        let alive: Vec<WindowElement> = self
+            .space
+            .elements()
+            .cloned()
+            .chain(self.minimized.iter().map(|(window, _)| window.clone()))
+            .collect();
+        let gone: Vec<WindowElement> = switcher
+            .windows
+            .iter()
+            .filter(|window| !alive.contains(window) || window.is_ghosting())
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.drop_from_switcher(&gone);
     }
 
     fn keyboard_key_to_action<B: InputBackend>(&mut self, evt: B::KeyboardKeyEvent) -> KeyAction {
