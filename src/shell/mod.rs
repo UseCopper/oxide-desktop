@@ -1115,6 +1115,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.tick_snap_preview(now);
         self.tick_panel();
         self.tick_ending(now);
+        self.tick_switcher();
     }
 
     /// Advance every window's open/close transition: start opens that were

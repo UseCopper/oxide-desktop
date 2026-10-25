@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use crate::{AnvilState, focus::{KeyboardFocusTarget, PointerFocusTarget}, shell::{FullscreenSurface, WindowElement, ssd::{BTN_LEFT, resize_cursor}}, state::WindowSwitcher};
+use crate::{AnvilState, focus::{KeyboardFocusTarget, PointerFocusTarget}, shell::{FullscreenSurface, WindowElement, output_for_window, ssd::{BTN_LEFT, resize_cursor}}, state::WindowSwitcher};
 
 #[cfg(feature = "udev")]
 use crate::udev::UdevData;
@@ -168,7 +168,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
 
             KeyAction::FinishSwitcher => {
-                self.switcher = None;
+                self.finish_switcher();
+            }
+
+            KeyAction::CancelSwitcher => {
+                self.cancel_switcher();
             }
 
             _ => unreachable!(
@@ -183,40 +187,164 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// The list is taken when the stepping starts and kept while Alt is held:
     /// built fresh on every Tab, the raise that follows each step would make the
     /// second one go straight back to the window it just left. Letting Alt go
-    /// (`KeyAction::FinishSwitcher`) drops the list.
+    /// (`KeyAction::FinishSwitcher`) focuses the highlighted one and drops the
+    /// list.
     fn cycle_window(&mut self, backwards: bool) {
         let mut switcher = match self.switcher.take() {
             Some(switcher) => switcher,
             None => {
-                let windows: Vec<WindowElement> = self
+                let mut windows: Vec<WindowElement> = self
                     .space
                     .elements()
                     .rev()
                     .filter(|window| !window.is_ghosting())
                     .cloned()
                     .collect();
+                // Minimized windows are open too; they are just not in the
+                // z-order, so they go after it, most recently put away first.
+                windows.extend(
+                    self.minimized
+                        .iter()
+                        .rev()
+                        .map(|(window, _)| window.clone())
+                        .filter(|window| !window.is_ghosting()),
+                );
                 if windows.len() < 2 {
                     return;
                 }
-                WindowSwitcher { windows, index: 0 }
+                // The first press is the question, not the answer: the window
+                // that already has the focus is the one highlighted. Pressing
+                // again is what steps to another one.
+                let switcher = WindowSwitcher { windows, index: 0 };
+                self.show_switcher(&switcher);
+                self.switcher = Some(switcher);
+                return;
             }
         };
 
         // A window can close while Alt is still down; one that has gone is not
         // somewhere the next Tab can land.
-        let open: Vec<WindowElement> = self.space.elements().cloned().collect();
+        let open: Vec<WindowElement> = self
+            .space
+            .elements()
+            .cloned()
+            .chain(self.minimized.iter().map(|(window, _)| window.clone()))
+            .collect();
         switcher
             .windows
             .retain(|window| open.contains(window) && !window.is_ghosting());
         let count = switcher.windows.len();
         if count < 2 {
+            self.hide_switcher();
             return;
         }
 
         switcher.index = step_index(switcher.index, count, backwards);
-        let target = switcher.windows[switcher.index].clone();
+        self.show_switcher(&switcher);
         self.switcher = Some(switcher);
+    }
+
+    /// Focus the window the switcher is on, and take the cards down.
+    fn finish_switcher(&mut self) {
+        let Some(switcher) = self.switcher.take() else {
+            return;
+        };
+        self.hide_switcher();
+        let Some(target) = switcher.windows.get(switcher.index).cloned() else {
+            return;
+        };
+        // It may have closed while Alt was down.
+        let alive = !target.is_ghosting()
+            && (self.space.elements().any(|window| window == &target)
+                || self.minimized.iter().any(|(window, _)| window == &target));
+        if !alive {
+            return;
+        }
+        // A minimized window is still open; choosing it is asking for it back.
+        if self.minimized.iter().any(|(window, _)| window == &target) {
+            self.unminimize_request(target.clone());
+        }
         self.focus_window(&target);
+    }
+
+    /// Put the switcher away without changing the focus. Escape means "the
+    /// question was a mistake", so the window that had the focus keeps it.
+    fn cancel_switcher(&mut self) {
+        if self.switcher.take().is_some() {
+            self.hide_switcher();
+        }
+    }
+
+    /// Show the panel the cards, or update which one is highlighted.
+    ///
+    /// The compositor owns the order (it is the z-order, and the panel has no
+    /// idea what that is), so the whole list goes with every step. It is small:
+    /// one number per open window.
+    fn show_switcher(&mut self, switcher: &WindowSwitcher) {
+        let selected = switcher
+            .windows
+            .get(switcher.index)
+            .map(|window| self.panel_id(window))
+            .unwrap_or(0);
+        let ids: Vec<u64> = switcher
+            .windows
+            .iter()
+            .map(|window| self.panel_id(window))
+            .collect();
+        // The screen the question is asked on is the one the window that had the
+        // focus is on, not whichever one the cards would land on by default.
+        let (x, y, width, height) = switcher
+            .windows
+            .first()
+            .cloned()
+            .and_then(|window| output_for_window(&self.space, &window))
+            .or_else(|| self.space.outputs().next().cloned())
+            .and_then(|output| self.space.output_geometry(&output))
+            .map(|geometry| {
+                (
+                    geometry.loc.x,
+                    geometry.loc.y,
+                    geometry.size.w,
+                    geometry.size.h,
+                )
+            })
+            .unwrap_or((0, 0, 0, 0));
+        let mut message = format!("switch\t{x}\t{y}\t{width}\t{height}\t{selected}");
+        for id in ids {
+            message.push('\t');
+            message.push_str(&id.to_string());
+        }
+        if let Some(panel) = self.panel_ipc.as_mut() {
+            panel.send_message(&message);
+        }
+    }
+
+    fn hide_switcher(&mut self) {
+        if let Some(panel) = self.panel_ipc.as_mut() {
+            panel.send_message("switch_end");
+        }
+    }
+
+    /// Finish the switcher once Alt is no longer held.
+    ///
+    /// The key release is what normally does this, but it is the one event that
+    /// can go somewhere else -- a layer surface that took the keyboard, a
+    /// shortcut inhibitor, a client with a grab -- and a grid that stays on
+    /// screen after the key that asked for it has gone is worse than one that
+    /// closes a frame late. The keyboard's own modifier state is the truth, and
+    /// it is cheaper to ask every frame than to trust one event.
+    pub fn tick_switcher(&mut self) {
+        if self.switcher.is_none() {
+            return;
+        }
+        let alt = self
+            .seat
+            .get_keyboard()
+            .map(|keyboard| keyboard.modifier_state().alt)
+            .unwrap_or(false);
+        if !alt {
+            self.finish_switcher();
+        }
     }
 
     fn keyboard_key_to_action<B: InputBackend>(&mut self, evt: B::KeyboardKeyEvent) -> KeyAction {
@@ -265,6 +393,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // drag, must still see it -- so letting it go is only *observed* here.
         // The action still finishes the switcher.
         let alt_released = Rc::new(Cell::new(false));
+        // Escape cancels the switcher rather than being delivered to the window
+        // the switcher is over.
+        let switching = self.switcher.is_some();
         let action = keyboard
             .input(self, keycode, state, serial, time, |_, modifiers, handle| {
                 let keysym = handle.modified_sym();
@@ -316,6 +447,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                             let mut held = super_key.get();
                             held.combined = true;
                             super_key.set(held);
+                        }
+                        if switching && keysym == Keysym::Escape {
+                            // The switcher is a question; Escape is the answer
+                            // that changes nothing.
+                            suppressed_keys.push(keysym);
+                            return FilterResult::Intercept(KeyAction::CancelSwitcher);
                         }
                         let action = process_keyboard_shortcut(*modifiers, keysym);
 
@@ -963,7 +1100,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     | KeyAction::Minimize
                     | KeyAction::RestoreWindow
                     | KeyAction::CycleWindows { .. }
-                    | KeyAction::FinishSwitcher => self.process_common_key_action(action),
+                    | KeyAction::FinishSwitcher
+                    | KeyAction::CancelSwitcher => self.process_common_key_action(action),
 
                     _ => tracing::warn!(
                         ?action,
@@ -1192,7 +1330,8 @@ impl AnvilState<UdevData> {
                     | KeyAction::Minimize
                     | KeyAction::RestoreWindow
                     | KeyAction::CycleWindows { .. }
-                    | KeyAction::FinishSwitcher => self.process_common_key_action(action),
+                    | KeyAction::FinishSwitcher
+                    | KeyAction::CancelSwitcher => self.process_common_key_action(action),
 
                     _ => unreachable!(),
                 },
@@ -1700,8 +1839,10 @@ enum KeyAction {
     CycleWindows {
         backwards: bool,
     },
-    /// Alt was let go: the window switcher is over.
+    /// Alt was let go: focus the highlighted window and put the cards away.
     FinishSwitcher,
+    /// Escape: put the cards away and leave the focus where it was.
+    CancelSwitcher,
     /// Do nothing more
     None,
 }

@@ -205,6 +205,24 @@ const PREVIEW_TARGET: (i32, i32) = (PREVIEW_MAX_CELL, PREVIEW_HEIGHT);
 const WANTED: u8 = 1;
 const REFRESH: u8 = 0;
 
+/// Alt+Tab's cards: one size for every window, laid out as a grid in the middle
+/// of the screen.
+///
+/// Fixed rather than following each window's shape like the menu's row: the
+/// cards are a grid, and a grid whose cells have different widths is not one.
+const SWITCH_CARD_WIDTH: i32 = 208;
+const SWITCH_PREVIEW_HEIGHT: i32 = 124;
+/// The most cards in one row; more windows wrap into another row.
+const SWITCH_COLUMNS: usize = 5;
+const SWITCH_GAP: i32 = 10;
+const SWITCH_PAD: i32 = 12;
+/// What the compositor is asked to fit a switch preview into: the cell's body,
+/// inside the border and below the titlebar.
+const SWITCH_TARGET: (i32, i32) = (
+    SWITCH_CARD_WIDTH - CELL_BORDER * 2,
+    SWITCH_PREVIEW_HEIGHT,
+);
+
 /// How often an open menu asks for fresh previews, so a window that is animating
 /// or playing video reads as live rather than frozen.
 ///
@@ -3595,6 +3613,13 @@ fn build_launcher(
         if key == gdk::Key::Escape {
             launcher_close(&keyed);
             glib::Propagation::Stop
+        } else if key == gdk::Key::Super_L || key == gdk::Key::Super_R {
+            // The key that opened the menu closes it. While the menu is up the
+            // panel is what has the keyboard -- the compositor forwards every
+            // key here -- so the compositor cannot see this one to toggle it
+            // itself.
+            launcher_close(&keyed);
+            glib::Propagation::Stop
         } else if key == gdk::Key::Up {
             launcher_move(&keyed, -1);
             glib::Propagation::Stop
@@ -3646,7 +3671,7 @@ fn build_launcher(
     icon.set_pixel_size(ICON_SIZE);
     button.set_child(Some(&icon));
     let opener = launcher.clone();
-    button.connect_clicked(move |_| launcher_open(&opener));
+    button.connect_clicked(move |_| launcher_toggle(&opener));
 
     (launcher, button)
 }
@@ -4375,6 +4400,350 @@ fn dialog_fade_plate(dialog: &Rc<Dialog>, showing: bool) {
     });
 }
 
+/// A card in the Alt+Tab grid: which window it is, what to call it, and its
+/// picture once the compositor has sent one.
+struct SwitchCard {
+    id: u64,
+    title: String,
+    preview: Option<Preview>,
+}
+
+/// The Alt+Tab grid: a passive surface in the middle of the screen, with one
+/// card per open window and the selected one outlined.
+///
+/// It never takes the keyboard: the compositor reads the keys that step it, and
+/// this is only what those keys look like. Nor does it fade: the point of it is
+/// to be read while a key is held, and an arrival animation would be a delay
+/// between the key and the answer.
+struct Switcher {
+    window: gtk4::Window,
+    canvas: DrawingArea,
+    /// Whether the grid is on screen.
+    shown: Cell<bool>,
+    /// The window the cards are currently pointing at.
+    selected: Cell<u64>,
+    /// The cards, in the compositor's order.
+    cards: RefCell<Vec<SwitchCard>>,
+    /// Where each card is drawn, kept for the painter and for the size the
+    /// surface asks for.
+    layout: RefCell<Vec<Rect>>,
+}
+
+fn build_switcher(app: &Application, monitor: &gdk::Monitor) -> Rc<Switcher> {
+    let window = gtk4::Window::builder().application(app).build();
+    window.set_decorated(false);
+    window.add_css_class("panel-window");
+    window.init_layer_shell();
+    window.set_namespace(Some("oxide-panel-switcher"));
+    window.set_layer(Layer::Top);
+    window.set_monitor(Some(monitor));
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        window.set_anchor(edge, true);
+    }
+    window.set_exclusive_zone(-1);
+    // Passive: the keyboard stays with the compositor, which is what reads the
+    // Alt+Tab that steps the cards.
+    window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+
+    // The surface is the whole output so the cards can be centred on it; the
+    // area is the grid and nothing else, so the empty part is not a thing.
+    let canvas = DrawingArea::new();
+    canvas.set_content_width(1);
+    canvas.set_content_height(1);
+    canvas.set_halign(gtk4::Align::Center);
+    canvas.set_valign(gtk4::Align::Center);
+    window.set_child(Some(&canvas));
+    window.set_visible(false);
+
+    let switcher = Rc::new(Switcher {
+        window,
+        canvas: canvas.clone(),
+        shown: Cell::new(false),
+        selected: Cell::new(0),
+        cards: RefCell::new(Vec::new()),
+        layout: RefCell::new(Vec::new()),
+    });
+
+    let painted = switcher.clone();
+    canvas.set_draw_func(move |_, context, width, height| {
+        draw_switcher(&painted, context, width, height);
+    });
+
+    switcher
+}
+
+/// Where the cards go, and how big the grid is.
+fn switch_layout(count: usize) -> (Vec<Rect>, i32, i32) {
+    let columns = count.clamp(1, SWITCH_COLUMNS);
+    let rows = count.div_ceil(columns);
+    let card_height = TITLEBAR_HEIGHT + CELL_BORDER + SWITCH_PREVIEW_HEIGHT;
+    let mut cells = Vec::with_capacity(count);
+    for index in 0..count {
+        let column = (index % columns) as i32;
+        let row = (index / columns) as i32;
+        cells.push(Rect {
+            x: SWITCH_PAD + column * (SWITCH_CARD_WIDTH + SWITCH_GAP),
+            y: SWITCH_PAD + row * (card_height + SWITCH_GAP),
+            width: SWITCH_CARD_WIDTH,
+            height: card_height,
+        });
+    }
+    let width =
+        SWITCH_PAD * 2 + columns as i32 * SWITCH_CARD_WIDTH + (columns as i32 - 1) * SWITCH_GAP;
+    let height =
+        SWITCH_PAD * 2 + rows as i32 * card_height + (rows as i32 - 1) * SWITCH_GAP;
+    (cells, width, height)
+}
+
+/// Show the cards for the windows the compositor named, or move the highlight.
+///
+/// The order is the compositor's; titles come from the window list it is already
+/// sending. The pictures are asked for here, once, for the cards that do not
+/// have one: the compositor renders a couple per frame, so a grid fills in over
+/// a few frames rather than all at once.
+fn switcher_show(
+    switcher: &Rc<Switcher>,
+    windows: &[WindowInfo],
+    output: (i32, i32, i32, i32),
+    selected: u64,
+    order: &[u64],
+    channel: &Channel,
+) {
+    let same = {
+        let cards = switcher.cards.borrow();
+        cards.len() == order.len() && cards.iter().zip(order).all(|(card, id)| card.id == *id)
+    };
+    if !same {
+        let cards: Vec<SwitchCard> = order
+            .iter()
+            .map(|id| {
+                let title = windows
+                    .iter()
+                    .find(|info| info.id == *id)
+                    .map(window_title)
+                    .unwrap_or_else(|| "Window".to_string());
+                SwitchCard {
+                    id: *id,
+                    title,
+                    preview: None,
+                }
+            })
+            .collect();
+        let (layout, width, height) = switch_layout(cards.len());
+        switcher.canvas.set_content_width(width);
+        switcher.canvas.set_content_height(height);
+        *switcher.layout.borrow_mut() = layout;
+        *switcher.cards.borrow_mut() = cards;
+    }
+
+    switcher.selected.set(selected);
+    if !switcher.shown.get() {
+        // The surface is hidden between uses, so this is where the monitor takes
+        // effect: the screen the window that had the focus is on.
+        if let Some(display) = gdk::Display::default()
+            && let Some(monitor) = monitor_for_output(&display, output)
+        {
+            switcher.window.set_monitor(Some(&monitor));
+        }
+        switcher.shown.set(true);
+        switcher.window.present();
+    }
+    switcher.canvas.queue_draw();
+
+    let missing: Vec<u64> = switcher
+        .cards
+        .borrow()
+        .iter()
+        .filter(|card| card.preview.is_none())
+        .map(|card| card.id)
+        .collect();
+    let stale: Vec<u64> = switcher
+        .cards
+        .borrow()
+        .iter()
+        .filter(|card| card.preview.is_some())
+        .map(|card| card.id)
+        .collect();
+    for id in missing {
+        channel.send(&format!(
+            "preview\t{}\t{}\t{}\t{}",
+            id, SWITCH_TARGET.0, SWITCH_TARGET.1, WANTED
+        ));
+    }
+    // What is already here is asked to keep up rather than to be rendered
+    // again: a window playing video should not be shown frozen for as long as
+    // the cards are up.
+    for id in stale {
+        channel.send(&format!(
+            "preview\t{}\t{}\t{}\t{}",
+            id, SWITCH_TARGET.0, SWITCH_TARGET.1, REFRESH
+        ));
+    }
+}
+
+fn switcher_hide(switcher: &Rc<Switcher>) {
+    if !switcher.shown.get() {
+        return;
+    }
+    switcher.shown.set(false);
+    switcher.window.set_visible(false);
+}
+
+fn switcher_set_image(
+    switcher: &Rc<Switcher>,
+    id: u64,
+    width: i32,
+    height: i32,
+    pixels: Vec<u8>,
+) {
+    if !switcher.shown.get() {
+        return;
+    }
+    let Some(preview) = Preview::new(width, height, pixels) else {
+        return;
+    };
+    let mut cards = switcher.cards.borrow_mut();
+    let Some(card) = cards.iter_mut().find(|card| card.id == id) else {
+        return;
+    };
+    card.preview = Some(preview);
+    drop(cards);
+    switcher.canvas.queue_draw();
+}
+
+/// Keep the cards' titles current while they are up.
+///
+/// A card can be made before its window has appeared in a snapshot — the
+/// compositor sends the order the moment the key is pressed — so the name can
+/// arrive a frame after the card does.
+fn switcher_set_titles(switcher: &Rc<Switcher>, windows: &[WindowInfo]) {
+    if !switcher.shown.get() {
+        return;
+    }
+    let mut cards = switcher.cards.borrow_mut();
+    let mut changed = false;
+    for card in cards.iter_mut() {
+        let Some(info) = windows.iter().find(|info| info.id == card.id) else {
+            continue;
+        };
+        let title = window_title(info);
+        if card.title != title {
+            card.title = title;
+            changed = true;
+        }
+    }
+    drop(cards);
+    if changed {
+        switcher.canvas.queue_draw();
+    }
+}
+
+/// The GDK monitor whose geometry is the compositor's output.
+fn monitor_for_output(
+    display: &gdk::Display,
+    (x, y, width, height): (i32, i32, i32, i32),
+) -> Option<gdk::Monitor> {
+    let monitors = display.monitors();
+    (0..monitors.n_items())
+        .filter_map(|index| monitors.item(index))
+        .filter_map(|object| object.downcast::<gdk::Monitor>().ok())
+        .find(|monitor| {
+            let geometry = monitor.geometry();
+            geometry.x() == x
+                && geometry.y() == y
+                && geometry.width() == width
+                && geometry.height() == height
+        })
+}
+
+fn draw_switcher(switcher: &Rc<Switcher>, context: &gtk4::cairo::Context, width: i32, height: i32) {
+    let cards = switcher.cards.borrow();
+    let layout = switcher.layout.borrow();
+    if cards.is_empty() || layout.is_empty() {
+        return;
+    }
+
+    // One plate behind the grid, the same one the menus sit on.
+    set_source(context, MENU_FILL);
+    rounded_top_rectangle(
+        context,
+        0.0,
+        0.0,
+        f64::from(width),
+        f64::from(height),
+        MENU_RADIUS,
+    );
+    let _ = context.fill_preserve();
+    set_source(context, MENU_EDGE);
+    context.set_line_width(1.0);
+    let _ = context.stroke();
+
+    let selected = switcher.selected.get();
+    let accent = accent_rgb();
+    for (card, cell) in cards.iter().zip(layout.iter()) {
+        set_source(context, CELL_FILL);
+        rounded_top_rectangle(
+            context,
+            f64::from(cell.x),
+            f64::from(cell.y),
+            f64::from(cell.width),
+            f64::from(cell.height),
+            CELL_RADIUS,
+        );
+        let _ = context.fill();
+
+        draw_switch_title(context, cell, &card.title);
+        if let Some(preview) = card.preview.as_ref() {
+            draw_preview(context, cell, preview);
+        }
+
+        // The selected card is the one letting go would focus, so it is the one
+        // the accent outlines.
+        if card.id == selected {
+            set_source(context, (accent.0, accent.1, accent.2, 1.0));
+            context.set_line_width(2.0);
+        } else {
+            set_source(context, CELL_EDGE);
+            context.set_line_width(1.0);
+        }
+        rounded_top_rectangle(
+            context,
+            f64::from(cell.x) + 0.5,
+            f64::from(cell.y) + 0.5,
+            f64::from(cell.width) - 1.0,
+            f64::from(cell.height) - 1.0,
+            CELL_RADIUS,
+        );
+        let _ = context.stroke();
+    }
+}
+
+/// A card's title, across its titlebar and cut to fit.
+fn draw_switch_title(context: &gtk4::cairo::Context, cell: &Rect, title: &str) {
+    context.select_font_face(
+        "sans-serif",
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Normal,
+    );
+    context.set_font_size(TITLE_FONT_SIZE);
+    set_source(context, (TITLE_COLOUR.0, TITLE_COLOUR.1, TITLE_COLOUR.2, 1.0));
+    let budget = f64::from((cell.width - TITLE_INSET * 2).max(0));
+    let shown = truncate_to_width(title, budget, &|candidate| text_width(context, candidate));
+    let Ok(extents) = context.text_extents(&shown) else {
+        return;
+    };
+    let baseline = centred_baseline(
+        f64::from(cell.y) + f64::from(TITLEBAR_HEIGHT) / 2.0,
+        extents.y_bearing(),
+        extents.height(),
+    );
+    let _ = context.move_to(
+        f64::from(cell.x) + f64::from(TITLE_INSET),
+        baseline,
+    );
+    let _ = context.show_text(&shown);
+}
+
 /// A button in the foot of the app menu: an icon, and what it does in a tooltip.
 fn action_button(svg: &'static [u8], tip: &str) -> Button {
     let button = Button::new();
@@ -4675,6 +5044,18 @@ fn launcher_open(launcher: &Rc<Launcher>) {
     launcher.window.present();
     launcher.search.grab_focus();
     launcher_ease(launcher, 0.0, 1.0, resting - MENU_SLIDE, resting);
+}
+
+/// Open the app menu, or put it away if it is already up.
+///
+/// The launcher square and the Super key are both this: asking for a menu that
+/// is already there is asking for it to go.
+fn launcher_toggle(launcher: &Rc<Launcher>) {
+    if launcher.shown.get() {
+        launcher_close(launcher);
+    } else {
+        launcher_open(launcher);
+    }
 }
 
 fn launcher_close(launcher: &Rc<Launcher>) {
@@ -6258,12 +6639,23 @@ enum PanelEvent {
     Closing(Vec<u64>),
     /// The apps that would not close, by the compositor's window ids.
     Refusing(Vec<u64>),
-    /// The compositor wants the app menu opened.
+    /// The compositor wants the app menu toggled: the Super key, on its own.
     ///
-    /// The Super key, on its own. The menu is the panel's, and the compositor
-    /// is a separate process, so this is a request rather than a thing the
-    /// compositor can draw.
+    /// The menu is the panel's, and the compositor is a separate process, so
+    /// this is a request rather than a thing the compositor can draw. It is a
+    /// toggle: the same key that opens it is the one that puts it away.
     OpenMenu,
+    /// Alt+Tab: the windows to show, in the compositor's order, and which of
+    /// them would be focused if Alt were let go now.
+    Switch {
+        /// The output the cards belong on, in the compositor's layout. The
+        /// panel matches it against GDK's monitors.
+        output: (i32, i32, i32, i32),
+        selected: u64,
+        order: Vec<u64>,
+    },
+    /// Alt was let go, or Escape was pressed: take the cards down.
+    SwitchEnd,
 }
 
 /// Reads the compositor's byte stream into events.
@@ -6358,6 +6750,8 @@ fn parse_frame(frame: &[u8]) -> Option<PanelEvent> {
     match fields.first().map(String::as_str) {
         Some("list") => parse_snapshot(&fields).map(PanelEvent::Snapshot),
         Some("menu") => Some(PanelEvent::OpenMenu),
+        Some("switch") => parse_switch(&fields),
+        Some("switch_end") => Some(PanelEvent::SwitchEnd),
         Some("closing") => Some(PanelEvent::Closing(
             fields[1..]
                 .iter()
@@ -6554,6 +6948,9 @@ fn build_ui(app: &Application, socket: Option<Rc<UnixStream>>) {
     // The question the two ways out of the session ask, and the launcher that
     // holds them.
     let dialog = build_dialog(app, &monitor, channel.clone());
+    // The Alt+Tab grid. Its own surface, like the question: it is a thing over
+    // every window and under the pointer's application, and it is not the bar.
+    let switcher = build_switcher(app, &monitor);
     let (launcher, launcher_button) = build_launcher(app, &monitor, channel.clone(), dialog.clone());
     bar_row.prepend(&launcher_button);
     let hover = Rc::new(Hover::default());
@@ -6579,7 +6976,7 @@ fn build_ui(app: &Application, socket: Option<Rc<UnixStream>>) {
     // Polled whether or not there was a socket to begin with: a panel started before its
     // compositor is listening yet is the ordinary case on a login, and the reconnect in
     // the poll timer is what picks it up.
-    start_polling(&tasks, &menu, &channel, hover, &context, &launcher, &dialog);
+    start_polling(&tasks, &menu, &channel, hover, &context, &launcher, &dialog, &switcher);
 
     bar.present();
     // And then it slides down into place. A frame first, so the bar has been
@@ -6915,12 +7312,14 @@ fn start_polling(
     context: &Rc<ContextMenu>,
     launcher: &Rc<Launcher>,
     dialog: &Rc<Dialog>,
+    switcher: &Rc<Switcher>,
 ) {
     let menu = menu.clone();
     let tasks = tasks.clone();
     let context = context.clone();
     let launcher = launcher.clone();
     let dialog = dialog.clone();
+    let switcher = switcher.clone();
     let reader = RefCell::new(PanelReader::default());
     let windows = Rc::new(RefCell::new(Vec::<WindowInfo>::new()));
     // Both timers below need this state, so hand each its own handle.
@@ -6975,6 +7374,9 @@ fn start_polling(
                 PanelEvent::Snapshot(list) => {
                     windows.replace(list.clone());
                     sync_bar(&tasks, &menu, &list, &channel_poll, &context);
+                    // A card can be up before the window it names has been in a
+                    // snapshot. The title arrives with this one.
+                    switcher_set_titles(&switcher, &list);
                 }
                 PanelEvent::Image {
                     id,
@@ -6982,12 +7384,22 @@ fn start_polling(
                     height,
                     pixels,
                 } => {
-                    // Straight to the menu, which keeps the preview. There used to be a
-                    // cache here that the value was read back out of — but `insert`
-                    // returns the value it *replaced*, so the first preview of a window
-                    // never arrived and every later one was a frame stale, which is
-                    // exactly what a preview that never seems to change looks like.
-                    menu_set_image(&menu, id, width, height, pixels);
+                    // Straight to whichever menu is up, which keeps the preview.
+                    // There used to be a cache here that the value was read back
+                    // out of — but `insert` returns the value it *replaced*, so
+                    // the first preview of a window never arrived and every later
+                    // one was a frame stale, which is exactly what a preview that
+                    // never seems to change looks like.
+                    //
+                    // One or the other, not both: the switcher asks for small
+                    // pictures and the menu for big ones, and giving the menu a
+                    // switcher-sized one would leave it showing a blurry preview
+                    // for as long as it thinks it has one.
+                    if switcher.shown.get() {
+                        switcher_set_image(&switcher, id, width, height, pixels);
+                    } else {
+                        menu_set_image(&menu, id, width, height, pixels);
+                    }
                 }
                 PanelEvent::Closing(ids) => {
                     // The apps that are still up, as they go.
@@ -6999,9 +7411,29 @@ fn start_polling(
                 }
                 PanelEvent::OpenMenu => {
                     // The Super key, on its own. The menu opens where it is:
-                    // the launcher is one thing, and it is the panel's.
-                    launcher_open(&launcher);
+                    // the launcher is one thing, and it is the panel's. The
+                    // same key again is the way back out.
+                    launcher_toggle(&launcher);
                 }
+                PanelEvent::Switch {
+                    output,
+                    selected,
+                    order,
+                } => {
+                    // The cards supersede the preview menu; leaving it up
+                    // behind them would be a second menu for the same thing,
+                    // frozen because its pictures are now going to the cards.
+                    menu_close(&menu);
+                    switcher_show(
+                        &switcher,
+                        &windows.borrow(),
+                        output,
+                        selected,
+                        &order,
+                        &channel_poll,
+                    );
+                }
+                PanelEvent::SwitchEnd => switcher_hide(&switcher),
                 PanelEvent::Disconnected => {
                     // Forget the compositor's window list rather than leaving a stale one
                     // on screen: every square in it belongs to a compositor that is gone.
@@ -7009,6 +7441,7 @@ fn start_polling(
                     // asked for by hand.
                     windows.replace(Vec::new());
                     sync_bar(&tasks, &menu, &[], &channel_poll, &context);
+                    switcher_hide(&switcher);
                     reconnect(&channel_poll);
                 }
             }
@@ -9023,6 +9456,36 @@ fn parse_snapshot(fields: &[String]) -> Option<Vec<WindowInfo>> {
         });
     }
     Some(windows)
+}
+
+/// `switch\t<x>\t<y>\t<w>\t<h>\t<selected>\t<id>...`.
+///
+/// The output is the compositor's logical layout of the screen the window that
+/// had the focus is on; the ids are the windows in the order the cards should be
+/// drawn, which is the compositor's z-order, most recent first.
+fn parse_switch(fields: &[String]) -> Option<PanelEvent> {
+    let [_, x, y, width, height, selected, order @ ..] = fields else {
+        return None;
+    };
+    let output = (
+        x.parse().ok()?,
+        y.parse().ok()?,
+        width.parse().ok()?,
+        height.parse().ok()?,
+    );
+    let selected = selected.parse().ok()?;
+    let order: Vec<u64> = order
+        .iter()
+        .filter_map(|field| field.parse().ok())
+        .collect();
+    if order.is_empty() {
+        return None;
+    }
+    Some(PanelEvent::Switch {
+        output,
+        selected,
+        order,
+    })
 }
 
 fn install_css() {
@@ -11880,5 +12343,50 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
 
+    #[test]
+    fn the_switch_message_names_its_screen_and_its_windows() {
+        let fields: Vec<String> = "switch\t1920\t0\t2560\t1440\t7\t7\t9\t11"
+            .split('\t')
+            .map(str::to_string)
+            .collect();
+        match parse_switch(&fields) {
+            Some(PanelEvent::Switch {
+                output,
+                selected,
+                order,
+            }) => {
+                assert_eq!(output, (1920, 0, 2560, 1440));
+                assert_eq!(selected, 7);
+                assert_eq!(order, vec![7, 9, 11]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // A message with no windows is not a grid.
+        let none: Vec<String> = "switch\t0\t0\t1920\t1080\t1"
+            .split('\t')
+            .map(str::to_string)
+            .collect();
+        assert!(parse_switch(&none).is_none());
+    }
+
+    #[test]
+    fn the_switch_grid_wraps_onto_another_row() {
+        let (cells, width, height) = switch_layout(1);
+        assert_eq!(cells.len(), 1);
+        assert_eq!((cells[0].x, cells[0].y), (SWITCH_PAD, SWITCH_PAD));
+        let card_height = TITLEBAR_HEIGHT + CELL_BORDER + SWITCH_PREVIEW_HEIGHT;
+        assert_eq!(height, SWITCH_PAD * 2 + card_height);
+        assert_eq!(width, SWITCH_PAD * 2 + SWITCH_CARD_WIDTH);
+
+        // One past a full row starts a second one at the same left edge.
+        let (cells, _, height) = switch_layout(SWITCH_COLUMNS + 1);
+        assert_eq!(cells.len(), SWITCH_COLUMNS + 1);
+        assert_eq!(cells[SWITCH_COLUMNS].x, SWITCH_PAD);
+        assert_eq!(
+            cells[SWITCH_COLUMNS].y,
+            SWITCH_PAD + card_height + SWITCH_GAP
+        );
+        assert_eq!(height, SWITCH_PAD * 2 + 2 * card_height + SWITCH_GAP);
+    }
+}

@@ -1142,6 +1142,21 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// Minimized windows are sent, and flagged. They are not gone — the app still has
     /// them, and the panel should say so — but there is nothing on screen to capture a
     /// preview from, so a live render of them is answered from the cache instead.
+    /// The id the panel knows this window by, assigning one on first sight.
+    ///
+    /// Stable for the window's whole life: the panel keys its cells, its
+    /// previews and its focus requests on it, so two snapshots of one window
+    /// must never disagree about what to call it.
+    pub(crate) fn panel_id(&mut self, window: &WindowElement) -> u64 {
+        if let Some(id) = window.with_state(|state| state.panel_id) {
+            return id;
+        }
+        let id = self.next_panel_id;
+        self.next_panel_id += 1;
+        window.with_state(|state| state.panel_id = Some(id));
+        id
+    }
+
     fn panel_snapshot(&mut self) -> String {
         let mut windows: Vec<(WindowElement, bool)> = self
             .space
@@ -1168,15 +1183,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 continue;
             }
             // Assign a stable id the first time the window is published.
-            let id = match window.with_state(|state| state.panel_id) {
-                Some(id) => id,
-                None => {
-                    let id = self.next_panel_id;
-                    self.next_panel_id += 1;
-                    window.with_state(|state| state.panel_id = Some(id));
-                    id
-                }
-            };
+            let id = self.panel_id(window);
 
             // One tab-separated field each, in this order, which is what the panel's
             // parser reads: focused, minimized, app id, title. Bounded, because a title

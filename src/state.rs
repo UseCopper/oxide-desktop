@@ -179,11 +179,12 @@ pub struct SuperKey {
 }
 
 /// An Alt+Tab in progress: the windows to step through, and where in them the
-/// keyboard is.
+/// keyboard would land if Alt were let go now.
 ///
 /// The list is taken when the first Tab is pressed and kept for as long as Alt
 /// is held, so the next Tab goes to the next window rather than back to the one
-/// just left. Letting Alt go ends it.
+/// just left. Nothing is focused until the list is done with: the cards show
+/// what letting go would do, and letting go is what does it.
 #[derive(Debug)]
 pub struct WindowSwitcher {
     /// The windows open when the stepping started, most recently focused first.
