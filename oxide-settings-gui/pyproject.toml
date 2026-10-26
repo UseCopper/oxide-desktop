@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oxide-settings-gui"
+version = "0.1.0"
+description = "The system settings app for Oxide (GTK4 + libadwaita)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-only" }
+authors = [{ name = "Oxide" }]
+# The model and the command line live in ../oxide-settings. Install both with
+# `pip install -e ../oxide-settings -e .`, or run with the sibling folder on
+# PYTHONPATH (the entry point falls back to it by itself).
+dependencies = ["oxide-settings"]
+
+[project.scripts]
+oxide-settings-gui = "oxide_settings_gui.app:main"
+
+[tool.setuptools]
+packages = ["oxide_settings_gui", "oxide_settings_gui.pages"]
+
+[tool.setuptools.package-data]
+oxide_settings_gui = ["style.css"]

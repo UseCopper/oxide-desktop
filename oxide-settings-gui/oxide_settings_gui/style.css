@@ -1,0 +1,29 @@
+/* What libadwaita does not already do. The palette is the theme's: a settings
+   app that invented its own colours would be a settings app that looks like a
+   different desktop from the one it is changing. */
+
+.sidebar {
+    background-color: alpha(@window_bg_color, 0.6);
+    border-right: 1px solid alpha(@borders, 0.6);
+}
+
+.sidebar list {
+    background: transparent;
+}
+
+.sidebar row {
+    padding: 2px 6px;
+    border-radius: 8px;
+}
+
+.sidebar row:selected {
+    background-color: alpha(@accent_bg_color, 0.18);
+}
+
+.avatar {
+    border-radius: 999px;
+}
+
+.mono {
+    font-family: monospace;
+}

@@ -1,0 +1,101 @@
+"""The settings window: a page per thing, behind a sidebar."""
+
+from __future__ import annotations
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
+
+from gi.repository import Adw, Gdk, Gtk
+
+from .pages.about import AboutPage
+from .pages.appearance import AppearancePage
+from .pages.bluetooth import BluetoothPage
+from .pages.drivers import DriversPage
+from .pages.network import NetworkPage
+from .pages.users import UsersPage
+
+
+class SettingsWindow(Adw.ApplicationWindow):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.set_title("System Settings")
+        self.set_default_size(1000, 740)
+        # A settings window that cannot be made narrow is a settings window
+        # that cannot be used beside the thing it is changing.
+        self.set_size_request(720, 480)
+
+        self.toasts = Adw.ToastOverlay()
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        refresh.set_tooltip_text("Reload this page")
+        refresh.add_css_class("flat")
+        refresh.connect("clicked", self._refresh)
+        header.pack_end(refresh)
+        toolbar.add_top_bar(header)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_vexpand(True)
+        self.stack.set_hexpand(True)
+
+        self.pages = [
+            AppearancePage(),
+            NetworkPage(),
+            BluetoothPage(),
+            UsersPage(),
+            DriversPage(),
+            AboutPage(),
+        ]
+        for page in self.pages:
+            self.stack.add_titled(page, page.get_title(), page.get_title())
+
+        sidebar = Gtk.StackSidebar(stack=self.stack)
+        sidebar.set_size_request(210, -1)
+        sidebar.add_css_class("sidebar")
+
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        body.append(sidebar)
+        body.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        body.append(self.stack)
+        toolbar.set_content(body)
+
+        self.toasts.set_child(toolbar)
+        self.set_content(self.toasts)
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._key_pressed)
+        self.add_controller(keys)
+
+        # The first visible-child notification happens while the pages are
+        # being added. Do not reload then: each page has just loaded itself.
+        self._ready = False
+        self.stack.connect("notify::visible-child", self._page_switched)
+        self._ready = True
+
+    def toast(self, text: str) -> None:
+        self.toasts.add_toast(Adw.Toast.new(text))
+
+    def _refresh(self, _button: Gtk.Button) -> None:
+        page = self.stack.get_visible_child()
+        if page is not None and hasattr(page, "reload"):
+            page.reload()
+
+    def _page_switched(self, _stack, _pspec) -> None:
+        if not self._ready:
+            return
+        # A page that was opened an age ago and is opened again may be stale:
+        # networks associate, Bluetooth devices connect, accounts change.
+        page = self.stack.get_visible_child()
+        if page is not None and hasattr(page, "reload"):
+            page.reload()
+
+    def _key_pressed(self, _controller, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
