@@ -39,6 +39,48 @@ class CpuAndMemoryTests(unittest.TestCase):
         self.assertEqual(system.memory_total("nothing here\n"), 0)
 
 
+class HardwarePresenceTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="oxide-hardware-"))
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_wifi_is_a_wireless_interface(self):
+        net = self.root / "net"
+        (net / "eth0").mkdir(parents=True)
+        self.assertFalse(system.has_wifi(net))
+        (net / "wlan0").mkdir()
+        (net / "wlan0" / "wireless").mkdir()
+        self.assertTrue(system.has_wifi(net))
+
+    def test_bluetooth_is_an_hci_adapter(self):
+        root = self.root / "bluetooth"
+        root.mkdir()
+        self.assertFalse(system.has_bluetooth(root))
+        (root / "hci0").mkdir()
+        self.assertTrue(system.has_bluetooth(root))
+
+
+class LspciTests(unittest.TestCase):
+    def test_the_market_name_comes_from_the_product_field(self):
+        line = '01:00.0 "VGA compatible controller" "NVIDIA Corporation" "AD102 [GeForce RTX 4090]" -r a1\n'
+        self.assertEqual(
+            system.parse_lspci_mm(line, "NVIDIA"),
+            "NVIDIA AD102 [GeForce RTX 4090]",
+        )
+        # A vendor already in the product name is not repeated.
+        line = '00:02.0 "VGA compatible controller" "Intel Corporation" "Intel Iris Xe"\n'
+        self.assertEqual(system.parse_lspci_mm(line, "Intel"), "Intel Iris Xe")
+
+    def test_junk_or_missing_output_is_not_a_name(self):
+        self.assertIsNone(system.parse_lspci_mm("", "NVIDIA"))
+        self.assertIsNone(system.parse_lspci_mm("not lspci output\n", "NVIDIA"))
+        self.assertIsNone(system.parse_lspci_mm('01:00.0 "VGA" "Vendor"\n', "Vendor"))
+
+
 class SysfsTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="oxide-sysfs-"))

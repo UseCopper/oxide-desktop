@@ -1,19 +1,24 @@
-"""Bluetooth adapters and devices, through BlueZ."""
+"""Bluetooth adapters and devices, through BlueZ.
+
+Discovery runs while the page is open. There is no scan button: the page is
+what asks the adapter to look, every few seconds, and the list is what it has
+found. Turning the adapter on starts it; closing the window stops it.
+"""
 
 from __future__ import annotations
-
-import time
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GLib, Gtk
 
 from oxide_settings import bluetooth
 
-from ..util import add, clear, empty_row
+from ..util import add, clear, empty_row, run_async
 from .base import Page
+
+REFRESH_INTERVAL = 3
 
 
 class BluetoothPage(Page):
@@ -21,27 +26,49 @@ class BluetoothPage(Page):
         super().__init__()
         self.set_title("Bluetooth")
         self.set_icon_name("bluetooth-active-symbolic")
+        self._busy = False
 
         self.adapter_group = Adw.PreferencesGroup(title="Adapter")
-        self.scan_button = Gtk.Button(icon_name="view-refresh-symbolic")
-        self.scan_button.set_tooltip_text("Scan for devices")
-        self.scan_button.add_css_class("flat")
-        self.scan_button.connect("clicked", self._scan)
-        self.adapter_group.set_header_suffix(self.scan_button)
         self.add(self.adapter_group)
 
         self.device_group = Adw.PreferencesGroup(title="Devices")
         self.add(self.device_group)
 
-        self.reload()
+        self._busy = True
+        run_async(self._load, self._loaded, self._failed)
+        GLib.timeout_add_seconds(REFRESH_INTERVAL, self._tick)
 
     def reload(self) -> None:
-        self.load(lambda: (bluetooth.adapters(), bluetooth.devices()), self._loaded)
+        if self._busy:
+            return
+        self._busy = True
+        run_async(self._load, self._loaded, self._failed)
+
+    @staticmethod
+    def _load():
+        adapters = bluetooth.adapters()
+        # A powered adapter that is not discovering is one nobody is looking
+        # through. Ask it again; "already discovering" is not an error worth
+        # showing and is caught here rather than reaching the page.
+        for adapter in adapters:
+            if adapter.powered and not adapter.discovering:
+                try:
+                    bluetooth.start_discovery(adapter.path)
+                except Exception:
+                    pass
+        return adapters, bluetooth.devices()
+
+    def _tick(self) -> bool:
+        if not self._busy:
+            self._busy = True
+            run_async(self._load, self._loaded, self._failed)
+        return True
 
     def _loaded(self, result) -> None:
+        self._busy = False
+        self.clear_error()
         adapters, devices = result
         clear(self.adapter_group)
-        powered = [adapter for adapter in adapters if adapter.powered]
         if not adapters:
             add(self.adapter_group, empty_row("No Bluetooth adapter", "bluetooth-disabled-symbolic"))
         for adapter in adapters:
@@ -53,10 +80,14 @@ class BluetoothPage(Page):
             switch.set_active(adapter.powered)
             switch.connect("notify::active", self._toggled, adapter)
             add(self.adapter_group, switch)
-        self.scan_button.set_sensitive(bool(powered))
-        self._fill_devices(devices)
+        self._devices(devices)
 
-    def _fill_devices(self, devices) -> None:
+    def _failed(self, err: BaseException) -> None:
+        self._busy = False
+        # The timer retries; a missing BlueZ is shown as the page's error.
+        self.show_error(err)
+
+    def _devices(self, devices) -> None:
         clear(self.device_group)
         if not devices:
             add(self.device_group, empty_row("No devices", "bluetooth-symbolic"))
@@ -66,11 +97,17 @@ class BluetoothPage(Page):
             action = Adw.ActionRow(title=device.name, subtitle=f"{device.address} · {state}")
             action.add_prefix(Gtk.Image.new_from_icon_name(device.icon or "bluetooth-symbolic"))
             if device.connected:
-                action.add_suffix(self._button("Disconnect", lambda d=device: bluetooth.disconnect(d.path), f"Disconnected from {device.name}"))
+                action.add_suffix(
+                    self._button("Disconnect", lambda path=device.path: bluetooth.disconnect(path), f"Disconnected from {device.name}")
+                )
             elif device.paired:
-                action.add_suffix(self._button("Connect", lambda d=device: bluetooth.connect(d.path), f"Connected to {device.name}"))
+                action.add_suffix(
+                    self._button("Connect", lambda path=device.path: bluetooth.connect(path), f"Connected to {device.name}")
+                )
             else:
-                action.add_suffix(self._button("Pair", lambda d=device: bluetooth.pair(d.path), f"Paired with {device.name}"))
+                action.add_suffix(
+                    self._button("Pair", lambda path=device.path: bluetooth.pair(path), f"Paired with {device.name}")
+                )
             add(self.device_group, action)
 
     def _button(self, label: str, action, done_text: str) -> Gtk.Button:
@@ -78,7 +115,7 @@ class BluetoothPage(Page):
         button.add_css_class("flat")
 
         def clicked(_button) -> None:
-            self.load(
+            run_async(
                 action,
                 lambda _: (self.toast(done_text), self.reload()),
                 self.failed_action,
@@ -89,41 +126,21 @@ class BluetoothPage(Page):
 
     def _toggled(self, switch: Adw.SwitchRow, _pspec, adapter: bluetooth.Adapter) -> None:
         enabled = switch.get_active()
-        self.load(
+        run_async(
             lambda: bluetooth.set_powered(adapter.path, enabled),
             lambda _: (self.toast(f"Bluetooth {'on' if enabled else 'off'}"), self.reload()),
             self.failed_action,
         )
 
-    def _scan(self, _button: Gtk.Button) -> None:
-        powered = [adapter for adapter in bluetooth.adapters() if adapter.powered]
-        if not powered:
-            self.toast("Turn Bluetooth on first")
-            return
-        self.scan_button.set_sensitive(False)
-        self.toast("Scanning for devices…")
-
-        def scan():
-            started = []
-            try:
-                for adapter in powered:
-                    bluetooth.start_discovery(adapter.path)
-                    started.append(adapter)
-                time.sleep(8.0)
-            finally:
-                for adapter in started:
+    def close(self) -> None:
+        """Stop looking when the window goes; a radio left scanning is a battery
+        left running for nobody."""
+        try:
+            for adapter in bluetooth.adapters():
+                if adapter.powered:
                     try:
                         bluetooth.stop_discovery(adapter.path)
                     except Exception:
                         pass
-            return bluetooth.devices()
-
-        def done(_devices):
-            self.scan_button.set_sensitive(True)
-            self.reload()
-
-        def failed(err):
-            self.scan_button.set_sensitive(True)
-            self.failed_action(err)
-
-        self.load(scan, done, failed)
+        except Exception:
+            pass

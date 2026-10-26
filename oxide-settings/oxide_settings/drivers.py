@@ -86,3 +86,272 @@ def report() -> list[GpuDriver]:
 def packagekit_available() -> bool:
     connection = dbus.bus(system=True)
     return dbus.has_owner(connection, PACKAGEKIT) or dbus.activatable(connection, PACKAGEKIT)
+
+
+# ---------------------------------------------------------------- PackageKit
+#
+# The package manager is the only thing that may install or remove a driver.
+# Two transactions are used: one search, one install. Both are asynchronous on
+# the caller's main loop — PackageKit reports results as signals on the
+# transaction object — so the window never blocks on the package database.
+
+PACKAGEKIT = "org.freedesktop.PackageKit"
+PACKAGEKIT_PATH = "/org/freedesktop/PackageKit"
+TRANSACTION = "org.freedesktop.PackageKit.Transaction"
+
+# PkInfoEnum: the only member that means "this one is already here".
+INFO_INSTALLED = 1
+
+# PkTransactionFlagEnum: only trusted packages, and allow a downgrade because
+# the versions menu offers older ones on purpose.
+INSTALL_FLAGS = 1 | 8
+
+# A GDBus connection only stays open while something holds it. The signal
+# subscription is held by the connection, so the search callback is what would
+# keep it alive — a cycle, and not one to rely on. The connection is kept here
+# from subscribe to Finished.
+_PENDING: dict[int, tuple] = {}
+
+
+@dataclass(frozen=True)
+class DriverPackage:
+    name: str
+    version: str
+    arch: str
+    repo: str
+    installed: bool
+    package_id: str
+    summary: str
+
+
+def _gi():
+    import gi
+
+    gi.require_version("Gio", "2.0")
+    gi.require_version("GLib", "2.0")
+    from gi.repository import Gio, GLib
+
+    return Gio, GLib
+
+
+def parse_package_id(package_id: str) -> tuple[str, str, str, str] | None:
+    """`name;version;arch;repo` from a PackageKit package id."""
+    parts = package_id.split(";")
+    if len(parts) < 4 or not parts[0] or not parts[1]:
+        return None
+    return parts[0], parts[1], parts[2], parts[3]
+
+
+def package_patterns(vendor: str) -> list[str]:
+    # SearchNames matches package names; the vendor's driver stack is named
+    # after the vendor. AMD and Intel are both Mesa on the user-space side.
+    return {
+        "nvidia": ["nvidia"],
+        "amd": ["mesa"],
+        "intel": ["mesa"],
+    }.get(vendor.strip().lower(), ["mesa"])
+
+
+def _version_key(version: str):
+    import re
+
+    return tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in re.split(r"(\d+)", version)
+        if part
+    )
+
+
+# The packages that are a driver variant rather than one component of every
+# variant. A package database has dozens of `nvidia-*` names; a versions menu
+# that lists the CUDA libraries beside the driver is a menu nobody can use.
+DRIVER_PACKAGES = {
+    "nvidia": {
+        "akmod-nvidia",
+        "akmod-nvidia-open",
+        "kmod-nvidia",
+        "kmod-nvidia-open",
+        "kmod-nvidia-latest-dkms",
+        "kmod-nvidia-open-dkms",
+        "nvidia-driver",
+        "nvidia-open",
+        "xorg-x11-drv-nvidia",
+    },
+    "amd": {"mesa-dri-drivers", "mesa-vulkan-drivers", "mesa-libgl", "mesa-vdpau-drivers"},
+    "intel": {"mesa-dri-drivers", "mesa-vulkan-drivers", "mesa-libgl", "mesa-vdpau-drivers"},
+}
+
+
+def is_driver_package(vendor: str, name: str) -> bool:
+    wanted = DRIVER_PACKAGES.get(vendor.strip().lower())
+    return wanted is None or name.lower() in wanted
+
+
+def _group(vendor: str, packages: list[DriverPackage]) -> list[DriverPackage]:
+    """Installed first, then newest to oldest, grouped by package name."""
+    names: dict[str, list[DriverPackage]] = {}
+    for package in packages:
+        if is_driver_package(vendor, package.name):
+            names.setdefault(package.name, []).append(package)
+    result: list[DriverPackage] = []
+    # Names with an installed member come first: that is the variant in use,
+    # and the others are the alternatives.
+    ordered = sorted(
+        names.items(),
+        key=lambda item: (not any(package.installed for package in item[1]), item[0]),
+    )
+    for _name, members in ordered[:12]:
+        members.sort(key=lambda package: (package.installed, _version_key(package.version)), reverse=True)
+        result.extend(members[:10])
+    return result
+
+
+def search_driver_packages(vendor: str, done, failed) -> None:
+    """Search the package manager for the vendor's driver variants.
+
+    `done` is called with `DriverPackage` rows; `failed` with a `DBusError`.
+    The search runs on the caller's main loop.
+    """
+    try:
+        Gio, _GLib = _gi()
+        connection = dbus.bus(system=True)
+        path = dbus.call(
+            connection,
+            PACKAGEKIT,
+            PACKAGEKIT_PATH,
+            PACKAGEKIT,
+            "CreateTransaction",
+            None,
+            (),
+            "(o)",
+        ).unpack()[0]
+    except dbus.DBusError as err:
+        failed(err)
+        return
+
+    packages: list[DriverPackage] = []
+    error: str | None = None
+    subscription = 0
+
+    def on_signal(_connection, _sender, _path, _interface, signal, parameters, _user):
+        nonlocal error
+        if signal == "Package":
+            info, package_id, summary = parameters.unpack()
+            parsed = parse_package_id(package_id)
+            if parsed is None:
+                return
+            name, version, arch, repo = parsed
+            packages.append(
+                DriverPackage(
+                    name=name,
+                    version=version,
+                    arch=arch,
+                    repo=repo,
+                    installed=int(info) == INFO_INSTALLED,
+                    package_id=package_id,
+                    summary=summary,
+                )
+            )
+        elif signal == "ErrorCode":
+            _code, details = parameters.unpack()
+            error = details
+        elif signal == "Finished":
+            _PENDING.pop(subscription, None)
+            _connection.signal_unsubscribe(subscription)
+            if error is not None and not packages:
+                failed(dbus.DBusError(error))
+            else:
+                done(_group(vendor, packages))
+
+    try:
+        subscription = connection.signal_subscribe(
+            PACKAGEKIT,
+            TRANSACTION,
+            None,
+            path,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            on_signal,
+            None,
+        )
+        _PENDING[subscription] = (connection, path)
+        dbus.call(
+            connection,
+            PACKAGEKIT,
+            path,
+            TRANSACTION,
+            "SearchNames",
+            "(tas)",
+            (0, package_patterns(vendor)),
+            None,
+            timeout=10000,
+        )
+    except dbus.DBusError as err:
+        if subscription:
+            _PENDING.pop(subscription, None)
+            connection.signal_unsubscribe(subscription)
+        failed(err)
+
+
+def install_package(package_id: str, done, failed) -> None:
+    """Install (or downgrade to) one package. `done(True/False)` when it ends."""
+    try:
+        Gio, _GLib = _gi()
+        connection = dbus.bus(system=True)
+        path = dbus.call(
+            connection,
+            PACKAGEKIT,
+            PACKAGEKIT_PATH,
+            PACKAGEKIT,
+            "CreateTransaction",
+            None,
+            (),
+            "(o)",
+        ).unpack()[0]
+    except dbus.DBusError as err:
+        failed(err)
+        return
+
+    error: str | None = None
+    subscription = 0
+
+    def on_signal(_connection, _sender, _path, _interface, signal, parameters, _user):
+        nonlocal error
+        if signal == "ErrorCode":
+            _code, details = parameters.unpack()
+            error = details
+        elif signal == "Finished":
+            code = int(parameters.unpack()[0])
+            _PENDING.pop(subscription, None)
+            _connection.signal_unsubscribe(subscription)
+            if error is not None and code != 0:
+                failed(dbus.DBusError(error))
+            else:
+                done(code == 0)
+
+    try:
+        subscription = connection.signal_subscribe(
+            PACKAGEKIT,
+            TRANSACTION,
+            None,
+            path,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            on_signal,
+            None,
+        )
+        _PENDING[subscription] = (connection, path)
+        dbus.call(
+            connection,
+            PACKAGEKIT,
+            path,
+            TRANSACTION,
+            "InstallPackages",
+            "(tas)",
+            (INSTALL_FLAGS, [package_id]),
+            None,
+        )
+    except dbus.DBusError as err:
+        if subscription:
+            connection.signal_unsubscribe(subscription)
+        failed(err)

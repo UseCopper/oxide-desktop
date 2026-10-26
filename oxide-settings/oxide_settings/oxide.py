@@ -89,7 +89,7 @@ def accent() -> str | None:
 def normalize_hex(value: str) -> str:
     match = _HEX.match(value.strip())
     if not match:
-        raise ValueError(f"{value!r} is not a #rrggbb colour")
+        raise ValueError(f"{value!r} is not a #rrggbb color")
     return "#" + match.group("hex").lower()
 
 

@@ -1,4 +1,9 @@
-"""Wi-Fi and wired networks, through NetworkManager."""
+"""Wi-Fi: the radio, the networks in range, and joining one.
+
+The list scans on its own while the page is open. A Scan button was a button
+that only did what the page should be doing anyway; a settings app that shows
+the networks from five minutes ago is a settings app that lies.
+"""
 
 from __future__ import annotations
 
@@ -8,11 +13,11 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GLib, Gtk
 
 from oxide_settings import network
 
-from ..util import add, clear, empty_row, row
+from ..util import add, clear, empty_row, run_async
 from .base import Page
 
 SIGNAL_ICONS = {
@@ -22,6 +27,8 @@ SIGNAL_ICONS = {
     "weak": "network-wireless-signal-weak-symbolic",
     "none": "network-wireless-signal-none-symbolic",
 }
+
+SCAN_INTERVAL = 5
 
 
 def signal_icon(strength: int) -> str:
@@ -36,98 +43,69 @@ def signal_icon(strength: int) -> str:
     return SIGNAL_ICONS["none"]
 
 
-class NetworkPage(Page):
+class WifiPage(Page):
     def __init__(self) -> None:
         super().__init__()
-        self.set_title("Network")
+        self.set_title("Wi-Fi")
         self.set_icon_name("network-wireless-symbolic")
+        self._busy = False
 
         wireless = Adw.PreferencesGroup(title="Wireless")
         self.wifi = Adw.SwitchRow(title="Wi-Fi", subtitle="Reading the radio…")
         self._wifi_handler = self.wifi.connect("notify::active", self._wifi_toggled)
         wireless.add(self.wifi)
-
-        self.scan_row = Adw.ActionRow(
-            title="Scan",
-            subtitle="Ask NetworkManager for a fresh list of networks",
-        )
-        self.scan_button = Gtk.Button(label="Scan")
-        self.scan_button.add_css_class("flat")
-        self.scan_button.connect("clicked", self._scan)
-        self.scan_row.add_suffix(self.scan_button)
-        wireless.add(self.scan_row)
         self.add(wireless)
 
-        self.networks_group = Adw.PreferencesGroup(title="Networks")
-        self.add(self.networks_group)
-
-        self.wired_group = Adw.PreferencesGroup(title="Wired")
-        self.add(self.wired_group)
+        self.networks = Adw.PreferencesGroup(title="Networks")
+        self.add(self.networks)
 
         self.reload()
+        GLib.timeout_add_seconds(SCAN_INTERVAL, self._tick)
 
     def reload(self) -> None:
-        self.load(
-            lambda: (network.wifi_enabled(), network.devices(), network.wifi_networks()),
+        run_async(
+            lambda: (network.wifi_enabled(), network.wifi_networks()),
             self._loaded,
+            self._failed,
         )
+
+    def _tick(self) -> bool:
+        if not self._busy:
+            self._busy = True
+            run_async(self._scan, self._scanned, self._scan_failed)
+        return True
+
+    @staticmethod
+    def _scan():
+        network.scan()
+        # RequestScan answers before the scan has happened; the access point
+        # list is what it found last time until it has.
+        time.sleep(1.5)
+        return network.wifi_enabled(), network.wifi_networks()
+
+    def _scanned(self, result) -> None:
+        self._busy = False
+        self._apply(result)
+
+    def _scan_failed(self, err: BaseException) -> None:
+        self._busy = False
+        self._failed(err)
 
     def _loaded(self, result) -> None:
-        enabled, devices, networks = result
+        self._apply(result)
+
+    def _failed(self, err: BaseException) -> None:
+        # The next timer tick tries again; the row says what is wrong now.
+        self.show_error(err)
+
+    def _apply(self, result) -> None:
+        enabled, networks = result
+        self.clear_error()
         self._set_wifi(enabled)
         self.wifi.set_subtitle(f"{len(networks)} in range" if networks else "No networks in range")
-        self._fill_networks(networks)
-        wired = [device for device in devices if device.kind == "ethernet"]
-        clear(self.wired_group)
-        if not wired:
-            add(self.wired_group, empty_row("No wired devices", "network-wired-symbolic"))
-        for device in wired:
-            detail = device.state
-            if device.connection:
-                detail += f" · {device.connection}"
-            add(self.wired_group, row(device.name, detail, "network-wired-symbolic"))
-
-    def _set_wifi(self, enabled: bool) -> None:
-        self.wifi.handler_block(self._wifi_handler)
-        self.wifi.set_active(enabled)
-        self.wifi.handler_unblock(self._wifi_handler)
-
-    def _wifi_toggled(self, row: Adw.SwitchRow, _pspec) -> None:
-        enabled = row.get_active()
-        self.load(
-            lambda: network.set_wifi_enabled(enabled),
-            lambda _: (self.toast("Wi-Fi on" if enabled else "Wi-Fi off"), self.reload()),
-            self.failed_action,
-        )
-
-    def _scan(self, _button: Gtk.Button) -> None:
-        self.scan_button.set_sensitive(False)
-        self.scan_button.set_label("Scanning…")
-
-        def scan():
-            network.scan()
-            # RequestScan returns before the scan has happened; the access point
-            # list is what it found last time until it has. Give it a moment.
-            time.sleep(2.0)
-            return network.wifi_networks()
-
-        def done(networks):
-            self.scan_button.set_sensitive(True)
-            self.scan_button.set_label("Scan")
-            self._fill_networks(networks)
-            self.toast(f"{len(networks)} networks in range")
-
-        def failed(err):
-            self.scan_button.set_sensitive(True)
-            self.scan_button.set_label("Scan")
-            self.failed_action(err)
-
-        self.load(scan, done, failed)
-
-    def _fill_networks(self, networks) -> None:
-        clear(self.networks_group)
+        clear(self.networks)
         if not networks:
-            add(self.networks_group, empty_row("No networks in range", "network-wireless-symbolic"))
+            add(self.networks, empty_row("No networks in range", "network-wireless-symbolic"))
             return
         for found in networks:
             state = "connected" if found.active else "secured" if found.secure else "open"
@@ -138,14 +116,26 @@ class NetworkPage(Page):
             action.add_prefix(Gtk.Image.new_from_icon_name(signal_icon(found.strength)))
             if found.active:
                 button = Gtk.Button(label="Disconnect")
-                button.add_css_class("flat")
                 button.connect("clicked", lambda _b, found=found: self._disconnect(found))
             else:
                 button = Gtk.Button(label="Connect")
-                button.add_css_class("flat")
                 button.connect("clicked", lambda _b, found=found: self._connect(found))
+            button.add_css_class("flat")
             action.add_suffix(button)
-            add(self.networks_group, action)
+            add(self.networks, action)
+
+    def _set_wifi(self, enabled: bool) -> None:
+        self.wifi.handler_block(self._wifi_handler)
+        self.wifi.set_active(enabled)
+        self.wifi.handler_unblock(self._wifi_handler)
+
+    def _wifi_toggled(self, row: Adw.SwitchRow, _pspec) -> None:
+        enabled = row.get_active()
+        run_async(
+            lambda: network.set_wifi_enabled(enabled),
+            lambda _: (self.toast("Wi-Fi on" if enabled else "Wi-Fi off"), self.reload()),
+            self.failed_action,
+        )
 
     def _connect(self, found: network.WifiNetwork) -> None:
         if not found.secure:
@@ -158,7 +148,6 @@ class NetworkPage(Page):
         entry = Gtk.Entry()
         entry.set_visibility(False)
         entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-        entry.set_activates_default(True)
         entry.set_placeholder_text("Password")
         dialog.set_extra_child(entry)
         dialog.add_response("cancel", "Cancel")
@@ -180,14 +169,14 @@ class NetworkPage(Page):
 
     def _join(self, found: network.WifiNetwork, password: str | None) -> None:
         self.toast(f"Connecting to {found.ssid}…")
-        self.load(
+        run_async(
             lambda: network.connect_wifi(found.ssid, password),
             lambda _active: (self.toast(f"Connected to {found.ssid}"), self.reload()),
             self.failed_action,
         )
 
     def _disconnect(self, found: network.WifiNetwork) -> None:
-        self.load(
+        run_async(
             lambda: network.disconnect(found.device),
             lambda _: (self.toast(f"Disconnected from {found.ssid}"), self.reload()),
             self.failed_action,

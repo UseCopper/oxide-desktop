@@ -17,15 +17,20 @@ the GUI say so.
 | `network` | `org.freedesktop.NetworkManager` | Wi-Fi list and connect, wired list, radio toggle |
 | `bluetooth` | `org.bluez` | adapters, devices, power, discovery, pair/connect |
 | `users` | `org.freedesktop.Accounts` | local accounts, avatars, account type |
-| `drivers` | sysfs, `/proc/modules` | GPU driver and kernel-module state |
-| `appearance` | GTK settings, XDG portal, oxide config | theme, icons, accent, wallpaper |
-| `oxide` | `~/.config/oxide-desktop/settings.conf` | the contract with oxide-desktop |
+| `drivers` | sysfs, `/proc/modules`, `lspci`, PackageKit | cards by their real name, kernel module, available driver versions |
+| `appearance` | `org.oxide.Desktop`, GTK settings, XDG portal | accent, wallpaper and scaling, theme for display |
+| `oxide` | `~/.config/oxide-desktop/settings.conf` | reading the desktop's own settings |
 
-`drivers` is deliberately read-only. Installing a GPU driver means PackageKit
-(`org.freedesktop.PackageKit`) and firmware means fwupd; neither is wired up
-yet, and shelling out to a distribution's package manager would be the wrong
-shape for this app. What it does now is show what is actually loaded, which is
-the part a driver page has to get right before it can offer to change it.
+The compositor owns its appearance. `appearance.set_accent` and
+`set_wallpaper` do not write its file; they call `org.oxide.Desktop`, which
+applies the change to the running session and writes the file itself. This is
+what makes a change live instead of "next session".
+
+`drivers` reads the card's market name from `lspci` and searches PackageKit for
+the driver variants on offer. The versions menu has the installed version, the
+newer and older ones, and the alternatives (the proprietary and open NVIDIA
+stacks, Mesa for AMD and Intel). Installing goes through PackageKit and its
+policy; nothing here calls a distribution's package manager.
 
 ## Running it
 
@@ -74,5 +79,6 @@ python3 -m unittest discover -s tests
 ```
 
 They cover the parts that can be dishonest if they are wrong: os-release
-parsing that may or may not quote, sysfs GPU discovery, interface state, the
-settings-file round trip, and SSID decoding.
+parsing that may or may not quote, sysfs GPU discovery, hardware presence,
+interface state, `lspci` names, the settings-file round trip, and SSID
+decoding. There are twenty of them.

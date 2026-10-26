@@ -25,24 +25,28 @@ is not installed, so the second form works without ceremony.
 
 ## Pages
 
-- **Appearance** — theme, icons, accent and wallpaper. The accent is remembered
-  in `~/.config/oxide-desktop/settings.conf`; the running panel still reads
-  the XDG portal, and the page says so rather than pretending the change is
-  live.
-- **Network** — Wi-Fi radio, access points with signal and security, connect
-  (with a password dialog), disconnect, wired devices. NetworkManager does the
-  work; this is the ordinary `AddAndActivateConnection` flow, not `nmcli`
-  output.
-- **Bluetooth** — adapter power, a timed discovery scan, pair/connect/
-  disconnect. BlueZ is started on demand; if it cannot be, the page says which
-  service refused instead of showing an empty list.
+- **Appearance** — the accent and the wallpaper. Both are changed in the
+  running compositor over `org.oxide.Desktop`, which applies them to the
+  session and writes its own configuration; the page no longer claims a change
+  takes effect next session, because it does not. The wallpaper has a preview,
+  a Change button (a file chooser for images) and Fill / Fit / Stretch / Center
+  scaling. Themes are not here: they are GTK's, and the desktop's own
+  appearance is the accent and the picture.
+- **Wi-Fi** — only present when the machine has a wireless interface. The radio
+  switch and the networks in range, scanned continuously while the page is
+  open; joining a secured network asks for its password.
+- **Ethernet** — wired ports and the connection each one carries.
+- **Bluetooth** — only present when the machine has an `hci` adapter. Power,
+  discovery and pair/connect/disconnect. Discovery runs while the page is open
+  and stops when the window closes; there is no scan button to press.
 - **Users** — local accounts from AccountsService, with avatars, account type
   and which one is you. Read-only: creating accounts and changing passwords
-  need policy authorisation and are not a prototype's job.
-- **Drivers** — every DRM card, the kernel module bound to it, whether it is
-  loaded and its version, with a plain-language note about what that driver is.
-  Read-only on purpose; installing a driver belongs in PackageKit and is the
-  next piece.
+  need policy authorisation.
+- **Drivers** — **Graphics Cards**, each named by `lspci`, with the kernel
+  module and version it is running. A **Versions** menu on each card lists the
+  driver variants and their installed, newer and older versions from
+  PackageKit; choosing one asks before installing it. The old driver-packages
+  section is gone.
 - **About** — the machine, the session and the hardware.
 
 Every page loads on a worker thread and updates the window on the GTK main

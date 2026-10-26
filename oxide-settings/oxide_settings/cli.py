@@ -302,7 +302,7 @@ def _appearance(args) -> None:
         appearance.set_accent(args.accent)
         changed = True
     if args.wallpaper:
-        appearance.set_wallpaper(args.wallpaper)
+        appearance.set_wallpaper(args.wallpaper, args.wallpaper_mode)
         changed = True
     current = appearance.current()
     if args.json:
@@ -315,13 +315,13 @@ def _appearance(args) -> None:
             "scheme": "dark" if current.dark else "light",
             "accent": f"{current.accent} ({current.accent_source})",
             "wallpaper": current.wallpaper or "unknown",
+            "wallpaper mode": appearance.mode_name(current.mode),
+            "live": "yes" if current.live else "no — oxide-desktop is not running",
         },
         False,
     )
     if changed:
-        print("\n  Written to the oxide-desktop settings file.")
-        print("  The running session picks it up when oxide-desktop watches that file;")
-        print("  this prototype does not pretend it already has.")
+        print("\n  The compositor applied it to the running session and wrote its own config.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -337,8 +337,14 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("drivers", help="GPU driver state (read only)")
     commands.add_parser("users", help="local user accounts")
     appearance_parser = commands.add_parser("appearance", help="theme, accent and wallpaper")
-    appearance_parser.add_argument("--accent", metavar="#RRGGBB", help="remember an accent for oxide-desktop")
-    appearance_parser.add_argument("--wallpaper", metavar="PATH", help="remember a wallpaper for oxide-desktop")
+    appearance_parser.add_argument("--accent", metavar="#RRGGBB", help="change the running desktop's accent")
+    appearance_parser.add_argument("--wallpaper", metavar="PATH", help="change the running desktop's wallpaper")
+    appearance_parser.add_argument(
+        "--wallpaper-mode",
+        choices=[mode for mode, _name in appearance.MODES],
+        default="fill",
+        help="how the wallpaper is fitted",
+    )
 
     network_parser = commands.add_parser("network", aliases=["wifi", "net"], help="Wi-Fi and wired networks")
     network_parser.add_argument(

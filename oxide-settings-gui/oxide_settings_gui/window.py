@@ -10,12 +10,15 @@ gi.require_version("Gdk", "4.0")
 
 from gi.repository import Adw, Gdk, Gtk
 
+from oxide_settings import system
+
 from .pages.about import AboutPage
 from .pages.appearance import AppearancePage
 from .pages.bluetooth import BluetoothPage
 from .pages.drivers import DriversPage
-from .pages.network import NetworkPage
+from .pages.ethernet import EthernetPage
 from .pages.users import UsersPage
+from .pages.wifi import WifiPage
 
 
 class SettingsWindow(Adw.ApplicationWindow):
@@ -43,14 +46,13 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.stack.set_vexpand(True)
         self.stack.set_hexpand(True)
 
-        self.pages = [
-            AppearancePage(),
-            NetworkPage(),
-            BluetoothPage(),
-            UsersPage(),
-            DriversPage(),
-            AboutPage(),
-        ]
+        self.pages = [AppearancePage()]
+        if system.has_wifi():
+            self.pages.append(WifiPage())
+        self.pages.append(EthernetPage())
+        if system.has_bluetooth():
+            self.pages.append(BluetoothPage())
+        self.pages += [UsersPage(), DriversPage(), AboutPage()]
         for page in self.pages:
             self.stack.add_titled(page, page.get_title(), page.get_title())
 
@@ -70,12 +72,19 @@ class SettingsWindow(Adw.ApplicationWindow):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._key_pressed)
         self.add_controller(keys)
+        self.connect("close-request", self._closing)
 
         # The first visible-child notification happens while the pages are
         # being added. Do not reload then: each page has just loaded itself.
         self._ready = False
         self.stack.connect("notify::visible-child", self._page_switched)
         self._ready = True
+
+    def _closing(self, _window) -> bool:
+        for page in self.pages:
+            if hasattr(page, "close"):
+                page.close()
+        return False
 
     def toast(self, text: str) -> None:
         self.toasts.add_toast(Adw.Toast.new(text))

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import socket
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,9 +44,15 @@ class Gpu:
     vendor: str
     driver: str | None
     module: str | None
+    # The name the card actually has, from `lspci`. Empty when pciutils is not
+    # installed or the lookup failed, in which case the vendor and ids are the
+    # honest fallback.
+    name: str = ""
 
     @property
     def description(self) -> str:
+        if self.name:
+            return self.name
         if self.vendor_id is None or self.device_id is None:
             return self.vendor
         return f"{self.vendor} {self.vendor_id:04x}:{self.device_id:04x}"
@@ -160,6 +168,50 @@ def _uevent(path: Path) -> dict[str, str]:
     return values
 
 
+def parse_lspci_mm(text: str, vendor: str) -> str | None:
+    """The card's market name from one `lspci -mm` line.
+
+    Example: `01:00.0 "VGA compatible controller" "NVIDIA Corporation"
+    "AD102 [GeForce RTX 4090]" -r a1`. The fourth field is the product; the
+    vendor is already known and is put in front when the product does not
+    repeat it.
+    """
+    for line in text.splitlines():
+        try:
+            fields = shlex.split(line)
+        except ValueError:
+            continue
+        if len(fields) < 4:
+            continue
+        product = fields[3]
+        manufacturer = fields[2]
+        if not product:
+            continue
+        if vendor and product.lower().startswith(vendor.lower()):
+            return product
+        if vendor and manufacturer.startswith(vendor):
+            return f"{vendor} {product}"
+        return f"{manufacturer} {product}" if manufacturer else product
+    return None
+
+
+def pci_name(slot: str | None, vendor: str) -> str | None:
+    """Ask `lspci` what a PCI slot is called, if it can be asked."""
+    if not slot:
+        return None
+    try:
+        result = subprocess.run(
+            ["lspci", "-s", slot, "-mm"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return parse_lspci_mm(result.stdout, vendor) if result.stdout else None
+
+
 def gpus(root: Path = Path("/sys/class/drm")) -> tuple[Gpu, ...]:
     """Every DRM card, with the driver the kernel has bound to it.
 
@@ -191,6 +243,7 @@ def gpus(root: Path = Path("/sys/class/drm")) -> tuple[Gpu, ...]:
                 vendor=vendor,
                 driver=driver,
                 module=module,
+                name=pci_name(uevent.get("PCI_SLOT_NAME"), vendor) or "",
             )
         )
     return tuple(cards)
@@ -222,6 +275,33 @@ def interfaces(root: Path = Path("/sys/class/net")) -> tuple[Interface, ...]:
             )
         )
     return tuple(result)
+
+
+def has_wifi(root: Path = Path("/sys/class/net")) -> bool:
+    """Whether this machine has a wireless interface.
+
+    Read from sysfs, which is there whether or not NetworkManager is running:
+    a settings app has to know which pages to offer before a session bus has
+    answered anything.
+    """
+    try:
+        entries = root.iterdir()
+    except OSError:
+        return False
+    return any(
+        (entry / "wireless").exists() or (entry / "phy80211").exists()
+        for entry in entries
+        if entry.is_dir()
+    )
+
+
+def has_bluetooth(root: Path = Path("/sys/class/bluetooth")) -> bool:
+    """Whether this machine has a Bluetooth adapter (an `hci` device)."""
+    try:
+        entries = root.iterdir()
+    except OSError:
+        return False
+    return any(entry.is_dir() and entry.name.startswith("hci") for entry in entries)
 
 
 def session_type() -> str:
