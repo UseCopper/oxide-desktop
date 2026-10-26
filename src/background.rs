@@ -35,6 +35,8 @@ use smithay::{
     utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
+use crate::settings::WallpaperMode;
+
 /// How long the wallpaper takes to settle in: coming up from nothing while
 /// growing to fill the output. Long enough to be a desktop arriving, short
 /// enough not to be a wait.
@@ -46,17 +48,97 @@ const BACKGROUND_START_SCALE: f64 = 0.85;
 /// When the wallpaper was first drawn, which is when its arrival starts.
 static APPEARED: OnceLock<Instant> = OnceLock::new();
 
-/// The image, decoded at most once, off the compositor's thread.
-static WALLPAPER: OnceLock<Mutex<Option<Wallpaper>>> = OnceLock::new();
-/// Whether that thread has been started. Separate from the cell above so the
-/// thread is spawned exactly once, by whichever frame gets there first.
+/// The picture on the desktop, the way it is fitted, and the request that is
+/// allowed to replace them. Behind a lock rather than decoded once, because a
+/// settings app can change either of them while the session is running.
+static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+/// Whether the first look at the settings has happened. Separate from the state
+/// so it is read exactly once, by whichever frame gets there first.
 static STARTED: Once = Once::new();
 
-/// The decoded image and its size. Cheap to clone: the pixels are shared.
+/// The decoded image, its size and where it came from. Cheap to clone: the
+/// pixels are shared.
 #[derive(Clone)]
 struct Wallpaper {
     buffer: Arc<MemoryRenderBuffer>,
     size: Size<i32, Buffer>,
+    path: PathBuf,
+}
+
+/// What is on screen now, and which decode is allowed to replace it.
+struct State {
+    wallpaper: Option<Wallpaper>,
+    mode: WallpaperMode,
+    /// Bumped by every request. A decode that finishes after a newer request
+    /// has been made is thrown away rather than flashing the wrong picture.
+    generation: u64,
+}
+
+fn state() -> &'static Mutex<State> {
+    STATE.get_or_init(|| {
+        Mutex::new(State {
+            wallpaper: None,
+            mode: WallpaperMode::Fill,
+            generation: 0,
+        })
+    })
+}
+
+/// Replace the wallpaper, or only the way it is fitted.
+///
+/// `cap` is the most pixels it will be decoded at, which the caller knows from
+/// the outputs. A request for the picture already on screen only changes the
+/// mode; nothing is decoded again.
+pub fn set(path: PathBuf, mode: WallpaperMode, cap: Size<i32, Physical>) {
+    let cap = Size::from((cap.w.max(1) as u32, cap.h.max(1) as u32));
+    request(path, mode, cap);
+}
+
+fn request(path: PathBuf, mode: WallpaperMode, cap: Size<u32, Physical>) {
+    let generation = {
+        let Ok(mut state) = state().lock() else {
+            return;
+        };
+        state.mode = mode;
+        if state
+            .wallpaper
+            .as_ref()
+            .is_some_and(|wallpaper| wallpaper.path == path)
+        {
+            return;
+        }
+        state.generation = state.generation.wrapping_add(1);
+        state.generation
+    };
+    std::thread::spawn(move || {
+        let loaded = load(&path, cap);
+        let Ok(mut state) = state().lock() else {
+            return;
+        };
+        if state.generation != generation {
+            return;
+        }
+        if let Some(wallpaper) = loaded {
+            state.wallpaper = Some(wallpaper);
+        }
+    });
+}
+
+/// Read the place the wallpaper should come from the first time it is asked
+/// for, with the cap of the first output to draw it on.
+fn ensure_started(cap: Size<i32, Physical>) {
+    STARTED.call_once(|| {
+        let appearance = crate::settings::read();
+        let cap = Size::from((cap.w.max(1) as u32, cap.h.max(1) as u32));
+        match appearance.wallpaper {
+            Some(path) => request(path, appearance.mode, cap),
+            None => {
+                if let Ok(mut state) = state().lock() {
+                    state.mode = appearance.mode;
+                }
+            }
+        }
+    });
 }
 
 /// The wallpaper element for one output, cover-scaled to fill it.
@@ -82,8 +164,13 @@ where
     R: Renderer + ImportMem,
     R::TextureId: Send + Clone + 'static,
 {
-    let wallpaper = wallpaper(max_physical)?;
-    let (src, full) = cover(wallpaper.size, output);
+    ensure_started(max_physical);
+    let (wallpaper, mode) = {
+        let state = state().lock().ok()?;
+        (state.wallpaper.clone(), state.mode)
+    };
+    let wallpaper = wallpaper?;
+    let (src, full) = placement(wallpaper.size, output, mode);
 
     // The appearance, timed from the first frame that has an image to draw: a
     // wallpaper that takes a second to decode should not have spent its fade
@@ -119,25 +206,6 @@ where
     .ok()
 }
 
-/// The wallpaper, if it has finished decoding. Starts the decode the first time
-/// it is asked.
-fn wallpaper(cap: Size<i32, Physical>) -> Option<Wallpaper> {
-    let cell = WALLPAPER.get_or_init(|| Mutex::new(None));
-    STARTED.call_once(|| {
-        // At least one pixel, so a not-yet-configured output cannot ask for a
-        // zero-sized image.
-        let cap = Size::from((cap.w.max(1) as u32, cap.h.max(1) as u32));
-        std::thread::spawn(move || {
-            let loaded = load(cap);
-            match cell.lock() {
-                Ok(mut slot) => *slot = loaded,
-                Err(_) => tracing::warn!("wallpaper lock was poisoned"),
-            }
-        });
-    });
-    cell.lock().ok().and_then(|slot| slot.clone())
-}
-
 /// The wallpaper's arrival, as an opacity and a size, at this point of its life.
 ///
 /// An opacity and a fraction of the output's size, so the picture comes up from
@@ -151,9 +219,8 @@ fn appearance(elapsed: Duration) -> (f64, f64) {
     (ease, grow)
 }
 
-fn load(cap: Size<u32, Physical>) -> Option<Wallpaper> {
-    let path = image_path()?;
-    let Some(rgba) = decode(&path, cap) else {
+fn load(path: &PathBuf, cap: Size<u32, Physical>) -> Option<Wallpaper> {
+    let Some(rgba) = decode(path, cap) else {
         return None;
     };
     let size = Size::from((rgba.width() as i32, rgba.height() as i32));
@@ -172,6 +239,7 @@ fn load(cap: Size<u32, Physical>) -> Option<Wallpaper> {
     Some(Wallpaper {
         buffer: Arc::new(buffer),
         size,
+        path: path.clone(),
     })
 }
 
@@ -199,36 +267,6 @@ fn decode(path: &PathBuf, cap: Size<u32, Physical>) -> Option<image::RgbaImage> 
     };
     let rgba = image.to_rgba8();
     (rgba.width() > 0 && rgba.height() > 0).then_some(rgba)
-}
-
-/// Where the wallpaper is looked for, in order, ending at nothing.
-///
-/// The names are the ones a user would guess, and the extensions are the formats the
-/// compositor can read: the three the `image` crate is built with. A picture in any other
-/// format has to be named outright with `OXIDE_WALLPAPER`.
-fn image_path() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("OXIDE_WALLPAPER") {
-        let path = PathBuf::from(explicit);
-        if path.is_file() {
-            return Some(path);
-        }
-        tracing::warn!(?path, "OXIDE_WALLPAPER is not a file");
-    }
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    let mut candidates = Vec::new();
-    for dir in [Some(config), data].into_iter().flatten() {
-        for name in ["wallpaper", "background"] {
-            for extension in ["png", "jpg", "jpeg", "webp"] {
-                candidates.push(dir.join("oxide").join(format!("{name}.{extension}")));
-            }
-        }
-    }
-    candidates.into_iter().find(|path| path.is_file())
 }
 
 /// How much of the image a covered output shows, and the size to draw it at.
@@ -264,6 +302,53 @@ fn cover(
         (crop_w, crop_h).into(),
     );
     (src, output)
+}
+
+/// The source rectangle and the size to draw it at, for each way of fitting.
+///
+/// Fill crops, Fit letterboxes, Stretch does exactly what it says, and Center
+/// keeps the picture at its own size (never enlarging it) and centres it.
+fn placement(
+    image: Size<i32, Buffer>,
+    output: Size<i32, Logical>,
+    mode: WallpaperMode,
+) -> (Rectangle<f64, Logical>, Size<i32, Logical>) {
+    let whole = Rectangle::<f64, Logical>::new(
+        (0.0, 0.0).into(),
+        (image.w as f64, image.h as f64).into(),
+    );
+    if image.w <= 0 || image.h <= 0 || output.w <= 0 || output.h <= 0 {
+        return (whole, output);
+    }
+    match mode {
+        WallpaperMode::Fill => cover(image, output),
+        WallpaperMode::Stretch => (whole, output),
+        WallpaperMode::Fit => {
+            let fit = (output.w as f64 / image.w as f64).min(output.h as f64 / image.h as f64);
+            (
+                whole,
+                Size::from((
+                    (image.w as f64 * fit).round() as i32,
+                    (image.h as f64 * fit).round() as i32,
+                )),
+            )
+        }
+        WallpaperMode::Center => {
+            // Original size, never enlarged. What does not fit is cropped,
+            // centred, rather than scaled down to fit.
+            let width = image.w.min(output.w);
+            let height = image.h.min(output.h);
+            let src = Rectangle::new(
+                (
+                    (image.w - width) as f64 / 2.0,
+                    (image.h - height) as f64 / 2.0,
+                )
+                    .into(),
+                (width as f64, height as f64).into(),
+            );
+            (src, Size::from((width, height)))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +399,38 @@ mod tests {
         assert_eq!(size, output);
         assert_eq!(src.size, Size::from((1920.0, 1080.0)));
         assert_eq!(src.loc, (0.0, 0.0).into());
+    }
+
+    #[test]
+    fn each_fitting_mode_draws_the_shape_it_says() {
+        let image = Size::from((1000, 1000));
+        let output = Size::from((800, 400));
+
+        // Fill crops to the output's shape and draws it at the output's size.
+        let (src, size) = placement(image, output, WallpaperMode::Fill);
+        assert_eq!(size, output);
+        assert_eq!(src.size, Size::from((1000.0, 500.0)));
+
+        // Fit keeps the whole picture and letterboxes it: a square on a wide
+        // output is 400x400.
+        let (src, size) = placement(image, output, WallpaperMode::Fit);
+        assert_eq!(src.size, Size::from((1000.0, 1000.0)));
+        assert_eq!(size, Size::from((400, 400)));
+
+        // Stretch uses the whole picture at the output's size, shape and all.
+        let (src, size) = placement(image, output, WallpaperMode::Stretch);
+        assert_eq!(src.size, Size::from((1000.0, 1000.0)));
+        assert_eq!(size, output);
+
+        // Center never enlarges it; an image bigger than the output is cropped.
+        let (src, size) = placement(image, output, WallpaperMode::Center);
+        assert_eq!(src.size, Size::from((800.0, 400.0)));
+        assert_eq!(src.loc, (100.0, 300.0).into(), "the crop is centred");
+        assert_eq!(size, output);
+
+        // A small picture in the middle of a bigger output stays its own size.
+        let (_, size) = placement(Size::from((320, 200)), Size::from((1920, 1080)), WallpaperMode::Center);
+        assert_eq!(size, Size::from((320, 200)));
     }
 
     #[test]
@@ -396,11 +513,11 @@ mod tests {
         std::fs::write(&file, b"not an image, but a file").expect("temp file");
         // SAFETY: single-threaded test, and the variable is read once.
         unsafe { std::env::set_var("OXIDE_WALLPAPER", &file) };
-        assert_eq!(image_path(), Some(file.clone()));
+        assert_eq!(crate::settings::legacy_wallpaper(), Some(file.clone()));
         // A path that is not there falls through to the directories rather than
         // being trusted.
         unsafe { std::env::set_var("OXIDE_WALLPAPER", dir.join("absent.png")) };
-        let found = image_path();
+        let found = crate::settings::legacy_wallpaper();
         assert!(
             found.is_none() || found.as_deref() != Some(file.as_path()),
             "a missing OXIDE_WALLPAPER was used anyway"

@@ -10,6 +10,7 @@
 pub mod background;
 pub mod cursor;
 pub mod desktop;
+pub mod desktop_dbus;
 pub mod dim;
 pub mod drawing;
 pub mod focus;
@@ -23,6 +24,7 @@ pub mod panel_conf;
 pub mod panel_ipc;
 pub mod panel_proto;
 pub mod render;
+pub mod settings;
 pub mod shell;
 pub mod state;
 pub mod text;

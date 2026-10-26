@@ -6908,6 +6908,9 @@ enum PanelEvent {
     },
     /// Alt was let go, or Escape was pressed: take the cards down.
     SwitchEnd,
+    /// The session's accent changed. The compositor owns it now, and the panel
+    /// is the other surface that has to follow.
+    Accent((f64, f64, f64)),
 }
 
 /// Reads the compositor's byte stream into events.
@@ -7004,6 +7007,17 @@ fn parse_frame(frame: &[u8]) -> Option<PanelEvent> {
         Some("menu") => Some(PanelEvent::OpenMenu),
         Some("switch") => parse_switch(&fields),
         Some("switch_end") => Some(PanelEvent::SwitchEnd),
+        Some("accent") => {
+            let colour: Vec<f64> = fields[1..]
+                .iter()
+                .filter_map(|field| field.parse::<f64>().ok())
+                .collect();
+            if colour.len() == 3 && colour.iter().all(|value| (0.0..=1.0).contains(value)) {
+                Some(PanelEvent::Accent((colour[0], colour[1], colour[2])))
+            } else {
+                None
+            }
+        }
         Some("closing") => Some(PanelEvent::Closing(
             fields[1..]
                 .iter()
@@ -7689,6 +7703,7 @@ fn start_polling(
                     );
                 }
                 PanelEvent::SwitchEnd => switcher_hide(&switcher),
+                PanelEvent::Accent(rgb) => apply_accent_rgb(rgb),
                 PanelEvent::Disconnected => {
                     // Forget the compositor's window list rather than leaving a stale one
                     // on screen: every square in it belongs to a compositor that is gone.
@@ -9766,23 +9781,23 @@ fn install_css() {
 /// would be needed to follow changes live.
 fn apply_accent() {
     let accent = system_accent();
-    ACCENT.with(|cell| {
-        cell.set((
-            accent.red() as f64,
-            accent.green() as f64,
-            accent.blue() as f64,
-        ))
-    });
+    apply_accent_rgb((
+        accent.red() as f64,
+        accent.green() as f64,
+        accent.blue() as f64,
+    ));
+}
+
+/// Reload the sheet with a colour: the session's, or one the compositor just
+/// sent because the settings app changed it.
+fn apply_accent_rgb((red, green, blue): (f64, f64, f64)) {
+    ACCENT.with(|cell| cell.set((red, green, blue)));
 
     let Some(display) = gdk::Display::default() else {
         return;
     };
-    let to_byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let sheet = style_sheet((
-        to_byte(accent.red()),
-        to_byte(accent.green()),
-        to_byte(accent.blue()),
-    ));
+    let to_byte = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let sheet = style_sheet((to_byte(red), to_byte(green), to_byte(blue)));
 
     STYLE_PROVIDER.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -9803,6 +9818,22 @@ fn apply_accent() {
 }
 
 fn system_accent() -> gdk::RGBA {
+    // The compositor is the owner: a colour chosen in the settings app is in
+    // the settings file before it is announced, so this is what a freshly
+    // started panel should use. The portal is the fallback for a session that
+    // has never had one of ours.
+    if let Some((red, green, blue)) = crate::settings::read()
+        .accent
+        .as_deref()
+        .and_then(crate::settings::parse_hex)
+    {
+        return gdk::RGBA::builder()
+            .red(red)
+            .green(green)
+            .blue(blue)
+            .alpha(1.0)
+            .build();
+    }
     portal_accent()
         .unwrap_or_else(|| gdk::RGBA::parse(DEFAULT_ACCENT).expect("valid default accent"))
 }

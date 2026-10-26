@@ -911,6 +911,27 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         #[cfg(feature = "xwayland")]
         XWaylandKeyboardGrabState::new::<Self>(&dh.clone());
 
+        // The settings app asks the session to change its own look. The ask
+        // arrives on a D-Bus thread and is handed to this loop, so the frame
+        // never waits for the bus.
+        let appearance = crate::settings::read();
+        if let Some(rgb) = appearance
+            .accent
+            .as_deref()
+            .and_then(crate::settings::parse_hex)
+        {
+            crate::shell::set_preview_color(rgb.into());
+        }
+        let (appearance_tx, appearance_rx) = smithay::reexports::calloop::channel::channel();
+        handle
+            .insert_source(appearance_rx, |event, _, data| {
+                if let smithay::reexports::calloop::channel::Event::Msg(change) = event {
+                    data.apply_appearance(change);
+                }
+            })
+            .expect("Failed to create the appearance channel");
+        crate::desktop_dbus::start(appearance_tx, appearance);
+
         let mut state = AnvilState {
             backend_data,
             display_handle: dh,
