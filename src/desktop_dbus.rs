@@ -259,3 +259,21 @@ fn largest_output(space: &Space<WindowElement>) -> Size<i32, Physical> {
     }
     Size::from((best.w.max(1), best.h.max(1)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_interface_declares_what_the_settings_app_calls() {
+        let node = gio::DBusNodeInfo::for_xml(INTROSPECTION).expect("valid introspection");
+        let interface = node.lookup_interface(INTERFACE).expect("the interface");
+        for method in ["ChangeAccent", "ChangeWallpaper", "GetAppearance"] {
+            assert!(
+                interface.lookup_method(method).is_some(),
+                "the interface does not declare {method}"
+            );
+        }
+        assert!(interface.lookup_signal("AppearanceChanged").is_some());
+    }
+}
