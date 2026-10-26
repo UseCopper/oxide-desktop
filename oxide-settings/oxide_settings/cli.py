@@ -88,34 +88,57 @@ def _info(args) -> None:
 
 def _gpus(args) -> None:
     info = system.system_info()
-    _print(
-        [
-            {
-                "card": gpu.card,
-                "vendor": gpu.vendor,
-                "pci": gpu.description,
-                "driver": gpu.driver,
-                "module": gpu.module,
-            }
-            for gpu in info.gpus
-        ],
-        args.json,
+    rows = [
+        {
+            "card": gpu.card,
+            "vendor": gpu.vendor,
+            "pci": gpu.description,
+            "driver": gpu.driver,
+            "module": gpu.module,
+        }
+        for gpu in info.gpus
+    ]
+    if args.json:
+        _print(rows, True)
+        return
+    print(
+        _table(
+            [
+                (gpu.card, f"{gpu.description}, driver {gpu.driver or 'none'}")
+                for gpu in info.gpus
+            ]
+        )
     )
 
 
 def _network(args) -> None:
     if args.action == "devices":
-        _print(
-            [
-                {
-                    "device": device.name,
-                    "kind": device.kind,
-                    "state": device.state,
-                    "connection": device.connection,
-                }
-                for device in network.devices()
-            ],
-            args.json,
+        devices = network.devices()
+        if args.json:
+            _print(
+                [
+                    {
+                        "device": device.name,
+                        "kind": device.kind,
+                        "state": device.state,
+                        "connection": device.connection,
+                    }
+                    for device in devices
+                ],
+                True,
+            )
+            return
+        print(
+            _table(
+                [
+                    (
+                        device.name,
+                        f"{device.kind}, {device.state}"
+                        + (f", {device.connection}" if device.connection else ""),
+                    )
+                    for device in devices
+                ]
+            )
         )
         return
     if args.action == "on":
@@ -229,7 +252,22 @@ def _find_bluetooth_device(address: str) -> bluetooth.BluetoothDevice:
 
 
 def _users(args) -> None:
-    _print([dataclasses.asdict(user) for user in users.users()], args.json)
+    accounts = users.users()
+    if args.json:
+        _print([dataclasses.asdict(user) for user in accounts], True)
+        return
+    print(
+        _table(
+            [
+                (
+                    account.display_name,
+                    f"@{account.username} · {account.account_type}"
+                    + (" · you" if account.current else ""),
+                )
+                for account in accounts
+            ]
+        )
+    )
 
 
 def _drivers(args) -> None:
