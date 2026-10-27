@@ -25,9 +25,9 @@ class SettingsWindow(Adw.ApplicationWindow):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.set_title("System Settings")
-        # This is the size it opens at, not a size it insists on: the window
-        # manager and the user are free to make it smaller afterwards.
-        self.set_default_size(1000, 740)
+        # No size request and no default size: the window opens at its natural
+        # size and, from then on, its size belongs to the user and the window
+        # manager. Anything set here is something the user cannot undo.
 
         self.toasts = Adw.ToastOverlay()
 
@@ -56,7 +56,6 @@ class SettingsWindow(Adw.ApplicationWindow):
             self.stack.add_titled(page, page.get_title(), page.get_title())
 
         sidebar = Gtk.StackSidebar(stack=self.stack)
-        sidebar.set_size_request(210, -1)
         sidebar.add_css_class("sidebar")
 
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
