@@ -25,10 +25,9 @@ class SettingsWindow(Adw.ApplicationWindow):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.set_title("System Settings")
+        # This is the size it opens at, not a size it insists on: the window
+        # manager and the user are free to make it smaller afterwards.
         self.set_default_size(1000, 740)
-        # A settings window that cannot be made narrow is a settings window
-        # that cannot be used beside the thing it is changing.
-        self.set_size_request(720, 480)
 
         self.toasts = Adw.ToastOverlay()
 
