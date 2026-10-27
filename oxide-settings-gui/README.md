@@ -28,9 +28,11 @@ is not installed, so the second form works without ceremony.
 - **Appearance** — the accent and the wallpaper. Both are changed in the
   running compositor over `org.oxide.Desktop`, which applies them to the
   session and writes its own configuration; the page no longer claims a change
-  takes effect next session, because it does not. The wallpaper has a preview,
-  a Change button (a file chooser for images) and Fill / Fit / Stretch / Center
-  scaling. Themes are not here: they are GTK's, and the desktop's own
+  takes effect next session, because it does not. The wallpaper section is a
+  preview with a top strip (the current picture and **Change**) and a bottom
+  strip (scaling), leaving the image itself uninterrupted in the middle. The
+  Change button opens a file chooser; Fill / Fit / Stretch / Center changes are
+  applied live. Themes are not here: they are GTK's, and the desktop's own
   appearance is the accent and the picture.
 - **Wi-Fi** — only present when the machine has a wireless interface. The radio
   switch and the networks in range, scanned continuously while the page is
@@ -40,8 +42,11 @@ is not installed, so the second form works without ceremony.
   discovery and pair/connect/disconnect. Discovery runs while the page is open
   and stops when the window closes; there is no scan button to press.
 - **Users** — local accounts from AccountsService, with avatars, account type
-  and which one is you. Read-only: creating accounts and changing passwords
-  need policy authorisation.
+  and which one is you. **Add** creates an account with a password and optional
+  administrator rights; **Manage** changes the full name and username, resets
+  the password, switches administrator, lock or automatic login; **Delete** can
+  keep or remove the home directory. The account you are signed in to cannot be
+  deleted or locked. Changes are authenticated by the session's polkit agent.
 - **Drivers** — **Graphics Cards**, each named by `lspci`, with the kernel
   module and version it is running. A **Versions** menu on each card lists the
   driver variants and their installed, newer and older versions from

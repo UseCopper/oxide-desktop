@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import gi
 
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gio", "2.0")
+gi.require_version("Pango", "1.0")
 
-from gi.repository import Adw, Gdk, Gio, Gtk
+from gi.repository import Adw, Gdk, Gio, Gtk, Pango
 
 from oxide_settings import appearance
 
 from ..util import add, clear, row
 from .base import Page
 
-PREVIEW_WIDTH = 288
-PREVIEW_HEIGHT = 162
+PREVIEW_HEIGHT = 280
 
 
 class AppearancePage(Page):
@@ -43,30 +45,73 @@ class AppearancePage(Page):
         self.add(accent_group)
 
         wallpaper_group = Adw.PreferencesGroup(title="Wallpaper")
-        self.wallpaper_row = Adw.ActionRow(title="Wallpaper")
+        # A preferences page only accepts groups, so the top strip, the picture
+        # and the bottom strip live inside one full-width preferences row. The
+        # picture is the only thing between the strips: no label is drawn over
+        # it, and the strips carry the controls.
+        self.wallpaper_row = Adw.PreferencesRow()
+        self.wallpaper_row.set_activatable(False)
+        self.wallpaper_row.add_css_class("wallpaper-row")
+
+        holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        top.add_css_class("wallpaper-strip")
+        top.add_css_class("wallpaper-top")
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        titles.set_hexpand(True)
+        heading = Gtk.Label(label="Current wallpaper")
+        heading.set_xalign(0.0)
+        heading.add_css_class("heading")
+        self.wallpaper_path = Gtk.Label(label="No wallpaper chosen")
+        self.wallpaper_path.set_xalign(0.0)
+        self.wallpaper_path.set_ellipsize(Pango.EllipsizeMode.END)
+        self.wallpaper_path.set_max_width_chars(52)
+        self.wallpaper_path.add_css_class("dim-label")
+        titles.append(heading)
+        titles.append(self.wallpaper_path)
+        top.append(titles)
+
+        self.change_button = Gtk.Button(label="Change")
+        self.change_button.add_css_class("flat")
+        self.change_button.set_valign(Gtk.Align.CENTER)
+        self.change_button.connect("clicked", self._change_clicked)
+        top.append(self.change_button)
+
         self.preview = Gtk.Picture()
-        self.preview.set_size_request(PREVIEW_WIDTH, PREVIEW_HEIGHT)
+        self.preview.set_size_request(-1, PREVIEW_HEIGHT)
+        self.preview.set_hexpand(True)
+        self.preview.set_can_shrink(True)
         self.preview.set_content_fit(Gtk.ContentFit.COVER)
         self.preview.add_css_class("wallpaper-preview")
-        change = Gtk.Button(label="Change")
-        change.add_css_class("flat")
-        change.connect("clicked", self._change_clicked)
-        self.change_button = change
-        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        controls.append(self.preview)
-        controls.append(change)
-        self.wallpaper_row.add_suffix(controls)
-        wallpaper_group.add(self.wallpaper_row)
 
-        self.scaling = Adw.ComboRow(
-            title="Scaling",
-            subtitle="How the wallpaper is fitted to the screen",
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        bottom.add_css_class("wallpaper-strip")
+        bottom.add_css_class("wallpaper-bottom")
+        scaling_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        scaling_text.set_hexpand(True)
+        scaling_label = Gtk.Label(label="Scaling")
+        scaling_label.set_xalign(0.0)
+        scaling_hint = Gtk.Label(label="How the picture is fitted to the screen")
+        scaling_hint.set_xalign(0.0)
+        scaling_hint.add_css_class("dim-label")
+        scaling_text.append(scaling_label)
+        scaling_text.append(scaling_hint)
+        bottom.append(scaling_text)
+
+        self.scaling = Gtk.DropDown.new_from_strings(
+            [label for _mode, label in appearance.MODES]
         )
-        self.scaling.set_model(
-            Gtk.StringList.new([label for _mode, label in appearance.MODES])
-        )
+        self.scaling.set_valign(Gtk.Align.CENTER)
+        self.scaling.set_tooltip_text("How the wallpaper is fitted to the screen")
         self._mode_handler = self.scaling.connect("notify::selected", self._scaling_chosen)
-        wallpaper_group.add(self.scaling)
+        bottom.append(self.scaling)
+
+        holder.append(top)
+        holder.append(self.preview)
+        holder.append(bottom)
+        self.wallpaper_row.set_child(holder)
+        wallpaper_group.add(self.wallpaper_row)
         self.add(wallpaper_group)
 
         self.reload()
@@ -100,7 +145,8 @@ class AppearancePage(Page):
             self.accent_button.set_rgba(rgba)
         self.accent_button.set_sensitive(current.live)
 
-        self.wallpaper_row.set_subtitle(current.wallpaper or "No wallpaper")
+        self.wallpaper_path.set_text(current.wallpaper or "No wallpaper chosen")
+        self.wallpaper_path.set_tooltip_text(current.wallpaper or "No wallpaper chosen")
         if current.wallpaper:
             self.preview.set_filename(current.wallpaper)
         else:
@@ -149,6 +195,10 @@ class AppearancePage(Page):
         )
 
     def _accent_changed(self, saved: str) -> None:
+        if self._current is not None:
+            self._current = replace(
+                self._current, accent=saved, accent_source="oxide"
+            )
         self.accent_row.set_subtitle(f"{saved} · from oxide")
         self.toast(f"Accent changed to {saved}")
 
@@ -185,12 +235,16 @@ class AppearancePage(Page):
         )
 
     def _wallpaper_changed(self, path: str, mode: str) -> None:
-        self.wallpaper_row.set_subtitle(path)
+        if self._current is not None:
+            self._current = replace(self._current, wallpaper=path, mode=mode)
+        self.wallpaper_path.set_text(path)
+        self.wallpaper_path.set_tooltip_text(path)
         self.preview.set_filename(path)
         self.preview.set_content_fit(self._fit(mode))
+        self.scaling.set_sensitive(True)
         self.toast(f"Wallpaper changed ({appearance.mode_name(mode)})")
 
-    def _scaling_chosen(self, row: Adw.ComboRow, _pspec) -> None:
+    def _scaling_chosen(self, row: Gtk.DropDown, _pspec) -> None:
         current = self._current
         if current is None or current.wallpaper is None:
             return
@@ -209,15 +263,6 @@ class AppearancePage(Page):
 
     def _scaling_changed(self, mode: str, label: str) -> None:
         if self._current is not None:
-            self._current = appearance.Appearance(
-                self._current.theme,
-                self._current.icon_theme,
-                self._current.dark,
-                self._current.accent,
-                self._current.accent_source,
-                self._current.wallpaper,
-                mode,
-                self._current.live,
-            )
+            self._current = replace(self._current, mode=mode)
         self.preview.set_content_fit(self._fit(mode))
         self.toast(f"Wallpaper scaling changed to {label}")

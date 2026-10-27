@@ -252,22 +252,65 @@ def _find_bluetooth_device(address: str) -> bluetooth.BluetoothDevice:
 
 
 def _users(args) -> None:
-    accounts = users.users()
-    if args.json:
-        _print([dataclasses.asdict(user) for user in accounts], True)
-        return
-    print(
-        _table(
-            [
-                (
-                    account.display_name,
-                    f"@{account.username} · {account.account_type}"
-                    + (" · you" if account.current else ""),
-                )
-                for account in accounts
-            ]
+    if getattr(args, "action", "list") == "list":
+        accounts = users.users()
+        if args.json:
+            _print([dataclasses.asdict(user) for user in accounts], True)
+            return
+        print(
+            _table(
+                [
+                    (
+                        account.display_name,
+                        f"@{account.username} · {account.account_type}"
+                        + (" · you" if account.current else ""),
+                    )
+                    for account in accounts
+                ]
+            )
         )
-    )
+        return
+
+    if getattr(args, "action", "list") == "create":
+        if not args.username:
+            raise ValueError("create needs a username")
+        password = _ask_password(f"Password for {args.username}: ")
+        users.create(args.username, args.full_name, args.admin, password)
+        print(f"created {args.username}")
+        return
+
+    account = _find_user(args.username)
+    if args.action == "delete":
+        users.delete(account.path, args.remove_files)
+        print(f"deleted {account.username}")
+    elif args.action == "password":
+        password = _ask_password(f"New password for {account.username}: ")
+        users.set_password(account.path, password)
+        print(f"changed the password for {account.username}")
+    elif args.action == "rename":
+        if not args.new_name:
+            raise ValueError("rename needs --new-name")
+        users.set_username(account.path, args.new_name)
+        print(f"renamed {account.username} to {args.new_name}")
+
+
+def _find_user(username: str | None) -> users.User:
+    if not username:
+        raise ValueError("a username is required")
+    for account in users.users():
+        if account.username == username:
+            return account
+    raise ValueError(f"no local account named {username!r}")
+
+
+def _ask_password(prompt: str) -> str:
+    first = getpass.getpass(prompt)
+    second = getpass.getpass("Repeat: ")
+    if first != second:
+        raise ValueError("the passwords do not match")
+    if not first:
+        raise ValueError("the password cannot be empty")
+    return first
 
 
 def _drivers(args) -> None:
@@ -335,7 +378,24 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("info", help="host, OS, CPU, memory, GPUs and interfaces")
     commands.add_parser("gpus", help="display adapters and their drivers")
     commands.add_parser("drivers", help="GPU driver state (read only)")
-    commands.add_parser("users", help="local user accounts")
+    users_parser = commands.add_parser("users", help="local user accounts")
+    users_parser.add_argument(
+        "action",
+        choices=["list", "create", "delete", "password", "rename"],
+        nargs="?",
+        default="list",
+    )
+    users_parser.add_argument("username", nargs="?")
+    users_parser.add_argument("--full-name", default="", help="full name for a new account")
+    users_parser.add_argument(
+        "--admin", action="store_true", help="make a new account an administrator"
+    )
+    users_parser.add_argument(
+        "--remove-files",
+        action="store_true",
+        help="remove the home directory when deleting",
+    )
+    users_parser.add_argument("--new-name", help="new login name for rename")
     appearance_parser = commands.add_parser("appearance", help="theme, accent and wallpaper")
     appearance_parser.add_argument("--accent", metavar="#RRGGBB", help="change the running desktop's accent")
     appearance_parser.add_argument("--wallpaper", metavar="PATH", help="change the running desktop's wallpaper")

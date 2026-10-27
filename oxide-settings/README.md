@@ -16,7 +16,7 @@ the GUI say so.
 | `system` | sysfs, `/etc/os-release`, `/proc` | host, OS, CPU, memory, GPUs, interfaces |
 | `network` | `org.freedesktop.NetworkManager` | Wi-Fi list and connect, wired list, radio toggle |
 | `bluetooth` | `org.bluez` | adapters, devices, power, discovery, pair/connect |
-| `users` | `org.freedesktop.Accounts` | local accounts, avatars, account type |
+| `users` | `org.freedesktop.Accounts` | list, create, rename, delete accounts; passwords, account type, lock and automatic login |
 | `drivers` | sysfs, `/proc/modules`, `lspci`, PackageKit | cards by their real name, kernel module, available driver versions |
 | `appearance` | `org.oxide.Desktop`, GTK settings, XDG portal | accent, wallpaper and scaling, theme for display |
 | `oxide` | `~/.config/oxide-desktop/settings.conf` | reading the desktop's own settings |
@@ -31,6 +31,14 @@ the driver variants on offer. The versions menu has the installed version, the
 newer and older ones, and the alternatives (the proprietary and open NVIDIA
 stacks, Mesa for AMD and Intel). Installing goes through PackageKit and its
 policy; nothing here calls a distribution's package manager.
+
+`users` uses AccountsService's own methods for changes: `CreateUser`,
+`DeleteUser`, `SetUserName`, `SetRealName`, `SetAccountType`, `SetLocked`,
+`SetAutomaticLogin` and `SetPassword`. They are policy checked, so the first
+sensitive call asks for authentication through the session's polkit agent.
+`SetPassword` wants a crypt(3) hash rather than clear text; the module makes a
+SHA-512 one with `openssl` and sends the clear password to it on standard
+input, not in an argument list.
 
 ## Running it
 
@@ -48,6 +56,9 @@ python3 -m oxide_settings gpus
 python3 -m oxide_settings --json wifi list
 python3 -m oxide_settings wifi connect "My Network" --password '…'
 python3 -m oxide_settings users
+python3 -m oxide_settings users create ada --full-name "Ada Lovelace" --admin
+python3 -m oxide_settings users password ada
+python3 -m oxide_settings users delete ada [--remove-files]
 python3 -m oxide_settings appearance
 python3 -m oxide_settings drivers
 ```
@@ -81,4 +92,4 @@ python3 -m unittest discover -s tests
 They cover the parts that can be dishonest if they are wrong: os-release
 parsing that may or may not quote, sysfs GPU discovery, hardware presence,
 interface state, `lspci` names, the settings-file round trip, and SSID
-decoding. There are twenty of them.
+decoding. There are twenty-nine of them.

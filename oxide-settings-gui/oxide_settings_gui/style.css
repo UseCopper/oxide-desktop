@@ -24,6 +24,26 @@
     border-radius: 999px;
 }
 
+.wallpaper-row {
+    padding: 0;
+}
+
+.wallpaper-strip {
+    padding: 10px 12px;
+}
+
+.wallpaper-top {
+    border-bottom: 1px solid alpha(@borders, 0.6);
+}
+
+.wallpaper-bottom {
+    border-top: 1px solid alpha(@borders, 0.6);
+}
+
+.wallpaper-preview {
+    background-color: @window_bg_color;
+}
+
 .mono {
     font-family: monospace;
 }
