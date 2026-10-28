@@ -8,7 +8,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gtk
 
 from oxide_settings import system
 
@@ -32,20 +32,33 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.toasts = Adw.ToastOverlay()
 
         toolbar = Adw.ToolbarView()
-        header = Adw.HeaderBar()
+        # A plain, draggable titlebar instead of Adw.HeaderBar or
+        # Gtk.WindowHandle: both of those implement double-click-to-maximize,
+        # which is what turns a move into a work-area-sized window. Dragging
+        # this bar starts a move and does nothing else; the maximize button in
+        # the window controls still works when it is actually pressed.
+        bar = Gtk.CenterBox()
+        bar.add_css_class("settings-titlebar")
+        bar.set_hexpand(True)
+        title = Gtk.Label(label="System Settings")
+        title.add_css_class("title")
+        bar.set_center_widget(title)
+
+        end = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
         refresh.set_tooltip_text("Reload this page")
         refresh.add_css_class("flat")
         refresh.connect("clicked", self._refresh)
-        header.pack_end(refresh)
-        toolbar.add_top_bar(header)
+        end.append(refresh)
+        if hasattr(Gtk, "WindowControls"):
+            end.append(Gtk.WindowControls(side=Gtk.PackType.END))
+        bar.set_end_widget(end)
 
-        # A maximize request (titlebar double-click, or the second click of
-        # "focus, then drag") must not leave a settings window filling the work
-        # area. It is resizable; it simply stays floating. This is also what
-        # keeps the host compositor's maximize animation from becoming the
-        # window's size.
-        self.connect("notify::maximized", self._maximized)
+        move = Gtk.GestureDrag()
+        move.set_button(1)
+        move.connect("drag-begin", self._title_drag_begin)
+        bar.add_controller(move)
+        toolbar.add_top_bar(bar)
 
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -85,19 +98,18 @@ class SettingsWindow(Adw.ApplicationWindow):
         self.stack.connect("notify::visible-child", self._page_switched)
         self._ready = True
 
+    def _title_drag_begin(self, gesture: Gtk.GestureDrag, x: float, y: float) -> None:
+        """Start a compositor move from the titlebar: no double-click maximize."""
+        surface = self.get_surface()
+        device = gesture.get_current_event_device()
+        if surface is None or device is None:
+            return
+        surface.begin_move(device, 1, x, y, gesture.get_current_event_time())
+
     def _closing(self, _window) -> bool:
         for page in self.pages:
             if hasattr(page, "close"):
                 page.close()
-        return False
-
-    def _maximized(self, window: Adw.ApplicationWindow, _pspec) -> None:
-        if window.is_maximized():
-            GLib.idle_add(self._unmaximize)
-
-    def _unmaximize(self) -> bool:
-        if self.is_maximized():
-            self.unmaximize()
         return False
 
     def toast(self, text: str) -> None:

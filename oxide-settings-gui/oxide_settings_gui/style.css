@@ -44,6 +44,17 @@
     background-color: @window_bg_color;
 }
 
+.settings-titlebar {
+    min-height: 47px;
+    padding: 0 6px;
+    background-color: @headerbar_bg_color;
+    border-bottom: 1px solid alpha(@borders, 0.6);
+}
+
+.settings-titlebar .title {
+    font-weight: 700;
+}
+
 .mono {
     font-family: monospace;
 }
