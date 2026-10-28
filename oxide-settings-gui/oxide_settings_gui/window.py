@@ -8,7 +8,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 
-from gi.repository import Adw, Gdk, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from oxide_settings import system
 
@@ -39,6 +39,13 @@ class SettingsWindow(Adw.ApplicationWindow):
         refresh.connect("clicked", self._refresh)
         header.pack_end(refresh)
         toolbar.add_top_bar(header)
+
+        # A maximize request (titlebar double-click, or the second click of
+        # "focus, then drag") must not leave a settings window filling the work
+        # area. It is resizable; it simply stays floating. This is also what
+        # keeps the host compositor's maximize animation from becoming the
+        # window's size.
+        self.connect("notify::maximized", self._maximized)
 
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -82,6 +89,15 @@ class SettingsWindow(Adw.ApplicationWindow):
         for page in self.pages:
             if hasattr(page, "close"):
                 page.close()
+        return False
+
+    def _maximized(self, window: Adw.ApplicationWindow, _pspec) -> None:
+        if window.is_maximized():
+            GLib.idle_add(self._unmaximize)
+
+    def _unmaximize(self) -> bool:
+        if self.is_maximized():
+            self.unmaximize()
         return False
 
     def toast(self, text: str) -> None:
