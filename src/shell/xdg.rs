@@ -34,6 +34,7 @@ use crate::{
 };
 
 use super::{
+    SnapZone,
     FullscreenSurface, PointerMoveSurfaceGrab, PointerResizeSurfaceGrab, ResizeData, ResizeEdge,
     ResizeGrabState, ResizeState, SurfaceData, WindowElement, advance_resize_configure,
     centered_in, place_new_window, work_area_under,
@@ -951,6 +952,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let Some(mut initial_window_location) = self.space.element_location(&window) else {
             return;
         };
+        let was_maximized = surface.with_pending_state(|state| {
+            state.states.contains(xdg_toplevel::State::Maximized)
+        });
+        let suppress_snap = window
+            .decoration_state()
+            .snap
+            .map(|snap| snap.zone)
+            .or(was_maximized.then_some(SnapZone::Maximize));
 
         // Where the hand is picking the window up from, before anything moves
         // it: what a drop that tiles or maximizes the window must remember is
@@ -1053,6 +1062,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             initial_window_location,
             anchor,
             snap_target: None,
+            suppress_snap,
         };
 
         touch.set_grab(self, grab, serial);
@@ -1092,6 +1102,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
 
         let mut initial_window_location = self.space.element_location(&window).unwrap();
+        let was_maximized = surface.with_pending_state(|state| {
+            state.states.contains(xdg_toplevel::State::Maximized)
+        });
+        let suppress_snap = window
+            .decoration_state()
+            .snap
+            .map(|snap| snap.zone)
+            .or(was_maximized.then_some(SnapZone::Maximize));
 
         // Where the hand is picking the window up from, before anything moves
         // it: what a drop that tiles or maximizes the window must remember is
@@ -1194,6 +1212,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             initial_window_location,
             anchor,
             snap_target: None,
+            suppress_snap,
         };
 
         pointer.set_grab(self, grab, serial, Focus::Clear);

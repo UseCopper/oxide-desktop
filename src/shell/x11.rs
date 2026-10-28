@@ -540,6 +540,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         initial_window_location,
                         anchor: None,
                         snap_target: None,
+                        suppress_snap: None,
                     };
 
                     touch.set_grab(self, grab, SERIAL_COUNTER.next_serial());
@@ -618,6 +619,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             initial_window_location,
             anchor: None,
             snap_target: None,
+            suppress_snap: None,
         };
 
         let pointer = self.pointer.clone();

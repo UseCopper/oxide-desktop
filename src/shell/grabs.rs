@@ -22,7 +22,7 @@ use smithay::{
 #[cfg(feature = "xwayland")]
 use smithay::{utils::Rectangle, xwayland::xwm::ResizeEdge as X11ResizeEdge};
 
-use super::{SnapTarget, SurfaceData, WindowElement, ssd::DragAnchor};
+use super::{SnapTarget, SnapZone, SurfaceData, WindowElement, ssd::DragAnchor};
 use crate::{
     focus::PointerFocusTarget,
     state::{AnvilState, Backend},
@@ -40,6 +40,12 @@ pub struct PointerMoveSurfaceGrab<BackendData: Backend + 'static> {
     /// Snap target under the pointer, resolved on each motion and applied when
     /// the grab is released.
     pub snap_target: Option<SnapTarget>,
+    /// A drag that starts on a maximized or snapped window is already inside
+    /// the zone it is leaving. Re-snapping it on the first small move is a
+    /// trap: the window restores and then immediately fills the screen again.
+    /// Ignore that one target until the hand has taken the window out of the
+    /// zone once, then normal snapping resumes.
+    pub suppress_snap: Option<SnapZone>,
 }
 
 impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveSurfaceGrab<BackendData> {
@@ -73,6 +79,7 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
         }
 
         let target = data.snap_zone_at(event.location, Some(&self.window));
+        let target = suppress_snap(target, &mut self.suppress_snap);
         data.note_snap_target(target.clone());
         self.snap_target = target;
     }
@@ -211,6 +218,36 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
     }
 }
 
+/// Whether `zone` is the zone being left, or the top-half form of leaving a
+/// maximized window when the bottom half is occupied.
+fn target_is_old_zone(zone: SnapZone, old: SnapZone) -> bool {
+    zone == old || (old == SnapZone::Maximize && zone == SnapZone::TopHalf)
+}
+
+/// Drop the zone a maximized or snapped window was just pulled out of.
+///
+/// A maximized window's titlebar is in the top edge band, so the first motion
+/// resolves to maximize again; a window tiled to the left is likewise still in
+/// the left band. Any other target, or no target, means the hand has left the
+/// old zone and normal snapping is allowed from then on.
+fn suppress_snap(
+    target: Option<SnapTarget>,
+    suppress: &mut Option<SnapZone>,
+) -> Option<SnapTarget> {
+    let Some(zone) = *suppress else {
+        return target;
+    };
+    let Some(target) = target else {
+        *suppress = None;
+        return None;
+    };
+    if target_is_old_zone(target.zone, zone) {
+        return None;
+    }
+    *suppress = None;
+    Some(target)
+}
+
 pub struct TouchMoveSurfaceGrab<BackendData: Backend + 'static> {
     pub start_data: TouchGrabStartData<AnvilState<BackendData>>,
     pub window: WindowElement,
@@ -220,6 +257,8 @@ pub struct TouchMoveSurfaceGrab<BackendData: Backend + 'static> {
     /// Snap target under the finger, resolved on each motion and applied when
     /// the touch is released.
     pub snap_target: Option<SnapTarget>,
+    /// See [`PointerMoveSurfaceGrab::suppress_snap`].
+    pub suppress_snap: Option<SnapZone>,
 }
 
 impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfaceGrab<BackendData> {
@@ -289,6 +328,7 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         }
 
         let target = data.snap_zone_at(event.location, Some(&self.window));
+        let target = suppress_snap(target, &mut self.suppress_snap);
         data.note_snap_target(target.clone());
         self.snap_target = target;
     }
@@ -1155,6 +1195,15 @@ mod tests {
             3 * crate::shell::ssd::BUTTON_WIDTH as i32,
             crate::shell::ssd::HEADER_BAR_HEIGHT,
         ))
+    }
+
+    #[test]
+    fn moving_out_of_maximize_does_not_aim_straight_back_into_it() {
+        assert!(target_is_old_zone(SnapZone::Maximize, SnapZone::Maximize));
+        assert!(target_is_old_zone(SnapZone::TopHalf, SnapZone::Maximize));
+        assert!(!target_is_old_zone(SnapZone::LeftHalf, SnapZone::Maximize));
+        assert!(target_is_old_zone(SnapZone::LeftHalf, SnapZone::LeftHalf));
+        assert!(!target_is_old_zone(SnapZone::RightHalf, SnapZone::LeftHalf));
     }
 
     #[test]
