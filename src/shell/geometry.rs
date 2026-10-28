@@ -143,9 +143,12 @@ pub fn absolute_geometry(
 }
 
 /// Resolve where `window` should return to for the given floating geometry.
-/// Server-decorated windows restore the compositor-owned content size;
-/// client-decorated windows keep their own size (`content: None`), so only the
-/// position is restored.
+///
+/// The remembered content size is sent for client-decorated windows too. A
+/// maximized window that is only told "you are no longer maximized" may keep
+/// the full-screen size it already has — a screen-sized floating window with
+/// no maximized state. The client still chooses whether to honour the size,
+/// but it now has the right one to return to.
 pub fn restore_target(
     space: &Space<WindowElement>,
     window: &WindowElement,
@@ -154,14 +157,14 @@ pub fn restore_target(
     let output = output_for_window(space, window)?;
     let area = output_work_area(space, &output)?;
     let server = Decoration::of(window).is_server();
-    // A server-decorated window with no real geometry recorded (it maximized
-    // before committing) has nothing to restore; the client picks the size.
-    if server && (rel.w <= 0.0 || rel.h <= 0.0) {
+    // A window with no real geometry recorded (it maximized before committing)
+    // has nothing to restore; the caller falls back to a windowed default.
+    if rel.w <= 0.0 || rel.h <= 0.0 {
         return None;
     }
     Some(RestoreTarget {
         loc: rel.location(area),
-        content: server.then(|| rel.content_size(area, true)),
+        content: Some(rel.content_size(area, server)),
     })
 }
 

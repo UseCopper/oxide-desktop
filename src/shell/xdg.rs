@@ -551,9 +551,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let is_ssd = window.is_ssd();
         match (window.0.underlying_surface(), target.content) {
             (WindowSurface::Wayland(toplevel), content) => {
-                let content = content.filter(|_| is_ssd);
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Maximized);
+                    // Client-decorated windows need the size as much as
+                    // server-decorated ones: clearing the state alone would
+                    // leave a full-screen-sized window with no maximized state.
                     state.size = content;
                 });
                 if toplevel.is_initial_configure_sent() {
@@ -952,6 +954,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let Some(mut initial_window_location) = self.space.element_location(&window) else {
             return;
         };
+        let was_snapped = window.decoration_state().is_snapped();
         let was_maximized = surface.with_pending_state(|state| {
             state.states.contains(xdg_toplevel::State::Maximized)
         });
@@ -971,7 +974,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let mut restore_size = None;
         let mut anchor = None;
         let mut client_unmaximize = false;
-        if surface.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Maximized)) {
+        if !was_snapped
+            && surface.with_pending_state(|state| {
+                state.states.contains(xdg_toplevel::State::Maximized)
+            })
+        {
             let decorated_size = self
                 .space
                 .element_geometry(&window)
@@ -1028,7 +1035,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             surface.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Maximized);
-                state.size = restore_size;
+                // The client is told the remembered floating size, not just
+                // that it is no longer maximized. Without it a client may keep
+                // its full-screen size while reporting that it floats.
+                state.size = restore_size.or(intended);
             });
             surface.send_configure();
         }
@@ -1102,6 +1112,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
 
         let mut initial_window_location = self.space.element_location(&window).unwrap();
+        let was_snapped = window.decoration_state().is_snapped();
         let was_maximized = surface.with_pending_state(|state| {
             state.states.contains(xdg_toplevel::State::Maximized)
         });
@@ -1121,7 +1132,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let mut restore_size = None;
         let mut anchor = None;
         let mut client_unmaximize = false;
-        if surface.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Maximized)) {
+        if !was_snapped
+            && surface.with_pending_state(|state| {
+                state.states.contains(xdg_toplevel::State::Maximized)
+            })
+        {
             let decorated_size = self
                 .space
                 .element_geometry(&window)
@@ -1178,7 +1193,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             surface.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Maximized);
-                state.size = restore_size;
+                // The client is told the remembered floating size, not just
+                // that it is no longer maximized. Without it a client may keep
+                // its full-screen size while reporting that it floats.
+                state.size = restore_size.or(intended);
             });
             surface.send_configure();
         }

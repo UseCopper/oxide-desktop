@@ -410,9 +410,9 @@ pub fn decoration_size(is_ssd: bool) -> Size<i32, Logical> {
     Decoration::of_is_ssd(is_ssd).chrome()
 }
 
-/// Where a window should return to, and whether the client keeps its own size.
-/// `content: None` means the client picks (client-decorated); `Some` is the
-/// compositor-owned content size to configure (server-decorated).
+/// Where a window should return to, and the content size it should be
+/// configured with. `Some` is the remembered size for either decoration kind;
+/// `None` means there is no size to restore and the client picks one.
 #[derive(Debug, Clone, Copy)]
 pub struct RestoreTarget {
     pub loc: Point<i32, Logical>,
