@@ -660,6 +660,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
+        // A titlebar gesture can ask to maximize in the same click sequence
+        // that started a move. Applying it would grow the window under the
+        // hand (a full-work-area window being dragged), so the move owns the
+        // window until the drag ends. Answer the request by staying floating.
+        if self.dragging_window.as_ref() == Some(&window) {
+            surface.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Maximized);
+            });
+            if surface.is_initial_configure_sent() {
+                surface.send_configure();
+            }
+            return;
+        }
         // Maximizing supersedes any snap; the floating geometry would be stale.
         window.decoration_state().clear_snap();
         let outputs_for_window = self.space.outputs_for_element(&window);
