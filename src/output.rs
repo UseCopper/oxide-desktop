@@ -35,7 +35,14 @@ pub fn pixels(width: u32, height: u32) -> u64 {
 }
 
 /// A refresh rate in millihertz from one in the whole hertz a monitor's modes are listed in.
+///
+/// A zero is not a refresh rate: modes from a malformed EDID can report one,
+/// and carrying it through turns every frame-length calculation into a division
+/// by zero. Such a mode falls back to the 60Hz the nested backends already use.
 pub fn millihertz(refresh_hz: u32) -> u32 {
+    if refresh_hz == 0 {
+        return 60_000;
+    }
     refresh_hz.saturating_mul(1_000)
 }
 
@@ -78,5 +85,14 @@ mod tests {
 
         // A display that offers nothing offers nothing to pick.
         assert_eq!(best_mode(&[]), None);
+    }
+
+    #[test]
+    fn a_zero_refresh_is_not_a_division_by_zero_waiting_to_happen() {
+        // A malformed mode with no refresh would otherwise make every frame
+        // duration `1 / 0` in the udev and nested backends.
+        assert_eq!(millihertz(0), 60_000);
+        assert_eq!(millihertz(60), 60_000);
+        assert_eq!(millihertz(144), 144_000);
     }
 }

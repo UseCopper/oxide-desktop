@@ -76,12 +76,15 @@ The GUI is a separate project in `../oxide-settings-gui`.
 
 `oxide.settings_path()` is `$XDG_CONFIG_HOME/oxide-desktop/settings.conf`.
 The file is line based, `key = value`, and writes preserve everything they do
-not touch. Today the desktop does not read it yet; the accent in the running
-panel still comes from the XDG portal. That file and a small
-`org.oxide.Desktop1` D-Bus interface are what the desktop has to grow for the
-settings app to change the running session live rather than only at the next
-start. The GUI says so where it matters instead of pretending the change
-already took effect.
+not touch. The running compositor owns it: it serves `org.oxide.Desktop` on
+the session bus (`ChangeAccent`, `ChangeWallpaper`, `GetAppearance`, and the
+`AppearanceChanged` signal), applies a change to the live session and then
+writes the file itself. `appearance` calls that interface rather than editing
+the file behind the desktop's back, so the accent and wallpaper change
+immediately instead of at the next start.
+
+When no oxide session is running, the module still reads the file to show the
+remembered values, and a change reports that it needs the desktop.
 
 ## Tests
 
@@ -92,4 +95,4 @@ python3 -m unittest discover -s tests
 They cover the parts that can be dishonest if they are wrong: os-release
 parsing that may or may not quote, sysfs GPU discovery, hardware presence,
 interface state, `lspci` names, the settings-file round trip, and SSID
-decoding. There are twenty-nine of them.
+decoding. There are thirty-one of them.

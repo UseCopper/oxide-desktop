@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +34,15 @@ class PasswordTests(unittest.TestCase):
         self.assertTrue(hashed.startswith("$6$"))
         self.assertNotIn("correct horse battery staple", hashed)
         self.assertGreater(len(hashed), 20)
+
+    def test_a_broken_openssl_falls_back_to_the_interpreters_crypt(self):
+        failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="no")
+        with (
+            patch.object(users.subprocess, "run", return_value=failed),
+            patch.object(users, "_crypt_fallback", return_value="$6$fallback") as fallback,
+        ):
+            self.assertEqual(users.hash_password("secret"), "$6$fallback")
+        fallback.assert_called_once_with("secret")
 
 
 class MutationTests(unittest.TestCase):

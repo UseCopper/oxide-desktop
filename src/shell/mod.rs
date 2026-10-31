@@ -1123,6 +1123,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// close request once a close transition has played out.
     fn tick_visibility_animations(&mut self, windows: &[WindowElement], now: Instant) {
         let mut to_close = Vec::new();
+        let mut to_minimize = Vec::new();
         for window in windows {
             if window.is_ghosting() {
                 continue;
@@ -1150,8 +1151,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     .as_ref()
                     .map(|animation| (animation.kind(), animation.finished(now)));
                 match finished {
-                    Some((VisibilityKind::Open, true)) => {
+                    Some((VisibilityKind::Open | VisibilityKind::Restore, true)) => {
                         state.visibility.animation = None;
+                    }
+                    Some((VisibilityKind::Minimize, true)) => {
+                        // The shrink has arrived at the panel. Unmapping is
+                        // deferred until after this loop, when the state borrow
+                        // is gone.
+                        state.visibility.animation = None;
+                        to_minimize.push(window.clone());
                     }
                     Some((VisibilityKind::Close, true)) => {
                         if state.visibility.close_sent_at.is_none() {
@@ -1176,6 +1184,27 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         for window in to_close {
             self.send_close(&window);
+        }
+        for window in to_minimize {
+            // Record where it left from, so restoring puts it back exactly
+            // there. If the client closed in the meantime there is nowhere to
+            // restore to, but the window still has to stop being drawn.
+            let location = self.space.element_location(&window);
+            if let Some(location) = location
+                && !self.minimized.iter().any(|(w, _)| w == &window)
+            {
+                self.minimized.push((window.clone(), location));
+            }
+            // Even if something focused it during the shrink, it is gone from
+            // the screen now and must not keep the keyboard.
+            self.clear_window_focus(&window);
+            self.space.unmap_elem(&window);
+            // While minimized the window isn't rendered, so don't keep holding
+            // the client's buffers (and let it recycle them).
+            let mut state = window.decoration_state();
+            state.visibility.minimizing = false;
+            state.visibility.animation = None;
+            state.last_frame = None;
         }
     }
 
@@ -1215,7 +1244,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// Start the close transition for a window whose client is already gone,
     /// drawing it from its cached frame. Returns without effect when there is no
     /// cached frame or the close already played out.
-    pub fn begin_window_ghost(&mut self, window: &WindowElement) {        // The window is gone or going; make sure the keyboard isn't left
+    pub fn begin_window_ghost(&mut self, window: &WindowElement) {
+        // The window is gone or going; make sure the keyboard isn't left
         // pointing at its dead surface.
         self.clear_window_focus(window);
 

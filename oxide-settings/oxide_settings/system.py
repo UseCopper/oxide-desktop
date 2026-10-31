@@ -113,7 +113,7 @@ def parse_os_release(text: str) -> dict[str, str]:
 def os_release(path: Path = Path("/etc/os-release")) -> dict[str, str]:
     try:
         return parse_os_release(path.read_text(encoding="utf-8"))
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return {}
 
 
@@ -122,9 +122,14 @@ def cpu_model(cpuinfo: str) -> str:
         if line.lower().startswith("model name"):
             return line.split(":", 1)[1].strip()
     # ARM machines have no "model name"; the hardware line is the one they
-    # have instead, and it is better than an empty row.
+    # have instead, and it is better than an empty row. It has to be looked for
+    # before "processor": on those machines that line comes first and its value
+    # is the CPU number ("processor : 0"), not a model.
     for line in cpuinfo.splitlines():
-        if line.lower().startswith(("hardware", "processor")):
+        if line.lower().startswith("hardware"):
+            return line.split(":", 1)[1].strip()
+    for line in cpuinfo.splitlines():
+        if line.lower().startswith("processor"):
             return line.split(":", 1)[1].strip()
     return platform.processor() or "unknown"
 

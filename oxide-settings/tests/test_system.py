@@ -34,6 +34,13 @@ class CpuAndMemoryTests(unittest.TestCase):
     def test_cpu_model_falls_back_to_hardware(self):
         self.assertEqual(system.cpu_model("Hardware\t: BCM2711\n"), "BCM2711")
 
+    def test_cpu_model_prefers_hardware_over_the_processor_number(self):
+        # On an ARM machine /proc/cpuinfo begins with "processor : 0"; a
+        # processor line is a CPU number, not the model, so the later Hardware
+        # line is the one that names the machine.
+        cpuinfo = "processor\t: 0\nHardware\t: BCM2711\n"
+        self.assertEqual(system.cpu_model(cpuinfo), "BCM2711")
+
     def test_memory_is_read_in_kib(self):
         self.assertEqual(system.memory_total("MemTotal:       16384000 kB\n"), 16384000)
         self.assertEqual(system.memory_total("nothing here\n"), 0)

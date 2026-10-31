@@ -65,13 +65,15 @@ udev = ["smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_udev", "s
 # needs that backend too: without it this feature does not compile at all.
 x11 = ["smithay/backend_x11", "smithay/backend_vulkan", "smithay/backend_egl", "smithay/renderer_gl", "egl", "x11rb"]
 xwayland = ["smithay/xwayland", "smithay/backend_libei"]
-libei = []
+# The libei listener lives in the udev backend; enabling it without udev would
+# build a module with no backend to run it on.
+libei = ["udev"]
 renderer_sync = []
 debug = ["fps_ticker", "renderdoc"]
 egl = ["smithay/backend_egl", "smithay/renderer_gl", "wayland-egl"]
 profile-with-tracy = ["profiling/profile-with-tracy", "tracy-client"]
 profile-with-tracy-mem = ["profile-with-tracy"]
-profile-with-puffin = ["puffin", "puffin_http"]
+profile-with-puffin = ["puffin", "puffin_http", "profiling/profile-with-puffin"]
 
 [build-dependencies]
 gl_generator = "0.14"

@@ -49,6 +49,7 @@ class WifiPage(Page):
         self.set_title("Wi-Fi")
         self.set_icon_name("network-wireless-symbolic")
         self._busy = False
+        self._closed = False
 
         wireless = Adw.PreferencesGroup(title="Wireless")
         self.wifi = Adw.SwitchRow(title="Wi-Fi", subtitle="Reading the radio…")
@@ -60,9 +61,11 @@ class WifiPage(Page):
         self.add(self.networks)
 
         self.reload()
-        GLib.timeout_add_seconds(SCAN_INTERVAL, self._tick)
+        self._timer = GLib.timeout_add_seconds(SCAN_INTERVAL, self._tick)
 
     def reload(self) -> None:
+        if self._closed:
+            return
         run_async(
             lambda: (network.wifi_enabled(), network.wifi_networks()),
             self._loaded,
@@ -70,10 +73,12 @@ class WifiPage(Page):
         )
 
     def _tick(self) -> bool:
+        if self._closed:
+            return GLib.SOURCE_REMOVE
         if not self._busy:
             self._busy = True
             run_async(self._scan, self._scanned, self._scan_failed)
-        return True
+        return GLib.SOURCE_CONTINUE
 
     @staticmethod
     def _scan():
@@ -85,13 +90,19 @@ class WifiPage(Page):
 
     def _scanned(self, result) -> None:
         self._busy = False
+        if self._closed:
+            return
         self._apply(result)
 
     def _scan_failed(self, err: BaseException) -> None:
         self._busy = False
+        if self._closed:
+            return
         self._failed(err)
 
     def _loaded(self, result) -> None:
+        if self._closed:
+            return
         self._apply(result)
 
     def _failed(self, err: BaseException) -> None:
@@ -134,8 +145,14 @@ class WifiPage(Page):
         run_async(
             lambda: network.set_wifi_enabled(enabled),
             lambda _: (self.toast("Wi-Fi on" if enabled else "Wi-Fi off"), self.reload()),
-            self.failed_action,
+            self._wifi_failed,
         )
+
+    def _wifi_failed(self, err: BaseException) -> None:
+        # The switch is a claim about the radio, so a refused change has to be
+        # taken back rather than left saying something that is not true.
+        self.failed_action(err)
+        self.reload()
 
     def _connect(self, found: network.WifiNetwork) -> None:
         if not found.secure:
@@ -181,3 +198,16 @@ class WifiPage(Page):
             lambda _: (self.toast(f"Disconnected from {found.ssid}"), self.reload()),
             self.failed_action,
         )
+
+    def close(self) -> None:
+        """Stop the scan timer when the window goes.
+
+        The page outlives the window if the application is kept alive, and a
+        timer that keeps asking NetworkManager for a scan is a radio left
+        working for a page nobody is looking at.
+        """
+        self._closed = True
+        timer = getattr(self, "_timer", 0)
+        if timer:
+            GLib.source_remove(timer)
+            self._timer = 0

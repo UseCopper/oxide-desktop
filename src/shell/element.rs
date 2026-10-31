@@ -702,8 +702,10 @@ impl SpaceElement for WindowElement {
         bbox
     }
     fn is_in_input_region(&self, point: &Point<f64, Logical>) -> bool {
-        // A ghost (and any window fading out) no longer accepts input.
-        if self.is_ghosting() || self.is_closing() {
+        // A ghost (and any window fading out, shrinking into the panel, or
+        // still growing back out of it) no longer accepts input at its final
+        // geometry.
+        if self.is_ghosting() || self.is_closing() || self.is_minimizing() || self.is_restoring() {
             return false;
         }
         if self.decoration_state().is_ssd {
@@ -819,10 +821,14 @@ where
         // the header bar; used as the pivot for the open/close scale.
         let window_origin = location;
 
-        // A window opening or closing fades and scales as one piece. The alpha
-        // is folded into every sub-element; the scale is applied to the finished
-        // list, about the center of the decorated window.
-        let (visibility_alpha, visibility_scale) = self.visibility().unwrap_or((1.0, 1.0));
+        // A window opening, closing, minimizing or restoring fades and scales
+        // as one piece. The alpha is folded into every sub-element; the scale is
+        // applied to the finished list. It pivots on the window center, except
+        // for a transition to or from the panel, whose point is the pivot and
+        // so pulls the shrinking window towards it.
+        let (visibility_alpha, visibility_scale, visibility_origin) =
+            self.visibility().unwrap_or((1.0, 1.0, None));
+        let visibility_pivot = visibility_origin.map(|point| point.to_physical_precise_round(scale));
         let alpha = alpha * visibility_alpha;
 
         // While a maximize/unmaximize transition is running the window is drawn
@@ -885,19 +891,20 @@ where
             for (icon_x, icon) in icon_locations {
                 let icon_pos: Point<i32, Logical> = Point::from((icon_x, icon_off.y));
                 let icon_physical = (location + icon_pos.to_physical_precise_round(scale)).to_f64();
-                vec.push(
-                    MemoryRenderBufferRenderElement::from_buffer(
-                        renderer,
-                        icon_physical,
-                        &icon,
-                        Some(alpha),
-                        None,
-                        None,
-                        Kind::Unspecified,
-                    )
-                    .expect("failed to import window icon")
-                    .into(),
-                );
+                // A texture that cannot be imported is a missing glyph, not a
+                // reason to take the compositor down: the window still draws
+                // its content and frame without it.
+                if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    icon_physical,
+                    &icon,
+                    Some(alpha),
+                    None,
+                    None,
+                    Kind::Unspecified,
+                ) {
+                    vec.push(element.into());
+                }
             }
 
             // The title sits behind the icons but in front of the bar's
@@ -905,19 +912,17 @@ where
             if state.header_bar.title_width > 0 {
                 let title_pos: Point<i32, Logical> = Point::from((TITLE_PADDING, 0));
                 let title_physical = (location + title_pos.to_physical_precise_round(scale)).to_f64();
-                vec.push(
-                    MemoryRenderBufferRenderElement::from_buffer(
-                        renderer,
-                        title_physical,
-                        &state.header_bar.title_buffer,
-                        Some(alpha),
-                        None,
-                        None,
-                        Kind::Unspecified,
-                    )
-                    .expect("failed to import window title")
-                    .into(),
-                );
+                if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    title_physical,
+                    &state.header_bar.title_buffer,
+                    Some(alpha),
+                    None,
+                    None,
+                    Kind::Unspecified,
+                ) {
+                    vec.push(element.into());
+                }
             }
 
             vec.extend(AsRenderElements::<R>::render_elements::<WindowRenderElement<R>>(
@@ -967,7 +972,8 @@ where
             } else {
                 decoration.decorate(display_size)
             };
-            let center = window_origin + decorated_center(decorated_size, scale);
+            let center = visibility_pivot
+                .unwrap_or_else(|| window_origin + decorated_center(decorated_size, scale));
             vec = scale_elements_about(vec, center, visibility_scale);
             vec.into_iter().map(C::from).collect()
         } else {
@@ -989,7 +995,8 @@ where
             let window_elements: Vec<WaylandSurfaceRenderElement<R>> =
                 AsRenderElements::render_elements(&self.0, renderer, location, scale, alpha);
             extend_scaled(&mut vec, window_elements, location, content_size, display_size);
-            let center = window_origin + decorated_center(display_size, scale);
+            let center =
+                visibility_pivot.unwrap_or_else(|| window_origin + decorated_center(display_size, scale));
             vec = scale_elements_about(vec, center, visibility_scale);
             vec.into_iter().map(C::from).collect()
         }
@@ -1014,12 +1021,13 @@ where
     let Some(frame) = state.last_frame.as_ref() else {
         return Vec::new();
     };
-    let (visibility_alpha, visibility_scale) = state
+    let (visibility_alpha, visibility_scale, visibility_origin) = state
         .visibility
         .animation
         .as_ref()
         .map(|animation| animation.sample(Instant::now()))
-        .unwrap_or((1.0, 1.0));
+        .unwrap_or((1.0, 1.0, None));
+    let visibility_pivot = visibility_origin.map(|point| point.to_physical_precise_round(scale));
     let surfaces = frame.surfaces.clone();
     let geometry = frame.geometry;
     let content_size = geometry.size;
@@ -1062,37 +1070,33 @@ where
         for (icon_x, icon) in icon_locations {
             let icon_pos: Point<i32, Logical> = Point::from((icon_x, icon_off.y));
             let icon_physical = (location + icon_pos.to_physical_precise_round(scale)).to_f64();
-            vec.push(
-                MemoryRenderBufferRenderElement::from_buffer(
-                    renderer,
-                    icon_physical,
-                    icon,
-                    Some(alpha),
-                    None,
-                    None,
-                    Kind::Unspecified,
-                )
-                .expect("failed to import window icon")
-                .into(),
-            );
+            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                icon_physical,
+                icon,
+                Some(alpha),
+                None,
+                None,
+                Kind::Unspecified,
+            ) {
+                vec.push(element.into());
+            }
         }
 
         if state.header_bar.title_width > 0 {
             let title_pos: Point<i32, Logical> = Point::from((TITLE_PADDING, 0));
             let title_physical = (location + title_pos.to_physical_precise_round(scale)).to_f64();
-            vec.push(
-                MemoryRenderBufferRenderElement::from_buffer(
-                    renderer,
-                    title_physical,
-                    &state.header_bar.title_buffer,
-                    Some(alpha),
-                    None,
-                    None,
-                    Kind::Unspecified,
-                )
-                .expect("failed to import window title")
-                .into(),
-            );
+            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                title_physical,
+                &state.header_bar.title_buffer,
+                Some(alpha),
+                None,
+                None,
+                Kind::Unspecified,
+            ) {
+                vec.push(element.into());
+            }
         }
 
         vec.extend(AsRenderElements::<R>::render_elements::<WindowRenderElement<R>>(
@@ -1160,7 +1164,8 @@ where
     } else {
         content_size
     };
-    let center = window_origin + decorated_center(decorated_size, scale);
+    let center =
+        visibility_pivot.unwrap_or_else(|| window_origin + decorated_center(decorated_size, scale));
     scale_elements_about(vec, center, visibility_scale)
         .into_iter()
         .map(C::from)
@@ -1240,7 +1245,7 @@ fn push_crossfade_snapshot<R>(
     // Let the element use the buffer's native size as its source, then stretch
     // it to the animated size. Overriding `from_buffer`'s `size` instead would
     // make it sample a source rect larger than the captured texture.
-    let element = MemoryRenderBufferRenderElement::from_buffer(
+    let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
         renderer,
         origin.to_f64(),
         buffer,
@@ -1248,8 +1253,9 @@ fn push_crossfade_snapshot<R>(
         None,
         None,
         Kind::Unspecified,
-    )
-    .expect("failed to import window snapshot");
+    ) else {
+        return;
+    };
     let scale = Scale::from((
         display_size.w as f64 / native.w.max(1) as f64,
         display_size.h as f64 / native.h.max(1) as f64,

@@ -46,6 +46,9 @@ class SettingsFileTests(unittest.TestCase):
             oxide.set_accent("nope")
         with self.assertRaises(ValueError):
             oxide.set_accent("#12345")
+        # A hand-edited value that is not a colour is not an accent either.
+        oxide.write_setting("accent", "red")
+        self.assertIsNone(oxide.accent())
 
     def test_comments_and_blank_lines_are_ignored(self):
         path = oxide.settings_path()
@@ -60,6 +63,9 @@ class SettingsFileTests(unittest.TestCase):
         picture.write_bytes(b"png")
         self.assertEqual(oxide.set_wallpaper(picture), str(picture))
         self.assertEqual(oxide.wallpaper(), str(picture))
+        # A remembered path whose file has since gone is not a wallpaper.
+        oxide.write_setting("wallpaper", "/definitely/not/here.png")
+        self.assertIsNone(oxide.wallpaper())
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ class BluetoothPage(Page):
         self.set_title("Bluetooth")
         self.set_icon_name("bluetooth-active-symbolic")
         self._busy = False
+        self._closed = False
 
         self.adapter_group = Adw.PreferencesGroup(title="Adapter")
         self.add(self.adapter_group)
@@ -36,10 +37,10 @@ class BluetoothPage(Page):
 
         self._busy = True
         run_async(self._load, self._loaded, self._failed)
-        GLib.timeout_add_seconds(REFRESH_INTERVAL, self._tick)
+        self._timer = GLib.timeout_add_seconds(REFRESH_INTERVAL, self._tick)
 
     def reload(self) -> None:
-        if self._busy:
+        if self._busy or self._closed:
             return
         self._busy = True
         run_async(self._load, self._loaded, self._failed)
@@ -59,13 +60,17 @@ class BluetoothPage(Page):
         return adapters, bluetooth.devices()
 
     def _tick(self) -> bool:
+        if self._closed:
+            return GLib.SOURCE_REMOVE
         if not self._busy:
             self._busy = True
             run_async(self._load, self._loaded, self._failed)
-        return True
+        return GLib.SOURCE_CONTINUE
 
     def _loaded(self, result) -> None:
         self._busy = False
+        if self._closed:
+            return
         self.clear_error()
         adapters, devices = result
         clear(self.adapter_group)
@@ -84,6 +89,8 @@ class BluetoothPage(Page):
 
     def _failed(self, err: BaseException) -> None:
         self._busy = False
+        if self._closed:
+            return
         # The timer retries; a missing BlueZ is shown as the page's error.
         self.show_error(err)
 
@@ -129,12 +136,23 @@ class BluetoothPage(Page):
         run_async(
             lambda: bluetooth.set_powered(adapter.path, enabled),
             lambda _: (self.toast(f"Bluetooth {'on' if enabled else 'off'}"), self.reload()),
-            self.failed_action,
+            self._toggle_failed,
         )
+
+    def _toggle_failed(self, err: BaseException) -> None:
+        # Put the switch back to what the adapter is actually doing. A refused
+        # power change that leaves the row saying "on" is a row that lies.
+        self.failed_action(err)
+        self.reload()
 
     def close(self) -> None:
         """Stop looking when the window goes; a radio left scanning is a battery
         left running for nobody."""
+        self._closed = True
+        timer = getattr(self, "_timer", 0)
+        if timer:
+            GLib.source_remove(timer)
+            self._timer = 0
         try:
             for adapter in bluetooth.adapters():
                 if adapter.powered:

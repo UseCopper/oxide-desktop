@@ -25,11 +25,18 @@ class Page(Adw.PreferencesPage):
         self._generation += 1
         generation = self._generation
 
-        def deliver(callback: Callable[[Any], None], value: Any) -> None:
+        def deliver_done(value: Any) -> None:
             if generation == self._generation:
-                callback(value)
+                # A load that worked replaces the last one's error row. Without
+                # this the error stays under fresh data forever.
+                self.clear_error()
+                done(value)
 
-        run_async(work, lambda result: deliver(done, result), lambda err: deliver(failed or self.show_error, err))
+        def deliver_failed(err: BaseException) -> None:
+            if generation == self._generation:
+                (failed or self.show_error)(err)
+
+        run_async(work, deliver_done, deliver_failed)
 
     def show_error(self, err: BaseException) -> None:
         self.clear_error()

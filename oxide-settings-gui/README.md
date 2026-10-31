@@ -54,16 +54,18 @@ is not installed, so the second form works without ceremony.
   section is gone.
 - **About** — the machine, the session and the hardware.
 
-Every page loads on a worker thread and updates the window on the GTK main
-loop, so a slow or missing service never freezes the window. Errors are shown
-in the page they belong to, with the service's own message.
+Most pages load on a worker thread and update the window on the GTK main
+loop, so a slow or missing service never freezes the window. The Appearance
+page is the exception where it has to be: it reads `Gtk.Settings`, which is
+main-loop-only, and the D-Bus reads beside it are local. Errors are shown in
+the page they belong to, with the service's own message.
 
 ## Architecture
 
 ```
 oxide_settings_gui/
   app.py          Adw.Application, application id org.oxide.Settings
-  window.py       header bar, stack sidebar, toast overlay
+  window.py       draggable titlebar, stack sidebar, toast overlay
   pages/base.py   a PreferencesPage with an async loader and error row
   pages/*.py      one page each
   style.css       the little that is not libadwaita

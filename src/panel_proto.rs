@@ -751,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn a_superseded_window_list_drops_the_queued_previews_but_not_the_sent_one() {
+    fn a_new_window_list_supersedes_the_old_one_and_keeps_queued_previews() {
         let pixels: Vec<u8> = (0..(4 * 4 * 4)).map(|i| i as u8).collect();
         let mut writer = FrameWriter::new();
         writer.push_image(encode_image(1, 4, 4, &pixels).unwrap());

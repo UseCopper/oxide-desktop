@@ -64,7 +64,7 @@ pub struct X11Data {
     surface: X11Surface,
     dmabuf_state: DmabufState,
     _dmabuf_global: DmabufGlobal,
-    _dmabuf_default_feedback: DmabufFeedback,
+    _dmabuf_default_feedback: Option<DmabufFeedback>,
     #[cfg(feature = "debug")]
     fps: fps_ticker::Fps,
 }
@@ -103,11 +103,29 @@ impl Backend for X11Data {
 }
 
 pub fn run_x11() {
-    let mut event_loop = EventLoop::try_new().unwrap();
-    let display = Display::new().unwrap();
+    let mut event_loop = match EventLoop::try_new() {
+        Ok(event_loop) => event_loop,
+        Err(err) => {
+            error!(?err, "Failed to create the event loop");
+            return;
+        }
+    };
+    let display = match Display::new() {
+        Ok(display) => display,
+        Err(err) => {
+            error!(?err, "Failed to create the Wayland display");
+            return;
+        }
+    };
     let mut display_handle = display.handle();
 
-    let backend = X11Backend::new().expect("Failed to initialize X11 backend");
+    let backend = match X11Backend::new() {
+        Ok(backend) => backend,
+        Err(err) => {
+            error!(?err, "Failed to initialize the X11 backend");
+            return;
+        }
+    };
     let handle = backend.handle();
 
     // Obtain the DRM node the X server uses for direct rendering.
@@ -120,16 +138,37 @@ pub fn run_x11() {
     };
 
     // Create the gbm device for buffer allocation.
-    let device = gbm::Device::new(DeviceFd::from(fd)).expect("Failed to create gbm device");
+    let device = match gbm::Device::new(DeviceFd::from(fd)) {
+        Ok(device) => device,
+        Err(err) => {
+            error!(?err, "Failed to create the GBM device");
+            return;
+        }
+    };
     // Initialize EGL using the GBM device.
-    let egl = unsafe { EGLDisplay::new(device.clone()).expect("Failed to create EGLDisplay") };
+    let egl = match unsafe { EGLDisplay::new(device.clone()) } {
+        Ok(egl) => egl,
+        Err(err) => {
+            error!(?err, "Failed to create an EGL display");
+            return;
+        }
+    };
     // Create the OpenGL context
-    let context = EGLContext::new(&egl).expect("Failed to create EGLContext");
+    let context = match EGLContext::new(&egl) {
+        Ok(context) => context,
+        Err(err) => {
+            error!(?err, "Failed to create an EGL context");
+            return;
+        }
+    };
 
-    let window = WindowBuilder::new()
-        .title("Anvil")
-        .build(&handle)
-        .expect("Failed to create first window");
+    let window = match WindowBuilder::new().title("Oxide Desktop").build(&handle) {
+        Ok(window) => window,
+        Err(err) => {
+            error!(?err, "Failed to create the first X11 window");
+            return;
+        }
+    };
 
     let skip_vulkan = std::env::var("ANVIL_NO_VULKAN")
         .map(|x| {
@@ -145,8 +184,8 @@ pub fn run_x11() {
                     devices
                         .filter(|phd| phd.has_device_extension(ext::physical_device_drm::NAME))
                         .find(|phd| {
-                            phd.primary_node().unwrap() == Some(node)
-                                || phd.render_node().unwrap() == Some(node)
+                            phd.primary_node().ok().flatten() == Some(node)
+                                || phd.render_node().ok().flatten() == Some(node)
                         })
                 })
             })
@@ -163,30 +202,39 @@ pub fn run_x11() {
 
     let surface = match vulkan_allocator {
         // Create the surface for the window.
-        Some(vulkan_allocator) => handle
-            .create_surface(
-                &window,
-                DmabufAllocator(vulkan_allocator),
-                context
-                    .dmabuf_render_formats()
-                    .iter()
-                    .map(|format| format.modifier),
-            )
-            .expect("Failed to create X11 surface"),
-        None => handle
-            .create_surface(
-                &window,
-                DmabufAllocator(GbmAllocator::new(device, GbmBufferFlags::RENDERING)),
-                context
-                    .dmabuf_render_formats()
-                    .iter()
-                    .map(|format| format.modifier),
-            )
-            .expect("Failed to create X11 surface"),
+        Some(vulkan_allocator) => handle.create_surface(
+            &window,
+            DmabufAllocator(vulkan_allocator),
+            context
+                .dmabuf_render_formats()
+                .iter()
+                .map(|format| format.modifier),
+        ),
+        None => handle.create_surface(
+            &window,
+            DmabufAllocator(GbmAllocator::new(device, GbmBufferFlags::RENDERING)),
+            context
+                .dmabuf_render_formats()
+                .iter()
+                .map(|format| format.modifier),
+        ),
+    };
+    let surface = match surface {
+        Ok(surface) => surface,
+        Err(err) => {
+            error!(?err, "Failed to create the X11 surface");
+            return;
+        }
     };
 
     #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
-    let mut renderer = unsafe { GlesRenderer::new(context) }.expect("Failed to initialize renderer");
+    let mut renderer = match unsafe { GlesRenderer::new(context) } {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            error!(?err, "Failed to initialize the renderer");
+            return;
+        }
+    };
 
     #[cfg(feature = "egl")]
     if renderer.bind_wl_display(&display.handle()).is_ok() {
@@ -194,14 +242,25 @@ pub fn run_x11() {
     }
 
     let dmabuf_formats = renderer.dmabuf_formats();
-    let dmabuf_default_feedback = DmabufFeedbackBuilder::new(node.dev_id(), dmabuf_formats)
-        .build()
-        .unwrap();
     let mut dmabuf_state = DmabufState::new();
-    let dmabuf_global = dmabuf_state.create_global_with_default_feedback::<AnvilState<X11Data>>(
-        &display.handle(),
-        &dmabuf_default_feedback,
-    );
+    let (dmabuf_global, dmabuf_default_feedback) =
+        match DmabufFeedbackBuilder::new(node.dev_id(), dmabuf_formats.clone()).build() {
+            Ok(feedback) => {
+                let global = dmabuf_state.create_global_with_default_feedback::<AnvilState<X11Data>>(
+                    &display.handle(),
+                    &feedback,
+                );
+                (global, Some(feedback))
+            }
+            Err(err) => {
+                // No usable dmabuf feedback: fall back to the v3 protocol
+                // rather than refusing to start the X11 backend.
+                warn!(?err, "failed to build dmabuf feedback, dmabuf will use v3");
+                let global = dmabuf_state
+                    .create_global::<AnvilState<X11Data>>(&display.handle(), dmabuf_formats);
+                (global, None)
+            }
+        };
 
     let size = {
         let s = window.size();
@@ -225,19 +284,31 @@ pub fn run_x11() {
 
     #[cfg(feature = "debug")]
     #[allow(deprecated)]
-    let fps_image =
-        image::io::Reader::with_format(std::io::Cursor::new(FPS_NUMBERS_PNG), image::ImageFormat::Png)
-            .decode()
-            .unwrap();
+    let fps_image = match image::io::Reader::with_format(
+        std::io::Cursor::new(FPS_NUMBERS_PNG),
+        image::ImageFormat::Png,
+    )
+    .decode()
+    {
+        Ok(image) => image,
+        Err(err) => {
+            error!(?err, "Failed to decode the FPS texture");
+            return;
+        }
+    };
     #[cfg(feature = "debug")]
-    let fps_texture = renderer
-        .import_memory(
-            &fps_image.to_rgba8(),
-            Fourcc::Abgr8888,
-            (fps_image.width() as i32, fps_image.height() as i32).into(),
-            false,
-        )
-        .expect("Unable to upload FPS texture");
+    let fps_texture = match renderer.import_memory(
+        &fps_image.to_rgba8(),
+        Fourcc::Abgr8888,
+        (fps_image.width() as i32, fps_image.height() as i32).into(),
+        false,
+    ) {
+        Ok(texture) => texture,
+        Err(err) => {
+            error!(?err, "Unable to upload the FPS texture");
+            return;
+        }
+    };
     #[cfg(feature = "debug")]
     let mut fps_element = FpsElement::new(fps_texture);
     let output = Output::new(
@@ -276,13 +347,17 @@ pub fn run_x11() {
     state.space.map_output(&output, (0, 0));
 
     let output_clone = output.clone();
-    event_loop
+    if let Err(err) = event_loop
         .handle()
         .insert_source(backend, move |event, _, data| match event {
             X11Event::CloseRequested { .. } => {
                 data.running.store(false, Ordering::SeqCst);
             }
             X11Event::Resized { new_size, .. } => {
+                // A zero-sized X11 window is not a display mode.
+                if new_size.w <= 0 || new_size.h <= 0 {
+                    return;
+                }
                 let output = &output_clone;
                 let size = { (new_size.w as i32, new_size.h as i32).into() };
 
@@ -291,7 +366,9 @@ pub fn run_x11() {
                     size,
                     refresh: 60_000,
                 };
-                output.delete_mode(output.current_mode().unwrap());
+                if let Some(current) = output.current_mode() {
+                    output.delete_mode(current);
+                }
                 output.change_current_state(Some(data.backend_data.mode), None, None, None);
                 output.set_preferred(data.backend_data.mode);
                 crate::shell::fixup_positions(&mut data.space, data.pointer.current_location());
@@ -308,7 +385,10 @@ pub fn run_x11() {
             }
             _ => {}
         })
-        .expect("Failed to insert X11 Backend into event loop");
+    {
+        error!(?err, "Failed to insert the X11 backend into the event loop");
+        return;
+    }
 
     #[cfg(feature = "xwayland")]
     state.start_xwayland();
@@ -331,7 +411,9 @@ pub fn run_x11() {
         state.reap_closing_windows();
         state.space.refresh();
         state.popups.cleanup();
-        display_handle.flush_clients().unwrap();
+        if let Err(err) = display_handle.flush_clients() {
+            warn!(%err, "failed to flush a client");
+        }
 
         state.tick_animations();
 
@@ -358,7 +440,18 @@ pub fn run_x11() {
             #[cfg(feature = "debug")]
             fps_element.update_fps(fps);
 
-            let (mut buffer, age) = backend_data.surface.buffer().expect("gbm device was destroyed");
+            let (mut buffer, age) = match backend_data.surface.buffer() {
+                Ok(buffer) => buffer,
+                Err(err) => {
+                    // A lost/reallocating buffer is a skipped frame, not a
+                    // reason to take the compositor down. Resetting lets the
+                    // next pass allocate one again.
+                    warn!(?err, "X11 surface had no buffer; skipping this frame");
+                    backend_data.surface.reset_buffers();
+                    profiling::finish_frame!();
+                    continue;
+                }
+            };
             let mut fb = match backend_data.renderer.bind(&mut buffer) {
                 Ok(fb) => fb,
                 Err(err) => {

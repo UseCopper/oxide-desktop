@@ -95,7 +95,6 @@ def packagekit_available() -> bool:
 # the caller's main loop — PackageKit reports results as signals on the
 # transaction object — so the window never blocks on the package database.
 
-PACKAGEKIT = "org.freedesktop.PackageKit"
 PACKAGEKIT_PATH = "/org/freedesktop/PackageKit"
 TRANSACTION = "org.freedesktop.PackageKit.Transaction"
 
@@ -353,5 +352,6 @@ def install_package(package_id: str, done, failed) -> None:
         )
     except dbus.DBusError as err:
         if subscription:
+            _PENDING.pop(subscription, None)
             connection.signal_unsubscribe(subscription)
         failed(err)

@@ -184,8 +184,20 @@ fn refresh_of(mode: &VideoMode) -> u32 {
 }
 
 pub fn run_winit() {
-    let mut event_loop = EventLoop::try_new().unwrap();
-    let display = Display::new().unwrap();
+    let mut event_loop = match EventLoop::try_new() {
+        Ok(event_loop) => event_loop,
+        Err(err) => {
+            error!(?err, "Failed to create the event loop");
+            return;
+        }
+    };
+    let display = match Display::new() {
+        Ok(display) => display,
+        Err(err) => {
+            error!(?err, "Failed to create the Wayland display");
+            return;
+        }
+    };
     let mut display_handle = display.handle();
 
     #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
@@ -197,7 +209,7 @@ pub fn run_winit() {
 
         let attributes = WindowAttributes::default()
             .with_surface_size(LogicalSize::new(1280.0, 800.0))
-            .with_title("Smithay")
+            .with_title("Oxide Desktop")
             .with_visible(true);
         let gl_attributes = GlAttributes {
             version: (3, 0),
@@ -250,20 +262,31 @@ pub fn run_winit() {
 
     #[cfg(feature = "debug")]
     #[allow(deprecated)]
-    let fps_image =
-        image::io::Reader::with_format(std::io::Cursor::new(FPS_NUMBERS_PNG), image::ImageFormat::Png)
-            .decode()
-            .unwrap();
+    let fps_image = match image::io::Reader::with_format(
+        std::io::Cursor::new(FPS_NUMBERS_PNG),
+        image::ImageFormat::Png,
+    )
+    .decode()
+    {
+        Ok(image) => image,
+        Err(err) => {
+            error!(?err, "Failed to decode the FPS texture");
+            return;
+        }
+    };
     #[cfg(feature = "debug")]
-    let fps_texture = backend
-        .renderer()
-        .import_memory(
-            &fps_image.to_rgba8(),
-            Fourcc::Abgr8888,
-            (fps_image.width() as i32, fps_image.height() as i32).into(),
-            false,
-        )
-        .expect("Unable to upload FPS texture");
+    let fps_texture = match backend.renderer().import_memory(
+        &fps_image.to_rgba8(),
+        Fourcc::Abgr8888,
+        (fps_image.width() as i32, fps_image.height() as i32).into(),
+        false,
+    ) {
+        Ok(texture) => texture,
+        Err(err) => {
+            error!(?err, "Unable to upload the FPS texture");
+            return;
+        }
+    };
     #[cfg(feature = "debug")]
     let mut fps_element = FpsElement::new(fps_texture);
 
@@ -273,10 +296,13 @@ pub fn run_winit() {
     let dmabuf_default_feedback = match render_node {
         Ok(Some(node)) => {
             let dmabuf_formats = backend.renderer().dmabuf_formats();
-            let dmabuf_default_feedback = DmabufFeedbackBuilder::new(node.dev_id(), dmabuf_formats)
-                .build()
-                .unwrap();
-            Some(dmabuf_default_feedback)
+            match DmabufFeedbackBuilder::new(node.dev_id(), dmabuf_formats).build() {
+                Ok(dmabuf_default_feedback) => Some(dmabuf_default_feedback),
+                Err(err) => {
+                    warn!(?err, "failed to build dmabuf feedback, dmabuf will use v3");
+                    None
+                }
+            }
         }
         Ok(None) => {
             warn!("failed to query render node, dmabuf will use v3");
@@ -342,8 +368,16 @@ pub fn run_winit() {
     while state.running.load(Ordering::SeqCst) {
         let status = winit.dispatch_new_events(|event| match event {
             WinitEvent::Resized { size, .. } => {
+                // A host that reports a zero-sized surface (minimized, or mid
+                // transition) has not offered a display mode. Keeping the last
+                // one is better than a zero-pixel output and a divide by zero.
+                if size.w <= 0 || size.h <= 0 {
+                    return;
+                }
                 // We only have one output
-                let output = state.space.outputs().next().unwrap().clone();
+                let Some(output) = state.space.outputs().next().cloned() else {
+                    return;
+                };
                 crate::shell::capture_relative_geometries(&state.space, &output);
                 state.space.map_output(&output, (0, 0));
                 let window = state.backend_data.backend.window();
@@ -353,6 +387,9 @@ pub fn run_winit() {
                     size,
                     refresh: display_refresh(best),
                 };
+                if let Some(current) = output.current_mode() {
+                    output.delete_mode(current);
+                }
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
                 crate::shell::fixup_positions(&mut state.space, state.pointer.current_location());
@@ -385,7 +422,11 @@ pub fn run_winit() {
         state.reap_closing_windows();
         state.space.refresh();
         state.popups.cleanup();
-        display_handle.flush_clients().unwrap();
+        if let Err(err) = display_handle.flush_clients() {
+            // A client that went away between committing and flushing is not a
+            // reason to take the session down.
+            warn!(%err, "failed to flush a client");
+        }
 
         state.tick_animations();
 
@@ -518,7 +559,12 @@ pub fn run_winit() {
                 )
                 .map_err(|err| match err {
                     OutputDamageTrackerError::Rendering(err) => err.into(),
-                    _ => unreachable!(),
+                    // An output without a mode is a temporary condition here:
+                    // the resize handler sets one on the next event. It is not
+                    // a reason to panic in the middle of a frame.
+                    OutputDamageTrackerError::OutputNoMode(err) => {
+                        SwapBuffersError::TemporaryFailure(Box::new(err))
+                    }
                 })
             });
 

@@ -1,15 +1,16 @@
-"""The contract with oxide-desktop: one settings file under its config directory.
+"""The settings file `oxide-desktop` owns, read here for display.
 
-The desktop already keeps the panel's pins and order in
-`~/.config/oxide-desktop/panel.conf`. This is the same directory and the same
-line-based shape, for the settings the session itself owns: the accent, the
-wallpaper, and whatever else the desktop grows a setting for.
+The desktop keeps its own settings in
+`~/.config/oxide-desktop/settings.conf`: the same directory and line-based
+shape as the panel's `panel.conf`. The file is not this module's to write when
+the desktop is running — the compositor applies a change to the live session
+and writes the file itself (see `appearance` and `org.oxide.Desktop`). The
+readers below are for showing the current values, and for a machine where no
+oxide session is running.
 
-It is deliberately a file, and deliberately not a promise that the running
-desktop has already noticed a change. The panel reads the accent from the XDG
-portal today. The next desktop-side piece is a small `org.oxide.Desktop1`
-interface that watches this file and tells the running session; until then the
-GUI says "takes effect at next start" rather than pretending.
+Keys are `key = value`; unknown keys are left alone by the desktop's writer.
+The accent is `#rrggbb`, the wallpaper a path, and `wallpaper-mode` one of the
+names `appearance.MODES` carries.
 """
 
 from __future__ import annotations
@@ -46,7 +47,9 @@ def parse(text: str) -> dict[str, str]:
 def read_settings() -> dict[str, str]:
     try:
         return parse(settings_path().read_text(encoding="utf-8"))
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # A missing file is no settings; a file that is not text is the same
+        # answer, not a settings app that fails to start.
         return {}
 
 
@@ -83,7 +86,15 @@ def remove_setting(key: str) -> None:
 
 
 def accent() -> str | None:
-    return read_settings().get("accent")
+    value = read_settings().get("accent")
+    if not value:
+        return None
+    try:
+        return normalize_hex(value)
+    except ValueError:
+        # The compositor validates what it writes; a hand-edited bad value is
+        # no accent rather than a colour the GUI has to pretend to parse.
+        return None
 
 
 def normalize_hex(value: str) -> str:
@@ -101,7 +112,12 @@ def set_accent(value: str) -> str:
 
 def wallpaper() -> str | None:
     value = read_settings().get("wallpaper")
-    return value or None
+    # The compositor only remembers a path that was a file when it was chosen.
+    # It may have been deleted since; a missing picture is no picture, not a
+    # path for the preview to fail to load.
+    if value and Path(value).is_file():
+        return value
+    return None
 
 
 def set_wallpaper(path: str | Path) -> str:

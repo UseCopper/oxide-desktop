@@ -518,11 +518,12 @@ impl PanelIpc {
 
     /// Queue a window-list snapshot if it differs from the last one sent.
     ///
-    /// It supersedes whatever is queued. A queued preview is stale the moment a window
-    /// moves, and an older window list is stale the moment this one exists, so both go:
-    /// the window list is what the panel needs in order to stay usable, and imagery is
-    /// the part it can afford to wait for. The one thing that cannot be dropped is a
-    /// frame already part way into the socket — see [`FrameWriter::push_priority`].
+    /// It supersedes any *older window list* still queued. A preview is not
+    /// touched: the panel asked for those pixels, and the sender has recorded
+    /// them as delivered, so dropping one here would leave the panel waiting
+    /// for a frame it will never ask for again. The one thing that cannot be
+    /// dropped is a frame already part way into the socket — see
+    /// [`FrameWriter::push_priority`].
     pub fn send(&mut self, snapshot: &str) {
         if snapshot == self.last_snapshot || self.conn.is_none() {
             return;
@@ -687,22 +688,36 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let still_there: Vec<u64> = self
                 .space
                 .elements()
+                .chain(self.minimized.iter().map(|(window, _)| window))
+                .filter(|window| !window.is_ghosting())
                 .filter_map(|window| window.with_state(|state| state.panel_id))
                 .collect();
-            if !pending.reported && pending.asked_at.elapsed() >= SESSION_CLOSE_GRACE {
+            if pending.asked_at.elapsed() >= SESSION_CLOSE_GRACE {
                 let refusing = windows_still_there(&pending.windows, &still_there);
                 if refusing.is_empty() {
-                    // They all closed: the session ends as it was asked to.
+                    // They all closed: the session ends as it was asked to. This
+                    // stays true after the refusing list has been reported: an
+                    // app that was named there may still close on its own, and
+                    // the session must not wait forever for a dialog answer it
+                    // no longer needs.
                     self.end_session(pending.what);
                 } else {
-                    pending.reported = true;
-                    self.pending_session_end = Some(pending);
-                    let message = std::iter::once("refusing".to_string())
-                        .chain(refusing.iter().map(u64::to_string))
-                        .collect::<Vec<_>>()
-                        .join("\t");
-                    if let Some(ipc) = self.panel_ipc.as_mut() {
-                        ipc.send_message(&message);
+                    // Name the ones that would not close, and keep the list
+                    // current if one of them closes while the panel is asking
+                    // what to do about the rest.
+                    if !pending.reported || refusing != pending.refusing {
+                        let message = std::iter::once("refusing".to_string())
+                            .chain(refusing.iter().map(u64::to_string))
+                            .collect::<Vec<_>>()
+                            .join("\t");
+                        pending.reported = true;
+                        pending.refusing = refusing;
+                        self.pending_session_end = Some(pending);
+                        if let Some(ipc) = self.panel_ipc.as_mut() {
+                            ipc.send_message(&message);
+                        }
+                    } else {
+                        self.pending_session_end = Some(pending);
                     }
                 }
             } else {
@@ -860,18 +875,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // left showing whatever it last had, which for a window it has never seen is
         // nothing at all. Holding the frame here is what lets a minimized window keep a
         // preview instead of going blank.
-        let image = match self.render_panel_thumbnail(id, max_width, max_height) {
-            Some(image) => Some(image),
-            None => self.panel_cached_preview(id),
+        //
+        // Which of the two happened is tracked explicitly, rather than inferred from
+        // whether the window is "current": a stale cache entry can be sent for a window
+        // that is still changing, and that must neither consume a render slot nor be
+        // recorded as the current pixels.
+        let (image, from_cache) = match self.render_panel_thumbnail(id, max_width, max_height) {
+            Some(image) => (Some(image), false),
+            None => (self.panel_cached_preview(id), true),
         };
         let Some(image) = image else {
             return;
         };
-        let answered_from_cache = self.panel_preview_is_current(id);
         // Only a real render costs a render slot. Answering from the cache hands over
         // bytes that are already in memory, and charging it for one would let a row of
         // minimized windows starve the live ones behind them.
-        if !answered_from_cache {
+        if !from_cache {
             *rendered += 1;
         }
 
@@ -882,7 +901,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .panel_ipc
             .as_mut()
             .is_some_and(|ipc| ipc.send_image(&image));
-        if delivered && !answered_from_cache {
+        if delivered && !from_cache {
             self.mark_previewed(id);
         }
         if !delivered {
@@ -997,8 +1016,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         info!(?what, "the panel asked to end the session");
         let mut windows = Vec::new();
         // The windows are collected first: asking one to close takes the
-        // state, and the list is still being walked.
-        let open: Vec<WindowElement> = self.space.elements().cloned().collect();
+        // state, and the list is still being walked. Minimized windows are
+        // unmapped and live outside `space`, but their apps still hold the
+        // document the person asked to save: they are asked too.
+        let open: Vec<WindowElement> = self
+            .space
+            .elements()
+            .cloned()
+            .chain(self.minimized.iter().map(|(window, _)| window.clone()))
+            .filter(|window| !window.is_ghosting())
+            .collect();
         for window in open {
             let Some(id) = window.with_state(|state| state.panel_id) else {
                 continue;
@@ -1012,6 +1039,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             asked_at: Instant::now(),
             reported: false,
             sent: Vec::new(),
+            refusing: Vec::new(),
         });
     }
 
@@ -1171,7 +1199,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .space
             .elements()
             .cloned()
-            .map(|window| (window, false))
+            .map(|window| {
+                // A window shrinking into the panel is already minimized to
+                // the panel, even though it is still mapped so it can be drawn.
+                let minimizing = window.with_state(|state| state.visibility.minimizing);
+                (window, minimizing)
+            })
             .collect();
         windows.extend(self.minimized.iter().map(|(window, _)| (window.clone(), true)));
 
@@ -1222,7 +1255,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         };
 
-        if self.minimized.iter().any(|(w, _)| w == &window) {
+        if self.minimized.iter().any(|(w, _)| w == &window) || window.is_minimizing() {
             self.unminimize_request(window.clone());
         }
         self.focus_window(&window);

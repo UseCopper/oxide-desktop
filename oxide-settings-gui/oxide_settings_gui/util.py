@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from gi.repository import Adw, Gtk, GLib
 
-_added: dict[int, list[Gtk.Widget]] = {}
+_ADDED = "_oxide_added_children"
 
 
 def run_async(
@@ -44,19 +44,28 @@ def add(group: Adw.PreferencesGroup, child: Gtk.Widget) -> None:
     child is an internal box, not a row, so walking `get_first_child()` and
     calling `remove()` on it removes nothing and loops forever. A page that
     rebuilds a group keeps its own list instead.
+
+    The list lives on the group rather than in a module-global table keyed by
+    `id(group)`: object ids are reused after a group is collected, and a stale
+    entry could then make a rebuild remove rows it never added.
     """
     group.add(child)
-    _added.setdefault(id(group), []).append(child)
+    children = getattr(group, _ADDED, None)
+    if children is None:
+        children = []
+        setattr(group, _ADDED, children)
+    children.append(child)
 
 
 def clear(group: Adw.PreferencesGroup) -> None:
     """Remove the rows this module added to `group`, leaving its title."""
-    for child in _added.pop(id(group), []):
+    for child in getattr(group, _ADDED, []):
         try:
             group.remove(child)
         except Exception:
             # It was already taken out, or the group went away with its page.
             pass
+    setattr(group, _ADDED, [])
 
 
 def error_text(err: BaseException) -> str:

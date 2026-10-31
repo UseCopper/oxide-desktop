@@ -15,7 +15,7 @@ pub mod dim;
 pub mod drawing;
 pub mod focus;
 pub mod input_handler;
-#[cfg(feature = "libei")]
+#[cfg(all(feature = "libei", feature = "udev"))]
 pub mod libei;
 pub mod output;
 pub mod panel;

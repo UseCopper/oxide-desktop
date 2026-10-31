@@ -18,6 +18,16 @@ pub const CONTENT_PENDING_TIMEOUT: Duration = Duration::from_millis(200);
 /// closes.
 pub const WINDOW_VISIBILITY_DURATION: Duration = Duration::from_millis(150);
 
+/// How long a window takes to shrink into the panel, or grow back out of it.
+pub const MINIMIZE_ANIMATION_DURATION: Duration = Duration::from_millis(220);
+
+/// How much of its size a window keeps at the end of the minimize transition.
+///
+/// It never reaches zero: the last frame is already transparent, and a scale of
+/// zero makes every element's geometry empty, which renderers handle less well
+/// than a tiny visible rectangle.
+pub const MINIMIZE_SCALE: f64 = 0.18;
+
 /// How much larger (as a fraction) than its final size a window is drawn at the
 /// start of the open transition; the close transition grows out by the same
 /// amount. `0.08` means 8% larger.
@@ -30,16 +40,27 @@ pub enum VisibilityKind {
     Open,
     /// Fade out with an ease-in curve, growing to a larger size.
     Close,
+    /// Shrink and fade towards the panel, with an ease-in curve.
+    Minimize,
+    /// Grow and fade in from the panel, with an ease-out curve.
+    Restore,
 }
 
-/// A window's open/close transition: a purely visual fade plus a scale about
-/// the window's center. Unlike [`WindowAnimation`] it never changes the window's
+/// A window's open/close/minimize transition: a purely visual fade plus a scale
+/// about a pivot. Unlike [`WindowAnimation`] it never changes the window's
 /// layout, so the client is unaware of it.
 #[derive(Debug, Clone)]
 pub struct VisibilityAnimation {
     kind: VisibilityKind,
     start_time: Instant,
     duration: Duration,
+    /// The point the scale is about, in compositor coordinates. Open and close
+    /// scale about the window's center; minimize and restore scale about the
+    /// panel, so the window travels towards it as it shrinks.
+    target: Option<Point<f64, Logical>>,
+    /// Where a minimize or restore starts, when it is reversing a transition
+    /// already in flight. `None` uses the kind's natural starting point.
+    from: Option<(f32, f64)>,
 }
 
 impl VisibilityAnimation {
@@ -51,11 +72,58 @@ impl VisibilityAnimation {
         Self::new(VisibilityKind::Close, WINDOW_VISIBILITY_DURATION)
     }
 
+    pub fn minimize(target: Point<f64, Logical>) -> Self {
+        Self::minimize_from(target, 1.0, 1.0)
+    }
+
+    /// Start a minimize from wherever the window is drawn now, so reversing a
+    /// restore (or minimizing during an open) does not jump back to full size.
+    pub fn minimize_from(target: Point<f64, Logical>, alpha: f32, scale: f64) -> Self {
+        Self::with_target(
+            VisibilityKind::Minimize,
+            MINIMIZE_ANIMATION_DURATION,
+            target,
+            Some((alpha, scale)),
+        )
+    }
+
+    pub fn restore(target: Point<f64, Logical>) -> Self {
+        Self::restore_from(target, 0.0, MINIMIZE_SCALE)
+    }
+
+    /// Start a restore from wherever the window is drawn now, so reversing a
+    /// minimize carries on from its current size and opacity.
+    pub fn restore_from(target: Point<f64, Logical>, alpha: f32, scale: f64) -> Self {
+        Self::with_target(
+            VisibilityKind::Restore,
+            MINIMIZE_ANIMATION_DURATION,
+            target,
+            Some((alpha, scale)),
+        )
+    }
+
     pub fn new(kind: VisibilityKind, duration: Duration) -> Self {
         Self {
             kind,
             start_time: Instant::now(),
             duration,
+            target: None,
+            from: None,
+        }
+    }
+
+    fn with_target(
+        kind: VisibilityKind,
+        duration: Duration,
+        target: Point<f64, Logical>,
+        from: Option<(f32, f64)>,
+    ) -> Self {
+        Self {
+            kind,
+            start_time: Instant::now(),
+            duration,
+            target: Some(target),
+            from,
         }
     }
 
@@ -76,10 +144,30 @@ impl VisibilityAnimation {
         self.progress(now) >= 1.0
     }
 
-    /// The opacity (`0.0..=1.0`) and center scale to draw the window with at
-    /// `now`.
-    pub fn sample(&self, now: Instant) -> (f32, f64) {
-        visibility_at(self.kind, self.progress(now))
+    /// The opacity (`0.0..=1.0`), scale, and the point to scale about (or the
+    /// window's own center when `None`) at `now`.
+    pub fn sample(&self, now: Instant) -> (f32, f64, Option<Point<f64, Logical>>) {
+        let progress = self.progress(now);
+        let (alpha, scale) = match (self.kind, self.from) {
+            // A minimize or restore that is reversing one already in flight
+            // starts from what is on screen, not from the kind's usual start.
+            (VisibilityKind::Minimize, Some((alpha, scale))) => {
+                let eased = ease_in_cubic(progress);
+                (
+                    lerp(f64::from(alpha), 0.0, eased) as f32,
+                    lerp(scale, MINIMIZE_SCALE, eased),
+                )
+            }
+            (VisibilityKind::Restore, Some((alpha, scale))) => {
+                let eased = ease_out_cubic(progress);
+                (
+                    lerp(f64::from(alpha), 1.0, eased) as f32,
+                    lerp(scale, 1.0, eased),
+                )
+            }
+            _ => visibility_at(self.kind, progress),
+        };
+        (alpha, scale, self.target)
     }
 }
 
@@ -101,6 +189,14 @@ fn visibility_at(kind: VisibilityKind, progress: f64) -> (f32, f64) {
                 (1.0 - eased) as f32,
                 lerp(1.0, 1.0 + VISIBILITY_SCALE_EXCESS, eased),
             )
+        }
+        VisibilityKind::Minimize => {
+            let eased = ease_in_cubic(progress);
+            ((1.0 - eased) as f32, lerp(1.0, MINIMIZE_SCALE, eased))
+        }
+        VisibilityKind::Restore => {
+            let eased = ease_out_cubic(progress);
+            (eased as f32, lerp(MINIMIZE_SCALE, 1.0, eased))
         }
     }
 }
@@ -349,6 +445,65 @@ mod tests {
             assert!((open.0 - close.0).abs() < 1e-6);
             assert!((open.1 - close.1).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn minimize_shrinks_and_fades_towards_the_panel_and_restore_reverses_it() {
+        let target: Point<f64, Logical> = (320.0, 20.0).into();
+        let minimize = VisibilityAnimation::minimize(target);
+        let began = Instant::now();
+
+        let (alpha, scale, origin) = minimize.sample(began);
+        assert!((alpha - 1.0).abs() < 1e-6, "it must start at full opacity");
+        assert!((scale - 1.0).abs() < 1e-6, "and its natural size");
+        assert_eq!(origin, Some(target), "the panel is the pivot");
+
+        let (alpha, scale, _) = minimize.sample(began + MINIMIZE_ANIMATION_DURATION);
+        assert!(alpha.abs() < 1e-6, "it ends transparent");
+        assert!((scale - MINIMIZE_SCALE).abs() < 1e-6, "and tiny");
+
+        let restore = VisibilityAnimation::restore(target);
+        let began = Instant::now();
+        let (alpha, scale, origin) = restore.sample(began);
+        assert!(alpha.abs() < 1e-6, "it starts invisible");
+        assert!((scale - MINIMIZE_SCALE).abs() < 1e-6);
+        assert_eq!(origin, Some(target));
+
+        let (alpha, scale, _) = restore.sample(began + MINIMIZE_ANIMATION_DURATION);
+        assert!((alpha - 1.0).abs() < 1e-6, "it ends opaque");
+        assert!((scale - 1.0).abs() < 1e-6, "at its natural size");
+    }
+
+    #[test]
+    fn open_and_close_scale_about_the_window_itself() {
+        // Only minimize and restore have a panel pivot; the others must keep
+        // scaling about the window center.
+        let now = Instant::now();
+        assert_eq!(VisibilityAnimation::open().sample(now).2, None);
+        assert_eq!(VisibilityAnimation::close().sample(now).2, None);
+    }
+
+    #[test]
+    fn a_reversed_transition_carries_on_from_where_it_was() {
+        // Reversing a minimize mid-flight must not snap the window back to its
+        // natural size or its hidden end first.
+        let target = Point::from((0.0, 0.0));
+        let began = Instant::now();
+        let reverse = VisibilityAnimation::restore_from(target, 0.4, 0.6);
+        let (alpha, scale, _) = reverse.sample(began);
+        assert!((alpha - 0.4).abs() < 1e-6);
+        assert!((scale - 0.6).abs() < 1e-6);
+
+        let (alpha, scale, _) = reverse.sample(began + MINIMIZE_ANIMATION_DURATION);
+        assert!((alpha - 1.0).abs() < 1e-6);
+        assert!((scale - 1.0).abs() < 1e-6);
+
+        // And minimizing a restoring window starts at its current look.
+        let began = Instant::now();
+        let reverse = VisibilityAnimation::minimize_from(target, 0.7, 0.8);
+        let (alpha, scale, _) = reverse.sample(began);
+        assert!((alpha - 0.7).abs() < 1e-6);
+        assert!((scale - 0.8).abs() < 1e-6);
     }
 
     #[test]

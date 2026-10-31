@@ -120,6 +120,12 @@ def hash_password(password: str) -> str:
         return hashed
     hashed = completed.stdout.strip()
     if completed.returncode != 0 or not hashed.startswith("$6$"):
+        # openssl is present but could not do the job. Fall back to the
+        # interpreter's crypt where it still exists rather than refusing a
+        # password the machine could hash.
+        fallback = _crypt_fallback(password)
+        if fallback is not None:
+            return fallback
         raise RuntimeError("The password could not be hashed.")
     return hashed
 

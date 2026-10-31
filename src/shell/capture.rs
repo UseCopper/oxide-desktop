@@ -393,11 +393,11 @@ pub fn fit_size_allowing(
 /// `src` must be `src_size.w * src_size.h * 4` bytes. `src` and `dst` may not
 /// overlap.
 fn box_filter(src: &[u8], src_size: Size<i32, Buffer>, dst: Size<i32, Buffer>) -> Option<Vec<u8>> {
-    let (sw, sh) = (src_size.w as usize, src_size.h as usize);
-    let (dw, dh) = (dst.w as usize, dst.h as usize);
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+    if src_size.w <= 0 || src_size.h <= 0 || dst.w <= 0 || dst.h <= 0 {
         return None;
     }
+    let (sw, sh) = (src_size.w as usize, src_size.h as usize);
+    let (dw, dh) = (dst.w as usize, dst.h as usize);
     if src.len() < sw * sh * 4 {
         return None;
     }

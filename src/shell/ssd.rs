@@ -32,8 +32,8 @@ use std::{
 use crate::{AnvilState, state::Backend};
 
 use super::{
-    SnapGrid, SnapTarget, SnapZone, SurfaceData, VisibilityAnimation, WindowAnimation,
-    WindowElement,
+    SnapGrid, SnapTarget, SnapZone, SurfaceData, VisibilityAnimation, VisibilityKind, WindowAnimation,
+    MINIMIZE_SCALE, WindowElement,
     grabs::{
         PointerResizeSurfaceGrab, ResizeData, ResizeEdge, ResizeGrabState, ResizeState,
         TouchResizeSurfaceGrab,
@@ -289,6 +289,10 @@ pub struct VisibilityState {
     /// Set as soon as a close is requested: the window stops taking input and
     /// the client is told to close once the transition finishes.
     pub closing: bool,
+    /// The window is on its way to the panel. It is still mapped (that is what
+    /// lets the shrink be drawn), but it is already a minimized window as far
+    /// as the panel and input are concerned.
+    pub minimizing: bool,
     /// When the close request was actually sent to the client, used to give up
     /// waiting and un-hide a client that ignores the request.
     pub close_sent_at: Option<Instant>,
@@ -1401,10 +1405,92 @@ impl WindowElement {
         }
         state.visibility.closing = true;
         state.visibility.open_pending = false;
+        state.visibility.minimizing = false;
         state.visibility.animation = Some(VisibilityAnimation::close());
         // Drop the titlebar hover highlight so it doesn't linger (and fade as a
         // rectangle) while the window closes.
         state.header_bar.pointer_loc = None;
+    }
+
+    /// Start shrinking and fading the window towards `target` (the panel).
+    ///
+    /// The window stays mapped while this plays, so it can still be drawn. The
+    /// minimize request unmaps it when the animation finishes.
+    pub fn begin_minimize(&self, target: Point<f64, Logical>) {
+        let mut state = self.decoration_state();
+        if state.visibility.closing {
+            return;
+        }
+        // If a transition is already on screen (a restore, or an opening
+        // window), carry on from where it is rather than jumping to full size
+        // and starting over.
+        let from = state
+            .visibility
+            .animation
+            .as_ref()
+            .map(|animation| animation.sample(Instant::now()))
+            .map(|(alpha, scale, _)| (alpha, scale));
+        state.visibility.open_pending = false;
+        state.visibility.minimizing = true;
+        state.visibility.animation = Some(match from {
+            Some((alpha, scale)) => VisibilityAnimation::minimize_from(target, alpha, scale),
+            None => VisibilityAnimation::minimize(target),
+        });
+        // The titlebar is no longer being pointed at while the window leaves.
+        state.header_bar.pointer_loc = None;
+    }
+
+    /// Grow and fade the window back in from `target` (the panel).
+    pub fn begin_restore(&self, target: Point<f64, Logical>) {
+        let mut state = self.decoration_state();
+        if state.visibility.closing {
+            return;
+        }
+        // Reversing a minimize starts from the size and opacity it has reached;
+        // coming back from the minimized list starts fully shrunk and hidden.
+        let reversing = state.visibility.minimizing;
+        state.visibility.open_pending = false;
+        state.visibility.minimizing = false;
+        state.visibility.animation = Some(if reversing {
+            let (alpha, scale) = state
+                .visibility
+                .animation
+                .as_ref()
+                .map(|animation| animation.sample(Instant::now()))
+                .map(|(alpha, scale, _)| (alpha, scale))
+                .unwrap_or((0.0, MINIMIZE_SCALE));
+            VisibilityAnimation::restore_from(target, alpha, scale)
+        } else {
+            VisibilityAnimation::restore(target)
+        });
+    }
+
+    /// Stop a minimize that has not finished yet, leaving the window mapped.
+    pub fn cancel_minimize(&self) {
+        let mut state = self.decoration_state();
+        state.visibility.minimizing = false;
+        if state
+            .visibility
+            .animation
+            .as_ref()
+            .is_some_and(|animation| animation.kind() == VisibilityKind::Minimize)
+        {
+            state.visibility.animation = None;
+        }
+    }
+
+    /// Whether the window is currently playing its minimize transition.
+    pub fn is_minimizing(&self) -> bool {
+        self.decoration_state().visibility.minimizing
+    }
+
+    /// Whether the window is growing back in from the panel.
+    pub fn is_restoring(&self) -> bool {
+        self.decoration_state()
+            .visibility
+            .animation
+            .as_ref()
+            .is_some_and(|animation| animation.kind() == VisibilityKind::Restore)
     }
 
     /// Whether a close has been requested for this window.
@@ -1412,9 +1498,10 @@ impl WindowElement {
         self.decoration_state().visibility.closing
     }
 
-    /// The opacity and center scale the window should be drawn with right now.
-    /// Returns `None` when no open/close transition is active.
-    pub fn visibility(&self) -> Option<(f32, f64)> {
+    /// The opacity, scale, and pivot the window should be drawn with right now.
+    /// The pivot is `None` for an open/close transition (scale about the window
+    /// center) and `Some` for one heading to or from the panel.
+    pub fn visibility(&self) -> Option<(f32, f64, Option<Point<f64, Logical>>)> {
         let state = self.decoration_state();
         state
             .visibility

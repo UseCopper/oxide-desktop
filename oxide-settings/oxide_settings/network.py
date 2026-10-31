@@ -158,7 +158,6 @@ def scan() -> None:
     error the user caused or can do anything about.
     """
     connection = _bus()
-    _Gio, GLib = dbus._gi()
     for path in _wifi_device_paths():
         try:
             dbus.call(

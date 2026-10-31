@@ -694,7 +694,13 @@ impl Preview {
     /// Wrap freshly received pixels, or reject a payload that does not describe
     /// the image it claims to.
     fn new(width: i32, height: i32, mut pixels: Vec<u8>) -> Option<Self> {
-        if width <= 0 || height <= 0 || pixels.len() != (width * height * 4) as usize {
+        let Some(expected) = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(4))
+        else {
+            return None;
+        };
+        if width <= 0 || height <= 0 || expected < 0 || pixels.len() != expected as usize {
             return None;
         }
         to_cairo_rgba(&mut pixels);
@@ -9715,8 +9721,13 @@ fn parse_snapshot(fields: &[String]) -> Option<Vec<WindowInfo>> {
     }
     let count: usize = fields.get(1)?.parse().ok()?;
     let rest = &fields[2..];
-    // Five fields per window.
-    if rest.len() != count * 5 {
+    // Five fields per window. Checked rather than multiplied directly: `count`
+    // comes off the socket, and a value near `usize::MAX` would overflow (a
+    // panic in a debug build) before the length comparison could reject it.
+    let Some(expected) = count.checked_mul(5) else {
+        return None;
+    };
+    if rest.len() != expected {
         return None;
     }
     let mut windows = Vec::with_capacity(count);
@@ -9777,8 +9788,9 @@ fn install_css() {
 }
 
 /// Read the desktop accent, store it for the cairo dots, and (re)load the
-/// stylesheet. Read once at startup; a portal `SettingChanged` subscription
-/// would be needed to follow changes live.
+/// stylesheet. Read at startup from the settings file (portal as fallback);
+/// after that the compositor sends an `accent` message whenever it changes, and
+/// [`apply_accent_rgb`] reloads the same sheet with the new colour.
 fn apply_accent() {
     let accent = system_accent();
     apply_accent_rgb((
@@ -9933,6 +9945,11 @@ mod tests {
         assert!(parse_snapshot(&fields("list\t1\t7\t1\t0\tfirefox")).is_none());
         // A count that does not parse.
         assert!(parse_snapshot(&fields("list\tx\t7\t1\t0\tfirefox\tMozilla")).is_none());
+        // A count near the integer ceiling: `count * 5` would overflow, and a
+        // debug build would panic out of the panel's socket reader. It is a
+        // malformed message and is refused like any other.
+        let huge = format!("list\t{}\t7\t1\t0\tfirefox\tMozilla", usize::MAX);
+        assert!(parse_snapshot(&fields(&huge)).is_none());
         // And the well-formed line still works, including an empty app id, which is
         // how a window with no app id is sent.
         let windows = parse_snapshot(&fields("list\t2\t7\t1\t0\tfirefox\tMozilla\t8\t0\t1\t\tTerm")).unwrap();

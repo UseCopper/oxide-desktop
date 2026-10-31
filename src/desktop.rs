@@ -66,7 +66,15 @@ impl DesktopApp {
 /// that they do not all collapse into one group. Such a key is not an app and has no
 /// entry, cannot be launched and cannot be pinned.
 pub fn is_app_id(id: &str) -> bool {
-    !id.is_empty() && !id.starts_with('#')
+    // An app id becomes a file name: it is joined onto each application
+    // directory and opened. A client chooses its own id, so a `/` (or a NUL)
+    // must not get through — `../../etc/thing` would otherwise resolve an
+    // entry outside the search path, and whatever that entry's Exec says is
+    // then a command the panel offers to run.
+    !id.is_empty()
+        && !id.starts_with('#')
+        && !id.contains('/')
+        && !id.contains('\0')
 }
 
 /// The directories desktop entries are looked for in, most specific first.
@@ -78,24 +86,29 @@ pub fn is_app_id(id: &str) -> bool {
 pub fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+    // An empty `XDG_DATA_HOME` means unset, not "the current directory": a
+    // relative `applications/` under whatever the panel was started in is not
+    // an application directory.
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| !dir.as_os_str().is_empty())
+    {
         dirs.push(data_home.join("applications"));
     } else if let Some(home) = &home {
         dirs.push(home.join(".local/share/applications"));
     }
     match std::env::var_os("XDG_DATA_DIRS") {
-        Some(list) => {
-            for dir in std::env::split_paths(&list) {
+        Some(list) if !list.is_empty() => {
+            for dir in std::env::split_paths(&list)
+                .filter(|dir| !dir.as_os_str().is_empty())
+            {
                 dirs.push(dir.join("applications"));
             }
         }
-        None => {
+        _ => {
             dirs.push(PathBuf::from("/usr/local/share/applications"));
             dirs.push(PathBuf::from("/usr/share/applications"));
         }
-    }
-    if let Some(home) = &home {
-        dirs.push(home.join(".local/share/applications"));
     }
     dirs
 }
@@ -610,6 +623,17 @@ Icon=document-new
         assert!(!is_app_id("#17"));
         assert!(!is_app_id(""));
         assert!(is_app_id("firefox"));
+    }
+
+    #[test]
+    fn an_app_id_cannot_walk_out_of_the_application_directories() {
+        // The id is joined onto a search directory and opened. A client that
+        // calls itself `../../tmp/evil` must not be able to name a desktop file
+        // outside the directory the compositor chose to search.
+        assert!(!is_app_id("../../tmp/evil"));
+        assert!(!is_app_id("/etc/passwd"));
+        assert!(!is_app_id("org/gnome/Nautilus"));
+        assert!(is_app_id("org.gnome.Nautilus"));
     }
 
     #[test]

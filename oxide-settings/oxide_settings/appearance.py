@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from . import dbus, oxide
 
@@ -127,8 +128,14 @@ def _gnome_wallpaper() -> str | None:
         source = Gio.Settings.new("org.gnome.desktop.background")
         for key in ("picture-uri-dark", "picture-uri"):
             value = source.get_string(key)
-            if value:
-                return value.removeprefix("file://")
+            if not value:
+                continue
+            parsed = urlparse(value)
+            if parsed.scheme == "file":
+                # A `file://` URI percent-encodes spaces and non-ASCII bytes;
+                # the path Gtk.Picture wants is the decoded one.
+                return unquote(parsed.path)
+            return value
     except Exception:
         pass
     return None

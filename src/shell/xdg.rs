@@ -214,7 +214,10 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
                     return;
                 }
                 let geometry = SpaceElement::geometry(&window.0);
-                let loc = self.space.element_location(&window).unwrap();
+                let Some(loc) = self.space.element_location(&window) else {
+                    tracing::debug!("resize request ignored: window has no location");
+                    return;
+                };
                 let (initial_window_location, initial_window_size) = (loc, geometry.size);
                 let snap_area = self.snap_area_for(&window);
 
@@ -461,20 +464,47 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
     }
 }
 
+/// The point a window shrinks to: the middle of the panel, in coordinates
+/// relative to its output.
+fn minimize_point(output_size: Size<i32, Logical>) -> Point<f64, Logical> {
+    Point::from((
+        output_size.w as f64 / 2.0,
+        crate::panel::PANEL_HEIGHT as f64 / 2.0,
+    ))
+}
+
 impl<BackendData: Backend> AnvilState<BackendData> {
+    /// Where a window shrinks to when it is minimized: the middle of the
+    /// panel above it. The coordinates are relative to the output, which is the
+    /// space render elements are laid out in.
+    fn minimize_target(&self, window: &WindowElement) -> Option<Point<f64, Logical>> {
+        let output = super::output_for_window(&self.space, window)?;
+        let geometry = self.space.output_geometry(&output)?;
+        Some(minimize_point(geometry.size))
+    }
+
+    /// Start the grow-back animation for a window that has just been mapped.
+    fn start_restore_animation(&self, window: &WindowElement) {
+        match self.minimize_target(window) {
+            Some(target) => window.begin_restore(target),
+            // No output is a degenerate layout, not a reason to stay hidden.
+            None => window.cancel_minimize(),
+        }
+    }
+
     pub fn minimize_request(&mut self, window: WindowElement) {
-        let location = match self.space.element_location(&window) {
-            Some(loc) => loc,
-            None => return,
-        };
+        if window.is_closing() || window.is_minimizing() {
+            return;
+        }
         if self.minimized.iter().any(|(w, _)| w == &window) {
             return;
         }
-        self.minimized.push((window.clone(), location));
-        self.space.unmap_elem(&window);
-        // While minimized the window isn't rendered, so don't keep holding the
-        // client's buffers (and let it recycle them).
-        window.decoration_state().last_frame = None;
+        let Some(location) = self.space.element_location(&window) else {
+            return;
+        };
+
+        // The window stops taking input and gives up focus as it starts to
+        // leave, even though it stays mapped for the animation.
         if let Some(keyboard) = self.seat.get_keyboard() {
             if matches!(
                 keyboard.current_focus(),
@@ -483,21 +513,39 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 keyboard.set_focus(self, None, SCOUNTER.next_serial());
             }
         }
+
+        if let Some(target) = self.minimize_target(&window) {
+            window.begin_minimize(target);
+            return;
+        }
+
+        // No output to aim at: fall back to disappearing at once.
+        self.minimized.push((window.clone(), location));
+        self.space.unmap_elem(&window);
+        window.decoration_state().last_frame = None;
     }
 
     pub fn unminimize_request(&mut self, window: WindowElement) {
+        // Still on its way to the panel: reverse it where it is, without
+        // pretending it ever reached the minimized list.
+        if window.is_minimizing() {
+            self.start_restore_animation(&window);
+            return;
+        }
         let Some(index) = self.minimized.iter().position(|(w, _)| w == &window) else {
             return;
         };
         let (_, location) = self.minimized.remove(index);
-        self.space.map_element(window, location, true);
+        self.space.map_element(window.clone(), location, true);
+        self.start_restore_animation(&window);
     }
 
     pub fn restore_last_minimized(&mut self) {
         let Some((window, location)) = self.minimized.pop() else {
             return;
         };
-        self.space.map_element(window, location, true);
+        self.space.map_element(window.clone(), location, true);
+        self.start_restore_animation(&window);
     }
 
     // Shared window-management actions. Both the SSD title-bar buttons and the
@@ -1124,7 +1172,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
 
-        let mut initial_window_location = self.space.element_location(&window).unwrap();
+        let Some(mut initial_window_location) = self.space.element_location(&window) else {
+            tracing::debug!("move request ignored: window has no location");
+            return;
+        };
         let was_snapped = window.decoration_state().is_snapped();
         let was_maximized = surface.with_pending_state(|state| {
             state.states.contains(xdg_toplevel::State::Maximized)
@@ -1262,16 +1313,24 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
 
-        // Get a union of all outputs' geometries.
-        let mut outputs_geo = self
-            .space
-            .output_geometry(&outputs_for_window.pop().unwrap())
-            .unwrap();
+        // Get a union of all outputs' geometries. `outputs_for_element` can
+        // name an output that has been unmapped in the meantime, so a missing
+        // geometry is skipped rather than unwrapped.
+        let Some(first) = outputs_for_window.pop() else {
+            return;
+        };
+        let Some(mut outputs_geo) = self.space.output_geometry(&first) else {
+            return;
+        };
         for output in outputs_for_window {
-            outputs_geo = outputs_geo.merge(self.space.output_geometry(&output).unwrap());
+            if let Some(geometry) = self.space.output_geometry(&output) {
+                outputs_geo = outputs_geo.merge(geometry);
+            }
         }
 
-        let window_geo = self.space.element_geometry(&window).unwrap();
+        let Some(window_geo) = self.space.element_geometry(&window) else {
+            return;
+        };
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
@@ -1418,6 +1477,20 @@ pub(crate) fn handle_toplevel_commit(space: &mut Space<WindowElement>, surface: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_minimizes_towards_the_middle_of_the_panel() {
+        // The target is the middle of the panel, in the output-relative
+        // coordinates the renderer uses, not the window's own center.
+        let target = minimize_point(Size::from((1920, 1080)));
+        assert_eq!(target.x, 960.0);
+        assert_eq!(target.y, crate::panel::PANEL_HEIGHT as f64 / 2.0);
+
+        // A taller output keeps the target on the panel, not halfway down.
+        let target = minimize_point(Size::from((1280, 800)));
+        assert_eq!(target.x, 640.0);
+        assert_eq!(target.y, crate::panel::PANEL_HEIGHT as f64 / 2.0);
+    }
 
     #[test]
     fn a_new_window_lands_in_the_middle_of_its_area() {

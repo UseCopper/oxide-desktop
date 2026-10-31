@@ -162,6 +162,10 @@ pub struct PendingSessionEnd {
     pub reported: bool,
     /// The windows the panel was last told were still open.
     pub sent: Vec<u64>,
+    /// The windows the panel was last told refused to close, so a refused
+    /// window that closes afterwards can be taken off the list the panel
+    /// shows instead of staying there for the rest of the session.
+    pub refusing: Vec<u64>,
 }
 
 /// What the Super key is doing, while it is doing it.

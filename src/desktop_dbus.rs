@@ -156,8 +156,13 @@ fn handle(
             let accepted = match parameters.get::<(String, String)>() {
                 Some((path, mode)) => {
                     let path = PathBuf::from(path);
+                    // The settings file is line based. A path with a newline in
+                    // it cannot be written without inventing a second line, so
+                    // it is refused rather than silently saved as something
+                    // else (or applied and then lost on restart).
+                    let writable = !path.as_os_str().to_string_lossy().contains(['\n', '\r']);
                     match WallpaperMode::parse(&mode) {
-                        Some(mode) if path.is_file() => {
+                        Some(mode) if path.is_file() && writable => {
                             if let Ok(mut current) = state.lock() {
                                 current.wallpaper = Some(path.clone());
                                 current.mode = mode;

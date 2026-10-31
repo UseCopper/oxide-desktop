@@ -113,9 +113,11 @@ pub fn legacy_wallpaper() -> Option<PathBuf> {
     }
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
+        .filter(|dir| !dir.as_os_str().is_empty())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
+        .filter(|dir| !dir.as_os_str().is_empty())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
     let mut candidates = Vec::new();
     for dir in [Some(config), data].into_iter().flatten() {

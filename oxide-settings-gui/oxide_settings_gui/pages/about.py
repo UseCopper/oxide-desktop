@@ -48,10 +48,11 @@ class AboutPage(Page):
             state = interface.state
             if interface.address:
                 state = f"{state} · {interface.address}"
-            add(self.session_group, 
+            add(
+                self.session_group,
                 row(
                     interface.name,
                     state + (" · wireless" if interface.wireless else ""),
                     "network-wireless-symbolic" if interface.wireless else "network-wired-symbolic",
-                )
+                ),
             )

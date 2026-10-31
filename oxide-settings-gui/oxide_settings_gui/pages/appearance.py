@@ -128,6 +128,7 @@ class AppearancePage(Page):
 
     def _loaded(self, current: appearance.Appearance) -> None:
         self._current = current
+        self.clear_error()
         clear(self.status_group)
         if not current.live:
             add(

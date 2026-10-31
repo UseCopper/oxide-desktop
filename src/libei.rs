@@ -22,29 +22,29 @@ pub fn listen_eis(handle: &calloop::LoopHandle<'static, AnvilState<UdevData>>) {
 
     let listener_source = EisListenerSource::new(listener);
     let handle_clone = handle.clone();
-    handle
-        .insert_source(listener_source, move |context, _, _| {
-            let source = EiInput::new(context);
-            handle_clone
-                .insert_source(source, |event, connection, data| match event {
-                    EiInputEvent::Connected => {
-                        let seat = connection.add_seat("default");
-                        let _ = seat.add_keyboard("virtual keyboard", XkbConfig::default());
-                        seat.add_pointer("virtual pointer");
-                        seat.add_pointer_absolute("virtual absolute pointer", &[]);
-                        seat.add_touch("virtual touch", &[]);
-                    }
-                    EiInputEvent::Disconnected => {}
-                    EiInputEvent::Event(event) => {
-                        let dh = data.display_handle.clone();
-                        data.process_input_event(&dh, event);
-                    }
-                    EiInputEvent::TextKeysym { .. } | EiInputEvent::TextUtf8 { .. } => {
-                        // Anvil doesn't add a text device to the libei seat
-                    }
-                })
-                .unwrap();
-            Ok(calloop::PostAction::Continue)
-        })
-        .unwrap();
+    if let Err(err) = handle.insert_source(listener_source, move |context, _, _| {
+        let source = EiInput::new(context);
+        if let Err(err) = handle_clone.insert_source(source, |event, connection, data| match event {
+            EiInputEvent::Connected => {
+                let seat = connection.add_seat("default");
+                let _ = seat.add_keyboard("virtual keyboard", XkbConfig::default());
+                seat.add_pointer("virtual pointer");
+                seat.add_pointer_absolute("virtual absolute pointer", &[]);
+                seat.add_touch("virtual touch", &[]);
+            }
+            EiInputEvent::Disconnected => {}
+            EiInputEvent::Event(event) => {
+                let dh = data.display_handle.clone();
+                data.process_input_event(&dh, event);
+            }
+            EiInputEvent::TextKeysym { .. } | EiInputEvent::TextUtf8 { .. } => {
+                // Anvil doesn't add a text device to the libei seat
+            }
+        }) {
+            tracing::error!("Failed to insert EI input source: {}", err);
+        }
+        Ok(calloop::PostAction::Continue)
+    }) {
+        tracing::error!("Failed to insert EI listener source: {}", err);
+    }
 }

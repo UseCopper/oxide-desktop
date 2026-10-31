@@ -57,7 +57,7 @@ def _info(args) -> None:
                 "memory": info.memory,
             },
             True,
-            )
+        )
         return
     _print(
         {
@@ -455,6 +455,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"oxide-settings: the service refused: {err}", file=sys.stderr)
         return 1
     except ValueError as err:
+        print(f"oxide-settings: {err}", file=sys.stderr)
+        return 2
+    except RuntimeError as err:
+        # A helper that could not do its job (for example hashing a password):
+        # a managed message, not a traceback.
         print(f"oxide-settings: {err}", file=sys.stderr)
         return 2
     return 0

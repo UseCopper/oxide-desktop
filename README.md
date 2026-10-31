@@ -15,7 +15,8 @@ session through winit or X11, and handles both server-side and client-side decor
 - Edge snapping, snap groups that share a divider grid, and a drag out of maximize that
   keeps the point you grabbed and puts the window back where you picked it up.
 - Window animations: a crossfade out of maximize, a fade and centre scale for opening and
-  closing.
+  closing, and a shrink-and-fade into the panel when a window is minimized (played
+  backwards when it is restored).
 - Output handling: the best mode a display offers, and a layout that scales with it.
 - XWayland.
 
@@ -87,7 +88,7 @@ $XDG_DATA_HOME/oxide/background.{png,jpg,jpeg,webp}
 ## Development
 
 ```sh
-cargo test                    # 165 tests, no display required
+cargo test                    # 202 library tests, no display required
 cargo test --features udev
 cargo test --features x11
 ```

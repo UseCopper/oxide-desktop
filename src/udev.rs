@@ -229,8 +229,20 @@ impl Backend for UdevData {
 }
 
 pub fn run_udev() {
-    let mut event_loop = EventLoop::try_new().unwrap();
-    let display = Display::new().unwrap();
+    let mut event_loop = match EventLoop::try_new() {
+        Ok(event_loop) => event_loop,
+        Err(err) => {
+            error!(?err, "Failed to create the event loop");
+            return;
+        }
+    };
+    let display = match Display::new() {
+        Ok(display) => display,
+        Err(err) => {
+            error!(?err, "Failed to create the Wayland display");
+            return;
+        }
+    };
     let mut display_handle = display.handle();
 
     /*
@@ -248,30 +260,56 @@ pub fn run_udev() {
      * Initialize the compositor
      */
     let primary_gpu = if let Ok(var) = std::env::var("ANVIL_DRM_DEVICE") {
-        DrmNode::from_path(var).expect("Invalid drm device path")
+        match DrmNode::from_path(&var) {
+            Ok(node) => node,
+            Err(err) => {
+                error!(?err, path = %var, "invalid ANVIL_DRM_DEVICE");
+                return;
+            }
+        }
     } else {
-        primary_gpu(session.seat())
-            .unwrap()
-            .and_then(|x| DrmNode::from_path(x).ok()?.node_with_type(NodeType::Render)?.ok())
-            .unwrap_or_else(|| {
-                all_gpus(session.seat())
-                    .unwrap()
-                    .into_iter()
-                    .find_map(|x| DrmNode::from_path(x).ok())
-                    .expect("No GPU!")
-            })
+        let seat = session.seat();
+        let render_node = primary_gpu(&seat)
+            .ok()
+            .flatten()
+            .and_then(|path| DrmNode::from_path(path).ok())
+            .and_then(|node| {
+                node.node_with_type(NodeType::Render)
+                    .and_then(|render_node| render_node.ok())
+            });
+        match render_node {
+            Some(node) => node,
+            None => match all_gpus(&seat) {
+                Ok(gpus) => match gpus.into_iter().find_map(|path| DrmNode::from_path(path).ok()) {
+                    Some(node) => node,
+                    None => {
+                        error!("No GPU was found; cannot start the udev backend");
+                        return;
+                    }
+                },
+                Err(err) => {
+                    error!(?err, "Could not enumerate GPUs");
+                    return;
+                }
+            },
+        }
     };
     info!("Using {} as primary gpu.", primary_gpu);
 
-    let gpus = GpuManager::new(GbmGlesBackend::with_factory(|display| {
+    let gpus = match GpuManager::new(GbmGlesBackend::with_factory(|display| {
         let context = EGLContext::new_with_priority(display, ContextPriority::High)?;
         let mut capabilities = unsafe { GlesRenderer::supported_capabilities(&context)? };
         if std::env::var("ANVIL_GLES_DISABLE_INSTANCING").is_ok() {
             capabilities.retain(|capability| *capability != Capability::Instancing);
         }
         Ok(unsafe { GlesRenderer::with_capabilities(context, capabilities)? })
-    }))
-    .unwrap();
+    })) {
+        Ok(gpus) => gpus,
+        Err(err) => {
+            error!(?err, "Failed to initialize the GPU manager");
+            return;
+        }
+    };
 
     let data = UdevData {
         dh: display_handle.clone(),
@@ -308,13 +346,16 @@ pub fn run_udev() {
     let mut libinput_context = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
         state.backend_data.session.clone().into(),
     );
-    libinput_context.udev_assign_seat(&state.seat_name).unwrap();
+    if let Err(err) = libinput_context.udev_assign_seat(&state.seat_name) {
+        error!(?err, "Failed to assign libinput to the session seat");
+        return;
+    }
     let libinput_backend = LibinputInputBackend::new(libinput_context.clone());
 
     /*
      * Bind all our objects that get driven by the event loop
      */
-    event_loop
+    if let Err(err) = event_loop
         .handle()
         .insert_source(libinput_backend, move |mut event, _, data| {
             let dh = data.backend_data.dh.clone();
@@ -333,9 +374,12 @@ pub fn run_udev() {
 
             data.process_input_event(&dh, event)
         })
-        .unwrap();
+    {
+        error!(?err, "Failed to add the libinput backend");
+        return;
+    }
 
-    event_loop
+    if let Err(err) = event_loop
         .handle()
         .insert_source(notifier, move |event, &mut (), data| match event {
             SessionEvent::PauseSession => {
@@ -368,11 +412,10 @@ pub fn run_udev() {
                     // but for demonstration we choose a more optimistic path by leaving the
                     // state as is and assume it will just work. If this assumption fails
                     // we will try to reset the state when trying to queue a frame.
-                    backend
-                        .drm_output_manager
-                        .lock()
-                        .activate(false)
-                        .expect("failed to activate drm backend");
+                    if let Err(err) = backend.drm_output_manager.lock().activate(false) {
+                        error!(?err, "failed to activate DRM backend after resume");
+                        continue;
+                    }
                     if let Some(lease_global) = backend.leasing_global.as_mut() {
                         lease_global.resume::<AnvilState<UdevData>>();
                     }
@@ -381,7 +424,10 @@ pub fn run_udev() {
                 }
             }
         })
-        .unwrap();
+    {
+        error!(?err, "Failed to add the session notifier");
+        return;
+    }
 
     // We try to initialize the primary node before others to make sure
     // any display only node can fall back to the primary node for rendering
@@ -396,10 +442,17 @@ pub fn run_udev() {
     });
 
     if let Some((device_id, path)) = primary_device {
-        let node = DrmNode::from_dev_id(device_id).expect("failed to get primary node");
-        state
-            .device_added(node, path)
-            .expect("failed to initialize primary node");
+        let node = match DrmNode::from_dev_id(device_id) {
+            Ok(node) => node,
+            Err(err) => {
+                error!(?err, "failed to get the primary node");
+                return;
+            }
+        };
+        if let Err(err) = state.device_added(node, path) {
+            error!(?err, "failed to initialize the primary node");
+            return;
+        }
     }
 
     let primary_device_id = primary_device.map(|(device_id, _)| device_id);
@@ -415,17 +468,22 @@ pub fn run_udev() {
             error!("Skipping device {device_id}: {err}");
         }
     }
-    state.shm_state.update_formats(
-        state
-            .backend_data
-            .gpus
-            .single_renderer(&primary_gpu)
-            .unwrap()
-            .shm_formats(),
-    );
+    match state.backend_data.gpus.single_renderer(&primary_gpu) {
+        Ok(renderer) => state.shm_state.update_formats(renderer.shm_formats()),
+        Err(err) => {
+            error!(?err, "Failed to get the primary renderer for shm formats");
+            return;
+        }
+    }
 
     #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
-    let mut renderer = state.backend_data.gpus.single_renderer(&primary_gpu).unwrap();
+    let mut renderer = match state.backend_data.gpus.single_renderer(&primary_gpu) {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            error!(?err, "Failed to get the primary renderer");
+            return;
+        }
+    };
 
     #[cfg(feature = "debug")]
     {
@@ -462,13 +520,22 @@ pub fn run_udev() {
 
     // init dmabuf support with format list from our primary gpu
     let dmabuf_formats = renderer.dmabuf_formats();
-    let default_feedback = DmabufFeedbackBuilder::new(primary_gpu.dev_id(), dmabuf_formats)
-        .build()
-        .unwrap();
-    let mut dmabuf_state = DmabufState::new();
-    let global = dmabuf_state
-        .create_global_with_default_feedback::<AnvilState<UdevData>>(&display_handle, &default_feedback);
-    state.backend_data.dmabuf_state = Some((dmabuf_state, global));
+    match DmabufFeedbackBuilder::new(primary_gpu.dev_id(), dmabuf_formats).build() {
+        Ok(default_feedback) => {
+            let mut dmabuf_state = DmabufState::new();
+            let global = dmabuf_state.create_global_with_default_feedback::<AnvilState<UdevData>>(
+                &display_handle,
+                &default_feedback,
+            );
+            state.backend_data.dmabuf_state = Some((dmabuf_state, global));
+        }
+        Err(err) => {
+            // A renderer that advertises no dmabuf formats cannot serve the
+            // protocol. Clients fall back to wl_shm rather than the compositor
+            // refusing to start.
+            warn!(?err, "dmabuf support disabled: no usable formats");
+        }
+    }
 
     let gpus = &mut state.backend_data.gpus;
     state
@@ -509,7 +576,7 @@ pub fn run_udev() {
         }
     }
 
-    event_loop
+    if let Err(err) = event_loop
         .handle()
         .insert_source(udev_backend, move |event, _, data| match event {
             UdevEvent::Added { device_id, path } => {
@@ -531,7 +598,10 @@ pub fn run_udev() {
                 }
             }
         })
-        .unwrap();
+    {
+        error!(?err, "Failed to add the udev backend");
+        return;
+    }
 
     /*
      * Start XWayland if supported
@@ -554,7 +624,9 @@ pub fn run_udev() {
             state.reap_closing_windows();
             state.space.refresh();
             state.popups.cleanup();
-            display_handle.flush_clients().unwrap();
+            if let Err(err) = display_handle.flush_clients() {
+                warn!(%err, "failed to flush a client");
+            }
         }
     }
 }
@@ -707,6 +779,10 @@ enum DeviceAddError {
     NoRenderNode,
     #[error("Primary GPU is missing")]
     PrimaryGpuMissing,
+    #[error("Failed to get a renderer: {0}")]
+    Renderer(String),
+    #[error("Failed to register the DRM event source: {0}")]
+    Source(String),
 }
 
 fn get_surface_dmabuf_feedback(
@@ -756,14 +832,15 @@ fn get_surface_dmabuf_feedback(
                 3u32..=6,
             )
             .build()
-            .unwrap()
+            .ok()?
     } else {
-        builder.clone().build().unwrap()
+        builder.clone().build().ok()?
     };
 
+    let scanout_dev_id = surface.device_fd().dev_id().ok()?;
     let scanout_feedback = builder
         .add_preference_tranche(
-            surface.device_fd().dev_id().unwrap(),
+            scanout_dev_id,
             zwp_linux_dmabuf_feedback_v1::TrancheFlags::Scanout,
             planes_formats,
             4u32..=6,
@@ -775,7 +852,7 @@ fn get_surface_dmabuf_feedback(
             4u32..=6,
         )
         .build()
-        .unwrap();
+        .ok()?;
 
     Some(SurfaceDmabufFeedback {
         render_feedback,
@@ -814,7 +891,7 @@ impl AnvilState<UdevData> {
                     }
                 },
             )
-            .unwrap();
+            .map_err(|err| DeviceAddError::Source(err.to_string()))?;
 
         let mut try_initialize_gpu = || {
             let display = unsafe { EGLDisplay::new(gbm.clone()).map_err(DeviceAddError::AddNode)? };
@@ -868,7 +945,7 @@ impl AnvilState<UdevData> {
             .backend_data
             .gpus
             .single_renderer(&render_node.unwrap_or(self.backend_data.primary_gpu))
-            .unwrap();
+            .map_err(|err| DeviceAddError::Renderer(err.to_string()))?;
         let render_formats = renderer
             .as_mut()
             .egl_context()
@@ -918,7 +995,10 @@ impl AnvilState<UdevData> {
         };
 
         let render_node = device.render_node.unwrap_or(self.backend_data.primary_gpu);
-        let mut renderer = self.backend_data.gpus.single_renderer(&render_node).unwrap();
+        let Ok(mut renderer) = self.backend_data.gpus.single_renderer(&render_node) else {
+            warn!(?render_node, "no renderer for connector; skipping it");
+            return;
+        };
 
         let output_name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
         info!(?crtc, "Trying to setup connector {}", output_name,);
@@ -1013,7 +1093,8 @@ impl AnvilState<UdevData> {
             let x = self
                 .space
                 .outputs()
-                .fold(0, |acc, o| acc + self.space.output_geometry(o).unwrap().size.w);
+                .filter_map(|o| self.space.output_geometry(o).map(|geometry| geometry.size.w))
+                .sum::<i32>();
             let position = (x, 0).into();
 
             output.set_preferred(wl_mode);
@@ -1136,7 +1217,10 @@ impl AnvilState<UdevData> {
         }
 
         let render_node = device.render_node.unwrap_or(self.backend_data.primary_gpu);
-        let mut renderer = self.backend_data.gpus.single_renderer(&render_node).unwrap();
+        let Ok(mut renderer) = self.backend_data.gpus.single_renderer(&render_node) else {
+            warn!(?render_node, "no renderer to restore modifiers for the disconnected connector");
+            return;
+        };
         let _ = device.drm_output_manager.lock().try_to_restore_modifiers::<_, OutputRenderElements<
             UdevRenderer<'_>,
             WindowRenderElement<UdevRenderer<'_>>,
@@ -1186,10 +1270,17 @@ impl AnvilState<UdevData> {
                 } => {
                     self.connector_disconnected(node, connector, crtc);
                 }
-                // The connector's mode list changed while it stayed connected (e.g. EDID
-                // arrived after the initial probe returned empty/fallback modes). Compositors
-                // should re-evaluate the output's mode selection and recreate the surface here.
-                DrmScanEvent::Changed { .. } => {}
+                // The connector's mode list changed while it stayed connected
+                // (e.g. EDID arrived after the initial probe returned empty or
+                // fallback modes). Recreate its surface so the new list is used
+                // instead of keeping whatever mode it fell back to at boot.
+                DrmScanEvent::Changed {
+                    connector,
+                    crtc: Some(crtc),
+                } => {
+                    self.connector_disconnected(node, connector.clone(), crtc);
+                    self.connector_connected(node, connector, crtc);
+                }
                 _ => {}
             }
         }
@@ -1322,14 +1413,17 @@ impl AnvilState<UdevData> {
                     sequence: seq,
                     time: DrmEventTime::Monotonic(throttled_time),
                 };
-                let timer_token = self
-                    .handle
-                    .insert_source(Timer::from_duration(vblank_remaining_time), move |_, _, data| {
+                let timer_token = self.handle.insert_source(
+                    Timer::from_duration(vblank_remaining_time),
+                    move |_, _, data| {
                         data.frame_finish(dev_id, crtc, &mut Some(throttled_metadata));
                         TimeoutAction::Drop
-                    })
-                    .expect("failed to register vblank throttle timer");
-                surface.vblank_throttle_timer = Some(timer_token);
+                    },
+                );
+                match timer_token {
+                    Ok(timer_token) => surface.vblank_throttle_timer = Some(timer_token),
+                    Err(err) => error!(?err, "failed to register the vblank throttle timer"),
+                }
                 return;
             }
         }
@@ -1366,7 +1460,15 @@ impl AnvilState<UdevData> {
                             ..
                         })) if source.kind() == io::ErrorKind::PermissionDenied
                     ),
-                    SwapBuffersError::ContextLost(err) => panic!("Rendering loop lost: {err}"),
+                    SwapBuffersError::ContextLost(err) => {
+                        // The GPU context is gone (a reset, a driver crash, or
+                        // the device being torn down). Panicking here aborts
+                        // the session with no chance to leave the tty clean;
+                        // stopping the loop does.
+                        error!("Rendering context lost: {err}");
+                        self.running.store(false, Ordering::SeqCst);
+                        false
+                    }
                 }
             }
         };
@@ -1422,12 +1524,12 @@ impl AnvilState<UdevData> {
                 Timer::from_duration(repaint_delay)
             };
 
-            self.handle
-                .insert_source(timer, move |_, _, data| {
-                    data.render(dev_id, Some(crtc), next_frame_target);
-                    TimeoutAction::Drop
-                })
-                .expect("failed to schedule frame timer");
+            if let Err(err) = self.handle.insert_source(timer, move |_, _, data| {
+                data.render(dev_id, Some(crtc), next_frame_target);
+                TimeoutAction::Drop
+            }) {
+                error!(?err, "failed to schedule the next frame");
+            }
         }
     }
 
@@ -1495,15 +1597,18 @@ impl AnvilState<UdevData> {
 
         let primary_gpu = self.backend_data.primary_gpu;
         let render_node = surface.render_node.unwrap_or(primary_gpu);
-        let mut renderer = if primary_gpu == render_node {
+        let renderer_result = if primary_gpu == render_node {
             self.backend_data.gpus.single_renderer(&render_node)
         } else {
             let format = surface.drm_output.format();
             self.backend_data
                 .gpus
                 .renderer(&primary_gpu, &render_node, format)
-        }
-        .unwrap();
+        };
+        let Ok(mut renderer) = renderer_result else {
+            warn!(?render_node, "no renderer for surface; skipping this frame");
+            return;
+        };
 
         crate::shell::capture_window_snapshots(&self.space, &mut renderer);
 
@@ -1570,14 +1675,22 @@ impl AnvilState<UdevData> {
                             // reset the complete state, disabling all connectors and planes in case we hit a test failed
                             // most likely we hit this after a tty switch when a foreign master changed CRTC <-> connector bindings
                             // and we run in a mismatch
-                            device
-                                .drm_output_manager
-                                .device_mut()
-                                .reset_state()
-                                .expect("failed to reset drm device");
-                            true
+                            match device.drm_output_manager.device_mut().reset_state() {
+                                Ok(()) => true,
+                                Err(err) => {
+                                    error!(?err, "failed to reset the DRM device");
+                                    false
+                                }
+                            }
                         }
-                        _ => panic!("Rendering loop lost: {err}"),
+                        _ => {
+                            // A lost rendering context is fatal to this session,
+                            // but it does not have to be an abort: stop the loop
+                            // so the tty and seat are released cleanly.
+                            error!("Rendering context lost: {err}");
+                            self.running.store(false, Ordering::SeqCst);
+                            false
+                        }
                     },
                 }
             }
@@ -1600,12 +1713,12 @@ impl AnvilState<UdevData> {
                 reschedule_timeout, crtc,
             );
             let timer = Timer::from_duration(reschedule_timeout);
-            self.handle
-                .insert_source(timer, move |_, _, data| {
-                    data.render(node, Some(crtc), next_frame_target);
-                    TimeoutAction::Drop
-                })
-                .expect("failed to schedule frame timer");
+            if let Err(err) = self.handle.insert_source(timer, move |_, _, data| {
+                data.render(node, Some(crtc), next_frame_target);
+                TimeoutAction::Drop
+            }) {
+                error!(?err, "failed to reschedule the frame");
+            }
         } else {
             let elapsed = start.elapsed();
             tracing::trace!(?elapsed, "rendered surface");
@@ -1631,7 +1744,11 @@ fn render_surface<'a>(
     dim_alpha: f32,
     blackout_alpha: f32,
 ) -> Result<(bool, RenderElementStates), SwapBuffersError> {
-    let output_geometry = space.output_geometry(output).unwrap();
+    let Some(output_geometry) = space.output_geometry(output) else {
+        // The output was unmapped between being selected and being rendered.
+        // Nothing to draw; the caller will reschedule.
+        return Ok((false, RenderElementStates::default()));
+    };
     let scale = Scale::from(output.current_scale().fractional_scale());
 
     let mut custom_elements: Vec<CustomRenderElements<_>> = Vec::new();
@@ -1736,7 +1853,9 @@ fn render_surface<'a>(
             smithay::backend::drm::compositor::RenderFrameError::RenderFrame(
                 OutputDamageTrackerError::Rendering(err),
             ) => SwapBuffersError::from(err),
-            _ => unreachable!(),
+            smithay::backend::drm::compositor::RenderFrameError::RenderFrame(
+                OutputDamageTrackerError::OutputNoMode(err),
+            ) => SwapBuffersError::TemporaryFailure(Box::new(err)),
         })?;
 
     update_primary_scanout_output(space, output, dnd_icon, cursor_status, &states);
