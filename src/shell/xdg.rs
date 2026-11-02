@@ -645,6 +645,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// that put itself fullscreen exits that instead, so the user is never
     /// stuck. Shared by the button and the top-edge snap zone.
     pub fn toggle_maximize(&mut self, window: WindowElement) {
+        if super::is_settings_window(&window) {
+            return;
+        }
         let fullscreen = window.decoration_state().header_bar.fullscreen;
         // A snapped window is told it is maximized, so the snap must be
         // checked first: otherwise the button would take the unmaximize path,
@@ -708,6 +711,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
+        // The settings utility is deliberately a floating window. A titlebar
+        // double-click or an external maximize request must not enter the
+        // maximize path that has been growing it off-screen.
+        if super::is_settings_window(&window) {
+            surface.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Maximized);
+            });
+            if surface.is_initial_configure_sent() {
+                surface.send_configure();
+            }
+            return;
+        }
         // A titlebar gesture can ask to maximize in the same click sequence
         // that started a move. Applying it would grow the window under the
         // hand (a full-work-area window being dragged), so the move owns the
@@ -1023,7 +1038,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .decoration_state()
             .snap
             .map(|snap| snap.zone)
-            .or(was_maximized.then_some(SnapZone::Maximize));
+            .or(was_maximized.then_some(SnapZone::Maximize))
+            // A window whose titlebar starts inside an edge band — because it
+            // is already at the top of the work area, or is larger than the
+            // work area — would otherwise maximize on the first motion before
+            // the hand has moved anywhere. The zone the drag starts in is the
+            // one being left, not one being chosen.
+            .or_else(|| {
+                self.snap_zone_at(start_data.location, Some(&window))
+                    .map(|target| super::grabs::suppress_start_zone(target.zone))
+            });
 
         // Where the hand is picking the window up from, before anything moves
         // it: what a drop that tiles or maximizes the window must remember is
@@ -1184,7 +1208,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .decoration_state()
             .snap
             .map(|snap| snap.zone)
-            .or(was_maximized.then_some(SnapZone::Maximize));
+            .or(was_maximized.then_some(SnapZone::Maximize))
+            // A window whose titlebar starts inside an edge band — because it
+            // is already at the top of the work area, or is larger than the
+            // work area — would otherwise maximize on the first motion before
+            // the hand has moved anywhere. The zone the drag starts in is the
+            // one being left, not one being chosen.
+            .or_else(|| {
+                self.snap_zone_at(start_data.location, Some(&window))
+                    .map(|target| super::grabs::suppress_start_zone(target.zone))
+            });
 
         // Where the hand is picking the window up from, before anything moves
         // it: what a drop that tiles or maximizes the window must remember is

@@ -31,11 +31,13 @@ session through winit or X11, and handles both server-side and client-side decor
 - The bar slides in, squares trade places over 250 ms, and the wallpaper fades up behind
   everything.
 - Pins and bar order survive a restart.
+- Sound effects: notification and XDG `bell` sounds, UPower battery warnings, and USB
+  device insert/remove.
 
 ## Building
 
 Rust 1.85 or newer (the workspace is edition 2024), a C toolchain, `pkg-config`, GTK4 and
-`gtk4-layer-shell`, and the usual EGL/Mesa development packages.
+`gtk4-layer-shell`, `libudev`, and the usual EGL/Mesa development packages.
 
 ```sh
 cargo build --release                    # nested, for development
@@ -66,6 +68,9 @@ cargo run --release --features udev -- --tty-udev
 without logind also works. The panel is a child process of the compositor
 (`oxide-desktop --panel`), and `--panel` on its own is how it is developed.
 
+Sounds are played by the panel through the first of `pw-play`, `paplay` or `aplay`
+on `PATH`.
+
 ## Configuration
 
 The panel remembers pins and bar order in `~/.config/oxide-desktop/panel.conf`. A missing
@@ -88,7 +93,7 @@ $XDG_DATA_HOME/oxide/background.{png,jpg,jpeg,webp}
 ## Development
 
 ```sh
-cargo test                    # 202 library tests, no display required
+cargo test                    # 204 library tests, no display required
 cargo test --features udev
 cargo test --features x11
 ```

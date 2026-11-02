@@ -329,8 +329,10 @@ const MENU_EDGE_GAP: i32 = 8;
 ///
 /// A close scheduled by leaving a square is cancelled by the token if the pointer turns
 /// out to be heading for the menu, so this is a floor on how fast a close may happen
-/// rather than a penalty added to one — which is why it can be this short.
-const HOVER_GRACE: Duration = Duration::from_millis(60);
+/// rather than a penalty added to one. It is deliberately long enough to cross the gap
+/// between a square and the thumbnail menu, or to change one's mind, without the menu
+/// vanishing under the pointer; a close that is re-entered in time never happens.
+const HOVER_GRACE: Duration = Duration::from_millis(300);
 
 /// How long the pointer must rest on a square before its menu opens. Long enough
 /// that travelling along the bar does not open a menu for every square crossed.
@@ -4060,11 +4062,15 @@ fn dialog_confirm(dialog: &Rc<Dialog>) {
                 launcher_close(&launcher);
             }
             dialog.start_closing(action);
-            match action {
-                Confirm::Logout => dialog.stream.send("logout"),
-                Confirm::Shutdown => dialog.stream.send("shutdown"),
-            }
+            // The session cue belongs to the compositor's blackout, not to
+            // this dialog: send the request now and let the compositor start
+            // the fade and hold the black screen for the sound.
+            let message = match action {
+                Confirm::Logout => "logout",
+                Confirm::Shutdown => "shutdown",
+            };
             dialog_transition(dialog, DialogState::Closing);
+            dialog.stream.send(message);
         }
         DialogState::Closing => {
             // Any way: the apps that said no do not get a second say.
@@ -5550,6 +5556,10 @@ impl Square {
         let group = group_for_key(&self.key);
         let count = group.len();
         let focused = group.iter().any(|window| window.focused);
+        // No windows means no dots — and no indicator row taking up the bottom
+        // of the square. The icon then sits in the middle of the square rather
+        // than being pushed up to make room for nothing.
+        self.dots.set_visible(count > 0);
         // The square says one thing with its fill: whether the pointer is on it,
         // and whether its app is the one being used. An app that is open,
         // open-but-minimized and pinned-but-empty all look the same — the border
@@ -7178,6 +7188,7 @@ fn build_ui(app: &Application, socket: Option<Rc<UnixStream>>) {
     }
 
     install_css();
+    crate::sound::start();
 
     let Some(monitor) = gdk::Display::default().and_then(|display| {
         display

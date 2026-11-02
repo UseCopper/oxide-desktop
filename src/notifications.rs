@@ -382,6 +382,23 @@ impl Notifier {
             self.window.present();
         }
         fade(&card, 0.0, 1.0);
+        // `sound-name` is an XDG sound-naming-spec event. A client that asks
+        // for the desktop bell gets it; every other notification gets the
+        // ordinary message sound (rate-limited inside the sound module).
+        let suppressed = hints
+            .get("suppress-sound")
+            .and_then(|value| value.get::<bool>())
+            .unwrap_or(false);
+        let requested = hints
+            .get("sound-name")
+            .and_then(|value| value.get::<String>());
+        if !suppressed {
+            crate::sound::play(if requested.as_deref() == Some("bell") {
+                crate::sound::Sound::Bell
+            } else {
+                crate::sound::Sound::Notify
+            });
+        }
 
         // A stack is a glance, not a history. The oldest goes when another
         // would make it taller than anyone is going to read.

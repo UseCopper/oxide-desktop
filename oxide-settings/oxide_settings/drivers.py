@@ -123,6 +123,69 @@ class DriverPackage:
     summary: str
 
 
+@dataclass(frozen=True)
+class DriverUpdate:
+    """A person-sized answer to “is there a driver update?”.
+
+    The package names, architectures and repositories are implementation
+    details; a settings page only needs the version in use, the version on
+    offer, and the package ids that would install it.
+    """
+
+    installed_version: str | None
+    target_version: str | None
+    package_ids: tuple[str, ...]
+
+    @property
+    def available(self) -> bool:
+        return bool(self.package_ids)
+
+
+def display_version(version: str) -> str:
+    """Drop a package epoch from a version: `3:610.57.04` is `610.57.04`."""
+    epoch, separator, rest = version.partition(":")
+    if separator and epoch.isdigit() and rest:
+        return rest
+    return version
+
+
+def update_summary(packages: list[DriverPackage]) -> DriverUpdate:
+    """The one update worth offering, or that the installed driver is current.
+
+    Only package names that are actually installed are considered. Each one is
+    taken to its newest available version, so a driver split over several
+    packages moves as one set rather than offering a list.
+    """
+    installed = [package for package in packages if package.installed]
+    if not installed:
+        return DriverUpdate(None, None, ())
+
+    installed_latest: dict[str, DriverPackage] = {}
+    available_latest: dict[str, DriverPackage] = {}
+    for package in packages:
+        current = available_latest.get(package.name)
+        if current is None or _version_key(package.version) > _version_key(current.version):
+            available_latest[package.name] = package
+        if package.installed:
+            current = installed_latest.get(package.name)
+            if current is None or _version_key(package.version) > _version_key(current.version):
+                installed_latest[package.name] = package
+
+    updates = [
+        available_latest[name]
+        for name, current in installed_latest.items()
+        if name in available_latest
+        and _version_key(available_latest[name].version) > _version_key(current.version)
+    ]
+    installed_version = max(installed, key=lambda package: _version_key(package.version))
+    target = max(updates, key=lambda package: _version_key(package.version), default=None)
+    return DriverUpdate(
+        installed_version=display_version(installed_version.version),
+        target_version=display_version(target.version) if target else None,
+        package_ids=tuple(package.package_id for package in updates),
+    )
+
+
 def _gi():
     import gi
 
@@ -292,8 +355,12 @@ def search_driver_packages(vendor: str, done, failed) -> None:
         failed(err)
 
 
-def install_package(package_id: str, done, failed) -> None:
-    """Install (or downgrade to) one package. `done(True/False)` when it ends."""
+def install_packages(package_ids, done, failed) -> None:
+    """Install (or downgrade to) a set of packages as one transaction."""
+    package_ids = list(package_ids)
+    if not package_ids:
+        done(True)
+        return
     try:
         Gio, _GLib = _gi()
         connection = dbus.bus(system=True)
@@ -347,7 +414,7 @@ def install_package(package_id: str, done, failed) -> None:
             TRANSACTION,
             "InstallPackages",
             "(tas)",
-            (INSTALL_FLAGS, [package_id]),
+            (INSTALL_FLAGS, package_ids),
             None,
         )
     except dbus.DBusError as err:
@@ -355,3 +422,8 @@ def install_package(package_id: str, done, failed) -> None:
             _PENDING.pop(subscription, None)
             connection.signal_unsubscribe(subscription)
         failed(err)
+
+
+def install_package(package_id: str, done, failed) -> None:
+    """Install one package. Kept for callers that do not have a set."""
+    install_packages([package_id], done, failed)

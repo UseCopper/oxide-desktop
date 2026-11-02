@@ -434,6 +434,9 @@ pub struct SSDDrag {
     /// The snap target the pointer is currently over, resolved on each motion
     /// and applied when the drag ends.
     pub snap_target: Option<SnapTarget>,
+    /// The edge zone the drag started in, ignored until the pointer leaves it,
+    /// so a titlebar already against the panel does not maximize on first move.
+    pub suppress_snap: Option<SnapZone>,
     /// Whether where the hand picked the window up has been recorded yet. It is
     /// read from the window on the first motion, which is the first moment the
     /// window's own state may be touched and the last moment it has not moved.
@@ -829,11 +832,15 @@ impl HeaderBar {
         // dwell starts fresh from the first motion.
         state.dragging_window = Some(window.clone());
         state.clear_snap_preview();
+        let suppress_snap = state
+            .snap_zone_at(start_global, Some(window))
+            .map(|target| super::grabs::suppress_start_zone(target.zone));
         state.ssd_drag = Some(SSDDrag {
             window: window.clone(),
             start_global,
             start_origin: window_origin,
             snap_target: None,
+            suppress_snap,
             pickup_recorded: false,
         });
     }
@@ -1640,10 +1647,12 @@ impl<B: Backend> AnvilState<B> {
             // Any restore transition in flight is aimed at the drop and left to
             // finish it, the same as for the client-initiated move grabs.
             self.dragging_window = None;
-            // The preview is only meaningful while the button is held.
+            // The preview is only meaningful while the button is held, and only
+            // a drop after it has dwelled commits to the snap.
+            let committed = self.snap_ready();
             self.clear_snap_preview();
             match drag.snap_target {
-                Some(target) => {
+                Some(target) if committed => {
                     // Deferred: this may run while the window's decoration state
                     // is borrowed (e.g. from the touch/tablet target handlers),
                     // and `apply_snap` needs to borrow it.
@@ -1653,7 +1662,7 @@ impl<B: Backend> AnvilState<B> {
                         data.forget_pickup(&window);
                     });
                 }
-                None => {
+                _ => {
                     // Dropped where it stood, so the place it came from is no
                     // longer a place to put it back to.
                     self.forget_pickup(&drag.window);
@@ -1725,11 +1734,16 @@ impl<B: Backend> AnvilState<B> {
             self.space.map_element(drag.window.clone(), new_origin, true);
         }
 
-        // Track the snap target under the pointer and show its preview.
+        // Track the snap target under the pointer and show its preview. The
+        // zone the drag began in is ignored until the hand has left it, so a
+        // window whose titlebar starts against the panel does not maximize on
+        // the first pixel of movement.
         let target = self.snap_zone_at(global, Some(&drag.window));
+        let target = super::grabs::suppress_snap(target, &mut drag.suppress_snap);
         self.note_snap_target(target.clone());
         if let Some(active) = self.ssd_drag.as_mut() {
             active.snap_target = target;
+            active.suppress_snap = drag.suppress_snap;
         }
 
         tracing::trace!(?global, ?new_origin, "SSD drag moved window");

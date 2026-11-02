@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from oxide_settings import system
 
@@ -24,6 +26,16 @@ class OsReleaseTests(unittest.TestCase):
     def test_an_escaped_quote_stays_in_the_value(self):
         values = system.parse_os_release('NAME="A \\"quoted\\" name"\n')
         self.assertEqual(values["NAME"], 'A "quoted" name')
+
+
+class SessionTests(unittest.TestCase):
+    def test_a_display_without_a_session_type_is_an_x11_session(self):
+        with patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True):
+            self.assertEqual(system.session_type(), "x11")
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True):
+            self.assertEqual(system.session_type(), "wayland")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(system.session_type(), "unknown")
 
 
 class CpuAndMemoryTests(unittest.TestCase):
@@ -81,6 +93,38 @@ class LspciTests(unittest.TestCase):
         # A vendor already in the product name is not repeated.
         line = '00:02.0 "VGA compatible controller" "Intel Corporation" "Intel Iris Xe"\n'
         self.assertEqual(system.parse_lspci_mm(line, "Intel"), "Intel Iris Xe")
+
+    def test_the_friendly_name_drops_the_pci_codename(self):
+        nvidia = system.Gpu(
+            "card0",
+            0x10DE,
+            0x2805,
+            "NVIDIA",
+            "nvidia",
+            "nvidia",
+            "NVIDIA AD106 [GeForce RTX 4060 Ti]",
+        )
+        self.assertEqual(nvidia.display_name, "Nvidia GeForce RTX 4060 Ti")
+        amd = system.Gpu(
+            "card1",
+            0x1002,
+            0x744C,
+            "AMD",
+            "amdgpu",
+            "amdgpu",
+            "AMD Navi 31 [Radeon RX 7900 XTX]",
+        )
+        self.assertEqual(amd.display_name, "AMD Radeon RX 7900 XTX")
+        intel = system.Gpu(
+            "card2",
+            0x8086,
+            0x9A49,
+            "Intel",
+            "i915",
+            "i915",
+            "Intel Iris Xe",
+        )
+        self.assertEqual(intel.display_name, "Intel Iris Xe")
 
     def test_junk_or_missing_output_is_not_a_name(self):
         self.assertIsNone(system.parse_lspci_mm("", "NVIDIA"))

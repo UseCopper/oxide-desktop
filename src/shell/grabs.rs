@@ -107,8 +107,11 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
             // left to finish: it carries the window the last of the way to the
             // hand while it shrinks, rather than stopping short of the drop.
             data.dragging_window = None;
+            // A brief brush past an edge is not a decision to resize the
+            // window. Only a drop after the snap preview has dwelled commits.
+            let snap = data.snap_ready().then(|| self.snap_target.take()).flatten();
             data.clear_snap_preview();
-            if let Some(target) = self.snap_target.take() {
+            if let Some(target) = snap {
                 data.apply_snap(&self.window, &target);
             }
             // The drop has had the place the drag picked the window up from;
@@ -218,10 +221,32 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
     }
 }
 
-/// Whether `zone` is the zone being left, or the top-half form of leaving a
-/// maximized window when the bottom half is occupied.
+/// The zone a drag starts in, reduced to the top band when it starts there.
+///
+/// Starting anywhere along the top edge means the pointer is already inside the
+/// maximize target. That target is suppressed until the hand leaves the band;
+/// the smaller quarters and halves inside it are still available if the hand
+/// deliberately moves to them.
+pub(crate) fn suppress_start_zone(zone: SnapZone) -> SnapZone {
+    match zone {
+        SnapZone::TopHalf
+        | SnapZone::TopLeft
+        | SnapZone::TopRight
+        | SnapZone::Maximize => SnapZone::Maximize,
+        other => other,
+    }
+}
+
+/// Whether `zone` is the zone being left, or another target inside the top band
+/// the drag started in. Leaving the maximize/top band means moving out of it,
+/// not sliding sideways from one top corner to another.
 fn target_is_old_zone(zone: SnapZone, old: SnapZone) -> bool {
-    zone == old || (old == SnapZone::Maximize && zone == SnapZone::TopHalf)
+    zone == old
+        || (old == SnapZone::Maximize
+            && matches!(
+                zone,
+                SnapZone::TopHalf | SnapZone::TopLeft | SnapZone::TopRight
+            ))
 }
 
 /// Drop the zone a maximized or snapped window was just pulled out of.
@@ -230,7 +255,7 @@ fn target_is_old_zone(zone: SnapZone, old: SnapZone) -> bool {
 /// resolves to maximize again; a window tiled to the left is likewise still in
 /// the left band. Any other target, or no target, means the hand has left the
 /// old zone and normal snapping is allowed from then on.
-fn suppress_snap(
+pub(crate) fn suppress_snap(
     target: Option<SnapTarget>,
     suppress: &mut Option<SnapZone>,
 ) -> Option<SnapTarget> {
@@ -287,8 +312,10 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         // See `PointerMoveSurfaceGrab::button`: the restore transition in flight
         // is aimed at the drop and left to finish it.
         data.dragging_window = None;
+        // See `PointerMoveSurfaceGrab::button`.
+        let snap = data.snap_ready().then(|| self.snap_target.take()).flatten();
         data.clear_snap_preview();
-        if let Some(target) = self.snap_target.take() {
+        if let Some(target) = snap {
             data.apply_snap(&self.window, &target);
         }
         // See `PointerMoveSurfaceGrab::button`.
@@ -1201,9 +1228,36 @@ mod tests {
     fn moving_out_of_maximize_does_not_aim_straight_back_into_it() {
         assert!(target_is_old_zone(SnapZone::Maximize, SnapZone::Maximize));
         assert!(target_is_old_zone(SnapZone::TopHalf, SnapZone::Maximize));
+        assert!(target_is_old_zone(SnapZone::TopLeft, SnapZone::Maximize));
+        assert!(target_is_old_zone(SnapZone::TopRight, SnapZone::Maximize));
         assert!(!target_is_old_zone(SnapZone::LeftHalf, SnapZone::Maximize));
         assert!(target_is_old_zone(SnapZone::LeftHalf, SnapZone::LeftHalf));
         assert!(!target_is_old_zone(SnapZone::RightHalf, SnapZone::LeftHalf));
+    }
+
+    #[test]
+    fn a_drag_starting_in_the_top_band_suppresses_maximize_not_the_quarters() {
+        // The settings window can sit with its titlebar inside the top band
+        // without being maximized. Every top-band start suppresses the full
+        // target, so the first pixel of motion does not grow the window.
+        for zone in [
+            SnapZone::TopHalf,
+            SnapZone::TopLeft,
+            SnapZone::TopRight,
+            SnapZone::Maximize,
+        ] {
+            assert_eq!(suppress_start_zone(zone), SnapZone::Maximize);
+        }
+        // A side or bottom start keeps its own zone.
+        for zone in [
+            SnapZone::LeftHalf,
+            SnapZone::RightHalf,
+            SnapZone::BottomHalf,
+            SnapZone::BottomLeft,
+            SnapZone::BottomRight,
+        ] {
+            assert_eq!(suppress_start_zone(zone), zone);
+        }
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub mod panel_proto;
 pub mod render;
 pub mod settings;
 pub mod shell;
+pub mod sound;
 pub mod state;
 pub mod text;
 #[cfg(feature = "udev")]

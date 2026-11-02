@@ -45,7 +45,7 @@ input, not in an argument list.
 The system packages are the dependency:
 
 ```sh
-sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1   # Debian/Ubuntu names
+sudo apt install python3-gi gir1.2-gtk-4.0   # Debian/Ubuntu names
 ```
 
 Then, from this directory:
@@ -95,4 +95,4 @@ python3 -m unittest discover -s tests
 They cover the parts that can be dishonest if they are wrong: os-release
 parsing that may or may not quote, sysfs GPU discovery, hardware presence,
 interface state, `lspci` names, the settings-file round trip, and SSID
-decoding. There are thirty-one of them.
+decoding. There are thirty-five of them.

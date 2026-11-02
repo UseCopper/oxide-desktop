@@ -375,6 +375,14 @@ impl<BackendData: Backend> WlrLayerShellHandler for AnvilState<BackendData> {
     }
 }
 
+/// Whether this is the settings utility, which stays a floating window.
+pub(crate) fn is_settings_window(window: &WindowElement) -> bool {
+    window.app_id().is_some_and(|app_id| {
+        let app_id = app_id.to_ascii_lowercase();
+        app_id == "org.oxide.settings" || app_id.contains("settings")
+    })
+}
+
 impl<BackendData: Backend> AnvilState<BackendData> {
     /// Focus a window, and bring it to the front while at it.
     ///
@@ -558,6 +566,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         global: Point<f64, Logical>,
         exclude: Option<&WindowElement>,
     ) -> Option<SnapTarget> {
+        // Settings is a small floating utility window. It must never be
+        // tiled by an edge gesture or a move: on this compositor that path
+        // has been resizing and repositioning it while it is being dragged.
+        if exclude.is_some_and(is_settings_window) {
+            return None;
+        }
         let output = self.space.output_under(global).next().cloned()?;
         let area = output_work_area(&self.space, &output)?;
         let mut zone = snap::zone_at(area, global)?;
@@ -594,6 +608,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 && (size.w - target.size.w).abs() <= TOLERANCE
                 && (size.h - target.size.h).abs() <= TOLERANCE
         })
+    }
+
+    /// Whether the pointer has stayed in the current snap zone long enough for
+    /// a drop there to be a choice rather than a brush past an edge.
+    pub fn snap_ready(&self) -> bool {
+        self.snap_candidate.is_some()
+            && self.snap_candidate_since.elapsed() >= SNAP_PREVIEW_DWELL
     }
 
     /// Record the snap zone under the pointer. Whenever the zone changes the

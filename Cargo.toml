@@ -33,6 +33,7 @@ wayland-server = { version = "0.31", optional = true }
 wayland-protocols = { version = "0.31", optional = true }
 wayland-egl = { version = "0.31", optional = true }
 x11rb = { version = "0.10", optional = true }
+udev = "0.9"
 puffin = { version = "0.3", optional = true }
 tracy-client = { version = "0.19", optional = true }
 gtk4 = { version = "0.11" }

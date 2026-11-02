@@ -57,6 +57,41 @@ class Gpu:
             return self.vendor
         return f"{self.vendor} {self.vendor_id:04x}:{self.device_id:04x}"
 
+    @property
+    def display_name(self) -> str:
+        """The name a person recognises, without PCI codenames.
+
+        `lspci` gives some cards as `AD106 [GeForce RTX 4060 Ti]`, and others
+        as a plain market name. The bracketed text is the product; the codename
+        before it is not something anyone needs in a settings window. The
+        vendor is put in front once, spelled the way the brand is.
+        """
+        name = self.name.strip()
+        if not name:
+            return self.description
+
+        if "[" in name and "]" in name:
+            product = name[name.index("[") + 1 : name.index("]")].strip()
+        else:
+            product = name
+        if not product:
+            return self.description
+
+        vendor = {
+            "NVIDIA": "Nvidia",
+            "AMD": "AMD",
+            "Intel": "Intel",
+        }.get(self.vendor, self.vendor)
+        if not vendor or vendor == "Unknown GPU":
+            return product
+        if product.lower().startswith(vendor.lower()):
+            return product
+        # The manufacturer name can be a longer form of the vendor, e.g.
+        # "Intel Corporation"; do not add "Intel" in front of it again.
+        if product.lower().startswith(self.vendor.lower()):
+            return product
+        return f"{vendor} {product}"
+
 
 @dataclass(frozen=True)
 class Interface:
@@ -310,7 +345,14 @@ def has_bluetooth(root: Path = Path("/sys/class/bluetooth")) -> bool:
 
 
 def session_type() -> str:
-    return os.environ.get("XDG_SESSION_TYPE", "") or ("wayland" if os.environ.get("WAYLAND_DISPLAY") else "unknown")
+    explicit = os.environ.get("XDG_SESSION_TYPE", "")
+    if explicit:
+        return explicit
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if os.environ.get("DISPLAY"):
+        return "x11"
+    return "unknown"
 
 
 def desktop() -> str:

@@ -15,6 +15,32 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(network.device_state_name(30), "disconnected")
         self.assertEqual(network.device_state_name(999), "state 999")
 
+    def test_the_key_management_follows_the_access_points_flags(self):
+        self.assertEqual(network.security_name(False, 0, 0), "open")
+        self.assertEqual(
+            network.security_name(True, network.KEY_MGMT_PSK, 0), "wpa-psk"
+        )
+        self.assertEqual(
+            network.security_name(True, 0, network.KEY_MGMT_SAE), "sae"
+        )
+        # A WPA3 transition network accepts WPA2, which is the profile every
+        # client in the pair understands.
+        self.assertEqual(
+            network.security_name(
+                True,
+                network.KEY_MGMT_PSK,
+                network.KEY_MGMT_SAE | network.KEY_MGMT_PSK,
+            ),
+            "wpa-psk",
+        )
+        self.assertEqual(
+            network.security_name(True, 0, network.KEY_MGMT_OWE), "owe"
+        )
+        self.assertEqual(
+            network.security_name(True, network.KEY_MGMT_802_1X, 0), "wpa-eap"
+        )
+        self.assertEqual(network.security_name(True, 0, 0), "wep")
+
 
 class DriverTests(unittest.TestCase):
     def test_notes_name_the_driver_that_is_actually_there(self):
@@ -26,6 +52,43 @@ class DriverTests(unittest.TestCase):
         self.assertIn("amdgpu", drivers.note_for(amd, "amdgpu"))
         unsupported = system.Gpu("card2", 0x1234, 0x0001, "Unknown GPU", None, None)
         self.assertIn("Unrecognised", drivers.note_for(unsupported, None))
+
+    def test_an_update_uses_the_installed_package_names_and_one_version(self):
+        def package(name, version, installed, package_id):
+            return drivers.DriverPackage(
+                name=name,
+                version=version,
+                arch="x86_64",
+                repo="updates",
+                installed=installed,
+                package_id=package_id,
+                summary="",
+            )
+
+        packages = [
+            package("akmod-nvidia", "3:610.57.04-1.fc44", True, "old-akmod"),
+            package("xorg-x11-drv-nvidia", "3:610.57.04-1.fc44", True, "old-xorg"),
+            package("akmod-nvidia", "3:615.71.09-3.fc44", False, "new-akmod"),
+            package("xorg-x11-drv-nvidia", "3:615.71.09-3.fc44", False, "new-xorg"),
+            package("nvidia-open", "3:615.71.09-3.fc44", False, "unrelated"),
+        ]
+        summary = drivers.update_summary(packages)
+        self.assertTrue(summary.available)
+        self.assertEqual(summary.installed_version, "610.57.04-1.fc44")
+        self.assertEqual(summary.target_version, "615.71.09-3.fc44")
+        self.assertEqual(set(summary.package_ids), {"new-akmod", "new-xorg"})
+
+        current = drivers.update_summary(
+            [
+                package("akmod-nvidia", "3:610.57.04-1.fc44", True, "old"),
+                package("akmod-nvidia", "3:610.57.04-1.fc44", False, "same"),
+            ]
+        )
+        self.assertFalse(current.available)
+        self.assertEqual(current.installed_version, "610.57.04-1.fc44")
+        self.assertIsNone(current.target_version)
+
+        self.assertFalse(drivers.update_summary([package("nvidia", "1", False, "x")]).available)
 
 
 if __name__ == "__main__":

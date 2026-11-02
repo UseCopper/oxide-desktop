@@ -158,7 +158,7 @@ def _network(args) -> None:
                 (found for found in network.wifi_networks() if found.ssid == args.ssid),
                 None,
             )
-            if target is not None and target.secure:
+            if target is not None and target.needs_password:
                 password = getpass.getpass("Password: ") or None
         network.connect_wifi(args.ssid, password)
         print(f"connecting to {args.ssid}")

@@ -134,7 +134,8 @@ def _gnome_wallpaper() -> str | None:
             if parsed.scheme == "file":
                 # A `file://` URI percent-encodes spaces and non-ASCII bytes;
                 # the path Gtk.Picture wants is the decoded one.
-                return unquote(parsed.path)
+                path = unquote(parsed.path)
+                return path if Path(path).is_file() else None
             return value
     except Exception:
         pass

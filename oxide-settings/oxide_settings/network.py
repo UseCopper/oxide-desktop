@@ -27,6 +27,14 @@ DEVICE_TYPE_ETHERNET = 1
 DEVICE_TYPE_WIFI = 2
 DEVICE_TYPE_MODEM = 8
 
+# NM80211ApSecurityFlags: the key-management bits an access point advertises.
+KEY_MGMT_PSK = 0x100
+KEY_MGMT_802_1X = 0x200
+KEY_MGMT_SAE = 0x400
+KEY_MGMT_OWE = 0x800
+KEY_MGMT_OWE_TM = 0x1000
+KEY_MGMT_EAP_SUITE_B_192 = 0x2000
+
 # The device states, shortened to what a row can say.
 DEVICE_STATES = {
     10: "unmanaged",
@@ -52,6 +60,47 @@ class WifiNetwork:
     active: bool
     device: str
     ap: str
+    # One of `open`, `owe`, `wpa-psk`, `sae`, `wpa-eap`, `wep`. Kept as a
+    # name rather than as the D-Bus flags so the GUI and CLI can decide what
+    # to ask for without re-deriving it.
+    security: str = "open"
+
+    @property
+    def needs_password(self) -> bool:
+        """Whether joining this network needs a secret from the person."""
+        return self.security in ("wpa-psk", "sae", "wep")
+
+    @property
+    def supported(self) -> bool:
+        """Whether this page can build a working NetworkManager profile."""
+        return self.security not in ("wpa-eap", "wep")
+
+
+def security_name(privacy: bool, wpa: int, rsn: int) -> str:
+    """The key management an access point's flags call for.
+
+    WPA3 transition networks advertise both SAE and PSK; WPA2 is the one every
+    client and access point in that pair accepts, so those stay `wpa-psk`.
+    Enterprise (802.1X) and WEP need configuration this page does not collect,
+    and are named rather than guessed at.
+    """
+    if rsn & (KEY_MGMT_OWE | KEY_MGMT_OWE_TM):
+        return "owe"
+    if rsn & KEY_MGMT_SAE:
+        if rsn & KEY_MGMT_PSK or wpa & KEY_MGMT_PSK:
+            return "wpa-psk"
+        return "sae"
+    if wpa & KEY_MGMT_PSK or rsn & KEY_MGMT_PSK:
+        return "wpa-psk"
+    if (
+        wpa & KEY_MGMT_802_1X
+        or rsn & KEY_MGMT_802_1X
+        or rsn & KEY_MGMT_EAP_SUITE_B_192
+    ):
+        return "wpa-eap"
+    if privacy:
+        return "wep"
+    return "open"
 
 
 @dataclass(frozen=True)
@@ -201,13 +250,15 @@ def wifi_networks(do_scan: bool = False) -> list[WifiNetwork]:
                 # hidden-network profile, which is a later page.
                 continue
             privacy = bool(flags & 0x1)
+            security = security_name(privacy, wpa, rsn)
             network = WifiNetwork(
                 ssid=ssid,
                 strength=strength,
-                secure=privacy or bool(wpa) or bool(rsn),
+                secure=security != "open",
                 active=active_ap == ap,
                 device=device,
                 ap=ap,
+                security=security,
             )
             current = found.get(ssid)
             if current is None or network.active or (not current.active and network.strength > current.strength):
@@ -241,13 +292,24 @@ def connect_wifi(ssid: str, password: str | None = None) -> str:
             "ssid": v("ay", ssid.encode("utf-8")),
         },
     }
-    if target.secure:
+    if target.security in ("wpa-psk", "sae"):
         if not password:
             raise ValueError("this network needs a password")
         settings["802-11-wireless-security"] = {
-            "key-mgmt": v("s", "wpa-psk"),
+            "key-mgmt": v("s", "sae" if target.security == "sae" else "wpa-psk"),
             "psk": v("s", password),
         }
+    elif target.security == "owe":
+        settings["802-11-wireless-security"] = {
+            "key-mgmt": v("s", "owe"),
+        }
+    elif target.security == "wpa-eap":
+        raise ValueError(
+            "enterprise Wi-Fi needs a username, certificate and EAP method; "
+            "this settings app does not configure those yet"
+        )
+    elif target.security == "wep":
+        raise ValueError("WEP networks are not supported")
 
     connection = _bus()
     reply = dbus.call(

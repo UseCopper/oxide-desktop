@@ -10,8 +10,8 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "GPL-3.0-only" }
 authors = [{ name = "Oxide" }]
-# gi (PyGObject) comes from the distribution: python3-gi, gir1.2-gtk-4.0 and
-# gir1.2-adw-1 for the GUI. There is nothing here to fetch from PyPI.
+# gi (PyGObject) comes from the distribution: python3-gi and gir1.2-gtk-4.0.
+# There is nothing here to fetch from PyPI.
 dependencies = []
 
 [project.scripts]
