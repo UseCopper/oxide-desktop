@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QPushButton
+
+from oxide_settings import bluetooth
+
+from .. import widgets
+from ..tasks import run_async
+from .base import Page
+
+REFRESH_INTERVAL = 3000
+
+
+class BluetoothPage(Page):
+    def __init__(self) -> None:
+        super().__init__(
+            "Bluetooth",
+            "bluetooth",
+            keywords=("bluetooth", "wireless", "device", "pair", "headset", "mouse"),
+        )
+        self._busy = False
+        self.adapter_group = widgets.Group("Adapter")
+        self.add(self.adapter_group)
+        self.device_group = widgets.Group("Devices")
+        self.add(self.device_group)
+        self.timer = QTimer(self)
+        self.timer.setInterval(REFRESH_INTERVAL)
+        self.timer.timeout.connect(self.reload)
+
+    def on_shown(self) -> None:
+        self.reload()
+        self.timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.timer.stop()
+        self._stop_discovery()
+        super().hideEvent(event)
+
+    def reload(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.load(self._load, self._loaded, self._failed)
+
+    @staticmethod
+    def _load():
+        adapters = bluetooth.adapters()
+        for adapter in adapters:
+            if adapter.powered and not adapter.discovering:
+                try:
+                    bluetooth.start_discovery(adapter.path)
+                except Exception:  # noqa: BLE001 - discovery is best effort
+                    pass
+        return adapters, bluetooth.devices()
+
+    def _loaded(self, result) -> None:
+        self._busy = False
+        adapters, devices = result
+        self.adapter_group.setVisible(True)
+        self.device_group.setVisible(True)
+        self._render_adapters(adapters)
+        self._render_devices(devices)
+
+    def _failed(self, err: BaseException) -> None:
+        self._busy = False
+        self.adapter_group.clear()
+        self.device_group.clear()
+        self.adapter_group.setVisible(False)
+        self.device_group.setVisible(False)
+        self.show_error(err)
+
+    def _render_adapters(self, adapters) -> None:
+        self.adapter_group.clear()
+        if not adapters:
+            self.adapter_group.add(widgets.EmptyState("No Bluetooth adapter", "bluetooth"))
+            return
+        for adapter in adapters:
+            row = widgets.SwitchRow(
+                adapter.name or "Bluetooth", adapter.address, "bluetooth"
+            )
+            row.set_active(adapter.powered)
+            row.connect_toggled(
+                lambda _row, active, path=adapter.path: self._toggle(path, active)
+            )
+            if adapter.discovering:
+                row.add_suffix(widgets.Badge("Scanning", "accent"))
+            self.adapter_group.add(row)
+
+    def _render_devices(self, devices) -> None:
+        self.device_group.clear()
+        if not devices:
+            self.device_group.add(widgets.EmptyState("No devices", "bluetooth"))
+            return
+        for device in devices:
+            state = (
+                "connected"
+                if device.connected
+                else "paired"
+                if device.paired
+                else "nearby"
+            )
+            subtitle = (
+                device.address
+                if state != "nearby"
+                else f"{device.address} · nearby"
+            )
+            row = widgets.Row(device.name, subtitle, device.icon or "bluetooth")
+            if device.connected:
+                row.add_suffix(widgets.Badge("Connected", "accent"))
+                button = self._button("Disconnect", lambda d=device: bluetooth.disconnect(d.path))
+            elif device.paired:
+                row.add_suffix(widgets.Badge("Paired", "accent"))
+                button = self._button("Connect", lambda d=device: bluetooth.connect(d.path))
+            else:
+                button = self._button("Pair", lambda d=device: bluetooth.pair(d.path))
+            row.add_suffix(button)
+            row.set_action(button)
+            self.device_group.add(row)
+
+    def _button(self, label: str, action) -> QPushButton:
+        button = QPushButton(label)
+        button.setProperty("flat", True)
+        button.clicked.connect(lambda: self._run(action))
+        return button
+
+    def _run(self, action) -> None:
+        run_async(action, lambda _result: self.reload(), self._action_failed)
+
+    def _action_failed(self, err: BaseException) -> None:
+        self.show_error(err)
+        self.reload()
+
+    def _toggle(self, path: str, enabled: bool) -> None:
+        run_async(
+            lambda: bluetooth.set_powered(path, enabled),
+            lambda _result: self.reload(),
+            self._action_failed,
+        )
+
+    @staticmethod
+    def _stop_discovery() -> None:
+        def stop() -> None:
+            try:
+                for adapter in bluetooth.adapters():
+                    if adapter.powered:
+                        try:
+                            bluetooth.stop_discovery(adapter.path)
+                        except Exception:  # noqa: BLE001 - already stopped
+                            pass
+            except Exception:  # noqa: BLE001 - leaving the page is not an error
+                pass
+
+        run_async(stop, lambda _result: None, lambda _err: None)

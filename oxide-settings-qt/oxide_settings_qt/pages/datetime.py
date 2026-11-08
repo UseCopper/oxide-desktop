@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import (
+    QCalendarWidget,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QTimeEdit,
+    QVBoxLayout,
+)
+
+from oxide_settings import clock
+
+from .. import widgets
+from ..tasks import run_async
+from .base import Page
+
+
+class DateTimePage(Page):
+    def __init__(self) -> None:
+        super().__init__(
+            "Date & Time",
+            "date-time",
+            keywords=("date", "time", "timezone", "clock", "calendar", "ntp"),
+        )
+        self._status: clock.Status | None = None
+        self._time_label: QLabel | None = None
+        self._date_label: QLabel | None = None
+        self.group = widgets.Group("")
+        self.add(self.group)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self._tick)
+
+    def on_shown(self) -> None:
+        self.reload()
+        self.timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def reload(self) -> None:
+        self.load(clock.status, self._loaded, self.show_error)
+
+    def _tick(self) -> None:
+        now = datetime.now().astimezone()
+        if self._time_label is not None:
+            self._time_label.setText(now.strftime("%H:%M:%S"))
+        if self._date_label is not None:
+            self._date_label.setText(now.strftime("%A, %B %-d, %Y"))
+
+    def _clock_row(self) -> QFrame:
+        now = datetime.now().astimezone()
+        plate = QFrame()
+        layout = QVBoxLayout(plate)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(2)
+        self._time_label = QLabel(now.strftime("%H:%M:%S"))
+        self._time_label.setStyleSheet("font-size: 22pt; font-weight: 600;")
+        self._date_label = QLabel(now.strftime("%A, %B %-d, %Y"))
+        self._date_label.setStyleSheet("color: rgba(232,232,232,0.62);")
+        layout.addWidget(self._time_label)
+        layout.addWidget(self._date_label)
+        return plate
+
+    def _loaded(self, status: clock.Status) -> None:
+        self._status = status
+        self._time_label = None
+        self._date_label = None
+        self.group.clear()
+        self.group.add(self._clock_row())
+
+        ntp = widgets.SwitchRow(
+            "Set Automatically",
+            "Synchronise the clock with the network.",
+            "date-time",
+        )
+        ntp.set_active(status.ntp)
+        ntp.setEnabled(status.can_ntp)
+        ntp.connect_toggled(self._ntp_toggled)
+        self.group.add(ntp)
+
+        if not status.ntp:
+            now = datetime.now().astimezone()
+            manual = widgets.Row(
+                "Date & Time",
+                now.strftime("%A, %B %-d, %Y · %H:%M:%S"),
+                "date-time",
+            )
+            button = QPushButton("Set…")
+            button.setProperty("flat", True)
+            button.clicked.connect(self._set_time)
+            manual.add_suffix(button)
+            manual.set_action(button)
+            self.group.add(manual)
+
+        zone = widgets.Row("Time Zone", status.timezone or "Unknown", "date-time")
+        change = QPushButton("Change…")
+        change.setProperty("flat", True)
+        change.clicked.connect(self._change_zone)
+        zone.add_suffix(change)
+        zone.set_action(change)
+        self.group.add(zone)
+
+    def _ntp_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
+        run_async(
+            lambda: clock.set_ntp(enabled),
+            lambda _result: self.reload(),
+            self.show_error,
+        )
+
+    def _set_time(self) -> None:
+        now = datetime.now().astimezone()
+        dialog = widgets.Dialog(
+            "Set Date & Time",
+            "Automatic time is off, so the clock can be set by hand.",
+            self.window(),
+        )
+        dialog.setMinimumSize(420, 540)
+
+        calendar = QCalendarWidget()
+        calendar.setSelectedDate(now.date())
+        dialog.add(calendar)
+
+        row = QHBoxLayout()
+        label = QLabel("Time")
+        label.setObjectName("FieldLabel")
+        time_edit = QTimeEdit()
+        time_edit.setDisplayFormat("HH:mm:ss")
+        time_edit.setTime(now.time())
+        row.addWidget(label)
+        row.addWidget(time_edit, 1)
+        dialog.content.addLayout(row)
+
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("set", "Set", "suggested")
+        dialog.set_default_response("set")
+
+        def answered(response: str) -> None:
+            if response != "set":
+                return
+            when = datetime.combine(
+                calendar.selectedDate().toPython(),
+                time_edit.time().toPython(),
+            )
+            run_async(
+                lambda: clock.set_time(when),
+                lambda _result: self.reload(),
+                self.show_error,
+            )
+
+        dialog.response.connect(answered)
+        dialog.present()
+
+    def _change_zone(self) -> None:
+        dialog = widgets.Dialog(
+            "Time Zone",
+            "Choose the city whose time the clock should follow.",
+            self.window(),
+        )
+        dialog.setMinimumSize(520, 520)
+        search = QLineEdit()
+        search.setPlaceholderText("Search time zones")
+        dialog.add(search)
+        listing = QListWidget()
+        listing.setMinimumHeight(300)
+        dialog.add(listing)
+        zones = clock.timezones()
+
+        def fill(query: str = "") -> None:
+            listing.clear()
+            needle = query.strip().lower()
+            for zone in zones:
+                if needle and needle not in zone.lower():
+                    continue
+                item = QListWidgetItem(zone.replace("_", " "))
+                item.setData(Qt.UserRole, zone)
+                listing.addItem(item)
+
+        fill()
+        search.textChanged.connect(fill)
+
+        def activated(item: QListWidgetItem) -> None:
+            zone = item.data(Qt.UserRole)
+            if not zone:
+                return
+            dialog.accept()
+            run_async(
+                lambda: clock.set_timezone(zone),
+                lambda _result: self.reload(),
+                self.show_error,
+            )
+
+        listing.itemActivated.connect(activated)
+        listing.itemDoubleClicked.connect(activated)
+        dialog.add_response("cancel", "Cancel")
+        dialog.present()

@@ -1,0 +1,644 @@
+"""Small Qt widget kit for the settings window."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QComboBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSizePolicy,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import icons
+
+
+class Row(QFrame):
+    """A settings row: title, optional subtitle, and a suffix control."""
+
+    def __init__(
+        self,
+        title: str = "",
+        subtitle: str = "",
+        icon_name: str | None = None,
+    ) -> None:
+        super().__init__()
+        self.setObjectName("Row")
+        self.setProperty("actionable", False)
+        self.setProperty("hover", False)
+        self._action: Callable[[], None] | None = None
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(12)
+        self._layout = layout
+
+        if icon_name is not None:
+            image = QLabel()
+            image.setPixmap(icons.icon(icon_name, 20).pixmap(20, 20))
+            image.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            layout.addWidget(image)
+
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        text.setContentsMargins(0, 0, 0, 0)
+
+        self.title_row = QHBoxLayout()
+        self.title_row.setSpacing(8)
+        self.title_row.setContentsMargins(0, 0, 0, 0)
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("RowTitle")
+        self.title_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.title_suffix = QHBoxLayout()
+        self.title_suffix.setSpacing(6)
+        self.title_suffix.setContentsMargins(0, 0, 0, 0)
+        self.title_row.addWidget(self.title_label)
+        self.title_row.addLayout(self.title_suffix)
+        self.title_row.addStretch(1)
+        text.addLayout(self.title_row)
+
+        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label.setObjectName("RowSubtitle")
+        self.subtitle_label.setWordWrap(True)
+        self.subtitle_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.subtitle_label.setVisible(bool(subtitle))
+        text.addWidget(self.subtitle_label)
+
+        layout.addLayout(text, 1)
+
+        self.suffix = QHBoxLayout()
+        self.suffix.setSpacing(8)
+        self.suffix.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(self.suffix)
+
+    def add_suffix(self, widget: QWidget) -> None:
+        widget.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.suffix.addWidget(widget, 0, Qt.AlignVCenter)
+
+    def add_prefix(self, widget: QWidget) -> None:
+        widget.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self._layout.insertWidget(0, widget, 0, Qt.AlignVCenter)
+
+    def add_title_suffix(self, widget: QWidget) -> None:
+        widget.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.title_suffix.addWidget(widget, 0, Qt.AlignVCenter)
+
+    def set_action(self, action: Callable[[], None] | QAbstractButton) -> None:
+        if isinstance(action, QAbstractButton):
+            self._action = action.click
+        else:
+            self._action = action
+        self.setProperty("actionable", True)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setCursor(Qt.PointingHandCursor)
+        self._repolish()
+
+    def set_title(self, title: str) -> None:
+        self.title_label.setText(title)
+
+    def set_subtitle(self, subtitle: str) -> None:
+        self.subtitle_label.setText(subtitle)
+        self.subtitle_label.setVisible(bool(subtitle))
+
+    def _repolish(self) -> None:
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._action is not None:
+            self.setProperty("hover", True)
+            self._repolish()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self.property("hover"):
+            self.setProperty("hover", False)
+            self._repolish()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.LeftButton and self._action is not None:
+            self._action()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class Switch(QAbstractButton):
+    """A small dark knob on an accent track."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(42, 24)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self._offset = 0.0
+        self._animation = QVariantAnimation(self)
+        self._animation.setDuration(130)
+        self._animation.valueChanged.connect(self._animate)
+        self.toggled.connect(self._toggled)
+
+    def sizeHint(self) -> QSize:
+        return QSize(42, 24)
+
+    def _toggled(self, checked: bool) -> None:
+        self._animation.stop()
+        self._animation.setStartValue(self._offset)
+        self._animation.setEndValue(1.0 if checked else 0.0)
+        self._animation.start()
+
+    def _animate(self, value: Any) -> None:
+        self._offset = float(value)
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        accent = self.palette().highlight().color()
+        if self.isChecked():
+            track = QColor(accent)
+            track.setAlphaF(0.65)
+        else:
+            track = QColor(255, 255, 255, 38)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(track)
+        painter.drawRoundedRect(self.rect(), self.height() / 2, self.height() / 2)
+
+        knob = self.height() - 6
+        x = 3 + self._offset * (self.width() - knob - 6)
+        painter.setBrush(QColor("#1a1a1a"))
+        painter.drawEllipse(int(x), 3, knob, knob)
+        painter.end()
+
+
+class Slider(QSlider):
+    """A material-style horizontal slider that reports a settled value."""
+
+    committed = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(Qt.Horizontal, parent)
+        self.setRange(0, 100)
+        self.setCursor(Qt.PointingHandCursor)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(160)
+        self._timer.timeout.connect(self._commit)
+        self.valueChanged.connect(lambda _value: self._timer.start())
+        self.sliderReleased.connect(self._commit)
+
+    def _commit(self) -> None:
+        self._timer.stop()
+        self.committed.emit(self.value())
+
+
+class Badge(QLabel):
+    def __init__(self, text: str = "", tone: str = "accent") -> None:
+        super().__init__(text)
+        self.setProperty("badge", tone)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Maximum)
+        self.setAlignment(Qt.AlignCenter)
+
+
+class SwitchRow(Row):
+    def __init__(
+        self,
+        title: str,
+        subtitle: str = "",
+        icon_name: str | None = None,
+    ) -> None:
+        super().__init__(title, subtitle, icon_name)
+        self.switch = Switch()
+        self.add_suffix(self.switch)
+        self._callback: Callable[[SwitchRow, bool], None] | None = None
+        self._block = False
+        self.switch.toggled.connect(self._changed)
+        self.set_action(self.switch.toggle)
+
+    def connect_toggled(self, callback: Callable[[SwitchRow, bool], None]) -> None:
+        self._callback = callback
+
+    def _changed(self, active: bool) -> None:
+        if not self._block and self._callback is not None:
+            self._callback(self, active)
+
+    def set_active(self, active: bool) -> None:
+        self._block = True
+        try:
+            self.switch.setChecked(active)
+        finally:
+            self._block = False
+
+    def get_active(self) -> bool:
+        return self.switch.isChecked()
+
+
+class SliderRow(Row):
+    def __init__(
+        self,
+        title: str,
+        subtitle: str = "",
+        icon_name: str | None = None,
+        minimum: float = 0,
+        maximum: float = 100,
+        step: float = 1,
+        fmt: Callable[[float], str] | None = None,
+    ) -> None:
+        super().__init__(title, subtitle, icon_name)
+        self._minimum = minimum
+        self._maximum = maximum
+        self._step = step or 1
+        self._steps = max(1, round((maximum - minimum) / self._step))
+        self._fmt = fmt or (lambda value: str(round(value)))
+        self._callback: Callable[[float], None] | None = None
+        self._block = False
+
+        holder = QWidget()
+        layout = QHBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        self.value_label = QLabel()
+        self.value_label.setMinimumWidth(56)
+        self.value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.value_label.setStyleSheet("color: rgba(232,232,232,0.65);")
+        self.slider = Slider()
+        self.slider.setRange(0, self._steps)
+        self.slider.setFixedWidth(190)
+        layout.addWidget(self.value_label)
+        layout.addWidget(self.slider)
+        self.add_suffix(holder)
+
+        self.slider.valueChanged.connect(self._value_changed)
+        self.slider.committed.connect(self._committed)
+
+    def connect_changed(self, callback: Callable[[float], None]) -> None:
+        self._callback = callback
+
+    def set_value(self, value: float) -> None:
+        index = round((value - self._minimum) / self._step)
+        index = max(0, min(self._steps, index))
+        self._block = True
+        try:
+            self.slider.setValue(index)
+            self.value_label.setText(self._fmt(value))
+        finally:
+            self._block = False
+
+    def _value(self, index: int) -> float:
+        return self._minimum + index * self._step
+
+    def _value_changed(self, index: int) -> None:
+        self.value_label.setText(self._fmt(self._value(index)))
+
+    def _committed(self, index: int) -> None:
+        if not self._block and self._callback is not None:
+            self._callback(self._value(index))
+
+
+class DropdownRow(Row):
+    def __init__(
+        self,
+        title: str,
+        subtitle: str = "",
+        icon_name: str | None = None,
+    ) -> None:
+        super().__init__(title, subtitle, icon_name)
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(150)
+        self.add_suffix(self.combo)
+        self.set_action(lambda: self.combo.showPopup())
+        self._callback: Callable[[object], None] | None = None
+        self._block = False
+        self.combo.currentIndexChanged.connect(self._changed)
+
+    def connect_changed(self, callback: Callable[[object], None]) -> None:
+        self._callback = callback
+
+    def set_items(self, items: list[tuple[str, object]]) -> None:
+        self._block = True
+        try:
+            self.combo.clear()
+            for label, data in items:
+                self.combo.addItem(label, data)
+        finally:
+            self._block = False
+
+    def set_current_data(self, data: object) -> None:
+        index = self.combo.findData(data)
+        if index >= 0:
+            self._block = True
+            try:
+                self.combo.setCurrentIndex(index)
+            finally:
+                self._block = False
+
+    def current_data(self) -> object:
+        return self.combo.currentData()
+
+    def _changed(self, _index: int) -> None:
+        if not self._block and self._callback is not None:
+            self._callback(self.combo.currentData())
+
+
+class SwitchOption(QWidget):
+    def __init__(self, label: str) -> None:
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel(label), 1)
+        self.switch = Switch()
+        layout.addWidget(self.switch)
+
+    def set_active(self, active: bool) -> None:
+        self.switch.setChecked(active)
+
+    def get_active(self) -> bool:
+        return self.switch.isChecked()
+
+
+class Notice(QFrame):
+    def __init__(
+        self,
+        title: str,
+        body: str,
+        icon_name: str = "warning",
+    ) -> None:
+        super().__init__()
+        self.setObjectName("Notice")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(12)
+        image = QLabel()
+        image.setPixmap(icons.icon(icon_name, 20).pixmap(20, 20))
+        image.setAlignment(Qt.AlignTop)
+        layout.addWidget(image, 0, Qt.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("NoticeTitle")
+        self.body_label = QLabel(body)
+        self.body_label.setObjectName("NoticeBody")
+        self.body_label.setWordWrap(True)
+        text.addWidget(self.title_label)
+        text.addWidget(self.body_label)
+        layout.addLayout(text, 1)
+
+
+class EmptyState(QWidget):
+    def __init__(self, title: str, icon_name: str = "info", body: str = "") -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 34, 24, 34)
+        layout.setSpacing(8)
+        layout.setAlignment(Qt.AlignCenter)
+        image = QLabel()
+        image.setPixmap(icons.icon(icon_name, 42).pixmap(42, 42))
+        image.setAlignment(Qt.AlignCenter)
+        layout.addWidget(image)
+        label = QLabel(title)
+        label.setAlignment(Qt.AlignCenter)
+        label.setStyleSheet("color: rgba(232,232,232,0.70); font-size: 11pt;")
+        layout.addWidget(label)
+        if body:
+            hint = QLabel(body)
+            hint.setAlignment(Qt.AlignCenter)
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color: rgba(232,232,232,0.45); font-size: 9pt;")
+            layout.addWidget(hint)
+
+
+class Group(QWidget):
+    """A titled card of rows with separators."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("GroupTitle")
+        layout.addWidget(self.title_label)
+        self.card = QFrame()
+        self.card.setObjectName("GroupCard")
+        self.rows = QVBoxLayout(self.card)
+        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setSpacing(0)
+        layout.addWidget(self.card)
+
+    def add(self, row: QWidget) -> None:
+        self.add_row(row)
+
+    def add_row(self, row: QWidget) -> None:
+        if self.rows.count() > 0:
+            separator = QFrame()
+            separator.setObjectName("Separator")
+            self.rows.addWidget(separator)
+        self.rows.addWidget(row)
+
+    def clear(self) -> None:
+        while self.rows.count():
+            item = self.rows.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    def set_visible(self, visible: bool) -> None:
+        self.setVisible(visible)
+
+
+class Dialog(QDialog):
+    """A modal question with named responses and an optional body."""
+
+    response = Signal(str)
+
+    def __init__(
+        self,
+        title: str,
+        description: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setMinimumWidth(460)
+        self.close_on_response = True
+        self._responses: dict[str, QPushButton] = {}
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        plate = QFrame()
+        plate.setObjectName("DialogPlate")
+        outer.addWidget(plate)
+        content = QVBoxLayout(plate)
+        content.setContentsMargins(24, 22, 24, 18)
+        content.setSpacing(14)
+
+        if description:
+            label = QLabel(description)
+            label.setObjectName("DialogBody")
+            label.setWordWrap(True)
+            content.addWidget(label)
+
+        self.content = QVBoxLayout()
+        self.content.setSpacing(14)
+        content.addLayout(self.content)
+
+        self.footer = QHBoxLayout()
+        self.footer.setSpacing(8)
+        self.footer.addStretch(1)
+        content.addLayout(self.footer)
+
+    def add(self, widget: QWidget) -> None:
+        self.content.addWidget(widget)
+
+    def add_response(
+        self,
+        response_id: str,
+        label: str,
+        appearance: str | None = None,
+    ) -> QPushButton:
+        button = QPushButton(label)
+        button.setCursor(Qt.PointingHandCursor)
+        if appearance == "suggested":
+            button.setProperty("kind", "suggested")
+        elif appearance == "destructive":
+            button.setProperty("kind", "destructive")
+        button.clicked.connect(lambda: self._respond(response_id))
+        self.footer.addWidget(button)
+        self._responses[response_id] = button
+        return button
+
+    def set_default_response(self, response_id: str) -> None:
+        button = self._responses.get(response_id)
+        if button is not None:
+            button.setDefault(True)
+
+    def _respond(self, response_id: str) -> None:
+        self.response.emit(response_id)
+        if self.close_on_response:
+            self.accept()
+
+    def present(self) -> None:
+        self.adjustSize()
+        self._center()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _center(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            geometry = parent.frameGeometry()
+            self.move(
+                geometry.center().x() - self.width() // 2,
+                geometry.center().y() - self.height() // 2,
+            )
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._center()
+
+
+class FormSection(QFrame):
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self.setObjectName("FormSection")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        label = QLabel(title)
+        label.setObjectName("GroupTitle")
+        layout.addWidget(label)
+        self.body = QVBoxLayout()
+        self.body.setSpacing(10)
+        layout.addLayout(self.body)
+
+    def add(self, widget: QWidget) -> None:
+        self.body.addWidget(widget)
+
+
+class Field(QWidget):
+    def __init__(
+        self,
+        label: str,
+        widget: QWidget,
+        hint: str = "",
+    ) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        caption = QLabel(label)
+        caption.setObjectName("FieldLabel")
+        layout.addWidget(caption)
+        self.entry = widget
+        layout.addWidget(widget)
+        if hint:
+            hint_label = QLabel(hint)
+            hint_label.setObjectName("FieldHint")
+            hint_label.setWordWrap(True)
+            layout.addWidget(hint_label)
+
+
+class Toast(QFrame):
+    """The only toast the window shows: an error."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("Toast")
+        self.setVisible(False)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(10)
+        image = QLabel()
+        image.setPixmap(icons.icon("warning", 18).pixmap(18, 18))
+        layout.addWidget(image, 0, Qt.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        self.title = QLabel()
+        self.title.setObjectName("NoticeTitle")
+        self.body = QLabel()
+        self.body.setObjectName("NoticeBody")
+        self.body.setWordWrap(True)
+        text.addWidget(self.title)
+        text.addWidget(self.body)
+        layout.addLayout(text, 1)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(6500)
+        self._timer.timeout.connect(self.hide)
+
+    def error(self, title: str, body: str) -> None:
+        self.title.setText(title)
+        self.body.setText(body)
+        self.adjustSize()
+        self._place()
+        self.show()
+        self.raise_()
+        self._timer.start()
+
+    def _place(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        width = min(max(self.sizeHint().width(), 360), max(parent.width() - 48, 360))
+        self.setFixedWidth(width)
+        self.adjustSize()
+        self.move(
+            (parent.width() - self.width()) // 2,
+            parent.height() - self.height() - 24,
+        )

@@ -1,0 +1,368 @@
+"""Dark theme and accent for the Qt settings window."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication
+
+from oxide_settings import appearance
+
+DEFAULT_ACCENT = "#d8d8d8"
+
+
+def _accent(value: str | None) -> str:
+    colour = QColor(value or "")
+    return colour.name() if colour.isValid() else DEFAULT_ACCENT
+
+
+def _foreground(value: str) -> str:
+    colour = QColor(value)
+    if not colour.isValid():
+        colour = QColor(DEFAULT_ACCENT)
+    luminance = (
+        0.2126 * (colour.redF() ** 2.2)
+        + 0.7152 * (colour.greenF() ** 2.2)
+        + 0.0722 * (colour.blueF() ** 2.2)
+    )
+    return "#000000" if luminance > 0.35 else "#ffffff"
+
+
+def _rgba(value: str, alpha: float) -> str:
+    colour = QColor(value)
+    if not colour.isValid():
+        colour = QColor(DEFAULT_ACCENT)
+    return f"rgba({colour.red()}, {colour.green()}, {colour.blue()}, {alpha})"
+
+
+def _bright(value: str) -> str:
+    colour = QColor(value)
+    if not colour.isValid():
+        colour = QColor(DEFAULT_ACCENT)
+    return colour.lighter(118).name()
+
+
+TEMPLATE = """
+* {
+    font-family: "Cantarell", "Inter", "Noto Sans", sans-serif;
+    font-size: 10pt;
+}
+QWidget {
+    background-color: #1c1c1c;
+    color: #e8e8e8;
+}
+QMainWindow, QWidget#Main {
+    background-color: #1c1c1c;
+}
+QWidget#Sidebar {
+    background-color: #181818;
+    border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+QLineEdit#Search {
+    background-color: #242424;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+QLineEdit {
+    background-color: #242424;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 7px;
+    padding: 7px 9px;
+    selection-background-color: %(accent)s;
+}
+QLineEdit:focus {
+    border-color: %(accent)s;
+}
+QTreeWidget {
+    background: transparent;
+    border: none;
+    outline: 0;
+}
+QTreeWidget::item {
+    padding: 7px 6px;
+    border-radius: 8px;
+    color: #d8d8d8;
+}
+QTreeWidget::item:selected {
+    background-color: %(accent)s;
+    color: %(accent_fg)s;
+}
+QTreeWidget::item:hover:!selected {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+QTreeWidget::item:disabled {
+    color: rgba(232, 232, 232, 0.45);
+    font-weight: 600;
+}
+QScrollArea {
+    border: none;
+    background: transparent;
+}
+QScrollArea > QWidget > QWidget {
+    background: transparent;
+}
+QListWidget {
+    background-color: #242424;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    outline: 0;
+}
+QListWidget::item {
+    padding: 8px;
+    border-radius: 6px;
+}
+QListWidget::item:selected {
+    background-color: %(accent)s;
+    color: %(accent_fg)s;
+}
+QListWidget::item:hover:!selected {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+QDateEdit, QTimeEdit, QSpinBox {
+    background-color: #242424;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 7px;
+    padding: 6px 8px;
+}
+QCalendarWidget QWidget {
+    background-color: #242424;
+}
+QCalendarWidget QAbstractItemView:enabled {
+    background-color: #242424;
+    color: #e8e8e8;
+    selection-background-color: %(accent)s;
+    selection-color: %(accent_fg)s;
+}
+QFrame#GroupCard, QFrame#FormSection {
+    background-color: #242424;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 10px;
+}
+QLabel#GroupTitle {
+    color: rgba(232, 232, 232, 0.65);
+    font-size: 9pt;
+    font-weight: 600;
+    padding: 0 4px;
+}
+QFrame#Row {
+    background: transparent;
+    border-radius: 8px;
+}
+QFrame#Row[actionable="true"][hover="true"] {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+QLabel#RowTitle {
+    color: #ececec;
+    font-size: 10.5pt;
+}
+QLabel#RowSubtitle {
+    color: rgba(232, 232, 232, 0.60);
+    font-size: 9pt;
+}
+QFrame#Separator {
+    background-color: rgba(255, 255, 255, 0.06);
+    min-height: 1px;
+    max-height: 1px;
+    border: none;
+}
+QLabel#PageTitle {
+    font-size: 20pt;
+    font-weight: 700;
+    color: #f2f2f2;
+}
+QPushButton {
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 7px;
+    padding: 7px 14px;
+    color: #e8e8e8;
+}
+QPushButton:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+QPushButton:focus {
+    outline: none;
+}
+QPushButton[flat="true"] {
+    background: transparent;
+    border: none;
+    padding: 5px 8px;
+}
+QPushButton[flat="true"]:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+QPushButton[kind="suggested"] {
+    background-color: %(accent)s;
+    color: %(accent_fg)s;
+    border: none;
+}
+QPushButton[kind="suggested"]:hover {
+    background-color: %(accent_bright)s;
+}
+QPushButton[kind="destructive"] {
+    color: #ff8a80;
+}
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background-color: transparent;
+}
+QRadioButton::indicator:checked {
+    background-color: %(accent)s;
+    border: 4px solid #1c1c1c;
+}
+QComboBox {
+    background-color: #2b2b2b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 7px;
+    padding: 6px 10px;
+    min-width: 110px;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 22px;
+}
+QComboBox QAbstractItemView {
+    background-color: #2b2b2b;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    selection-background-color: %(accent)s;
+    selection-color: %(accent_fg)s;
+}
+QSlider {
+    min-height: 26px;
+}
+QSlider::groove:horizontal {
+    height: 8px;
+    background-color: %(accent_faint)s;
+    border-radius: 4px;
+}
+QSlider::sub-page:horizontal {
+    background-color: %(accent_soft)s;
+    border-radius: 4px;
+}
+QSlider::handle:horizontal {
+    width: 4px;
+    height: 22px;
+    margin: -7px 0;
+    border-radius: 2px;
+    background-color: %(accent_bright)s;
+}
+QSlider::handle:horizontal:hover {
+    background-color: %(accent)s;
+}
+QSlider:focus {
+    outline: none;
+}
+QFrame#Notice {
+    background-color: rgba(255, 193, 7, 0.10);
+    border: 1px solid rgba(255, 193, 7, 0.20);
+    border-radius: 10px;
+}
+QLabel#NoticeTitle {
+    color: #f2d27a;
+    font-weight: 600;
+}
+QLabel#NoticeBody {
+    color: rgba(232, 232, 232, 0.70);
+}
+QLabel[badge="accent"] {
+    background-color: %(accent_soft)s;
+    color: %(accent_bright)s;
+    border-radius: 8px;
+    padding: 2px 7px;
+    font-size: 8.5pt;
+    font-weight: 600;
+}
+QLabel[badge="success"] {
+    background-color: rgba(80, 200, 120, 0.15);
+    color: #8ee6a8;
+    border-radius: 8px;
+    padding: 2px 7px;
+    font-size: 8.5pt;
+    font-weight: 600;
+}
+QLabel[badge="warning"] {
+    background-color: rgba(255, 193, 7, 0.15);
+    color: #f2d27a;
+    border-radius: 8px;
+    padding: 2px 7px;
+    font-size: 8.5pt;
+    font-weight: 600;
+}
+QDialog {
+    background-color: #1c1c1c;
+}
+QFrame#DialogPlate {
+    background-color: #222222;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+}
+QFrame#Toast {
+    background-color: #3a2e14;
+    border: 1px solid rgba(255, 193, 7, 0.25);
+    border-radius: 10px;
+}
+QFrame#FormSection {
+    background-color: #242424;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 10px;
+}
+QLabel#FieldLabel {
+    color: rgba(232, 232, 232, 0.55);
+    font-size: 9pt;
+}
+QLabel#FieldHint {
+    color: rgba(232, 232, 232, 0.45);
+    font-size: 8.5pt;
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+    margin: 0;
+}
+QScrollBar::handle:vertical {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 5px;
+    min-height: 30px;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}
+"""
+
+
+class Theme(QObject):
+    changed = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.accent = DEFAULT_ACCENT
+        self.stylesheet = ""
+        try:
+            self.accent = _accent(appearance.current(include_gtk=False).accent)
+        except Exception:  # noqa: BLE001 - no session is a valid startup
+            self.accent = DEFAULT_ACCENT
+        self.apply(self.accent)
+
+    def apply(self, value: str | None = None) -> None:
+        self.accent = _accent(value or self.accent)
+        accent_fg = _foreground(self.accent)
+        self.stylesheet = TEMPLATE % {
+            "accent": self.accent,
+            "accent_fg": accent_fg,
+            "accent_bright": _bright(self.accent),
+            "accent_soft": _rgba(self.accent, 0.65),
+            "accent_faint": _rgba(self.accent, 0.18),
+            "accent_soft_rgba": _rgba(self.accent, 0.22),
+        }
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(self.stylesheet)
+            palette = app.palette()
+            palette.setColor(QPalette.Highlight, QColor(self.accent))
+            palette.setColor(QPalette.HighlightedText, QColor(accent_fg))
+            app.setPalette(palette)
+        self.changed.emit(self.accent)

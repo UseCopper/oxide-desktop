@@ -142,8 +142,8 @@ def _gnome_wallpaper() -> str | None:
     return None
 
 
-def current() -> Appearance:
-    settings = _gtk_settings()
+def current(*, include_gtk: bool = True) -> Appearance:
+    settings = _gtk_settings() if include_gtk else None
     theme = ""
     icons = ""
     dark = False

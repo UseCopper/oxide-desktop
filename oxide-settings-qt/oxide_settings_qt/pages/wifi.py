@@ -1,0 +1,256 @@
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import QLineEdit, QPushButton
+
+from oxide_settings import network
+
+from .. import widgets
+from ..tasks import run_async
+from .base import Page
+
+SCAN_INTERVAL = 6000
+SECURITY_LABELS = {
+    "open": "Open",
+    "owe": "Enhanced open",
+    "wpa-psk": "WPA2",
+    "sae": "WPA3",
+    "wpa-eap": "Enterprise",
+    "wep": "WEP",
+}
+
+
+def security_label(security: str) -> str:
+    return SECURITY_LABELS.get(security, security.title())
+
+
+class WifiPage(Page):
+    def __init__(self) -> None:
+        super().__init__(
+            "Wi-Fi",
+            "wifi",
+            keywords=("wifi", "wireless", "network", "internet", "ssid", "radio"),
+        )
+        self._busy = False
+        self.airplane_group = widgets.Group("Airplane Mode")
+        self.airplane = widgets.SwitchRow(
+            "Airplane Mode",
+            "Disables Wi-Fi, Bluetooth and mobile broadband.",
+            "wifi",
+        )
+        self.airplane.connect_toggled(self._airplane_toggled)
+        self.airplane_group.add(self.airplane)
+        self.add(self.airplane_group)
+
+        wireless = widgets.Group("Wireless")
+        self.wifi = widgets.SwitchRow("Wi-Fi", "Reading the radio…", "wifi")
+        self.wifi.connect_toggled(self._wifi_toggled)
+        wireless.add(self.wifi)
+        self.add(wireless)
+
+        self.networks = widgets.Group("Networks")
+        self.add(self.networks)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(SCAN_INTERVAL)
+        self.timer.timeout.connect(self._scan)
+
+    def on_shown(self) -> None:
+        self.reload()
+        self.timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def reload(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.load(
+            lambda: (
+                network.wifi_enabled(),
+                network.wifi_networks(),
+                network.airplane_mode(),
+            ),
+            self._loaded,
+            self._failed,
+        )
+
+    def _scan(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+
+        def scan():
+            network.scan()
+            time.sleep(1.2)
+            return (
+                network.wifi_enabled(),
+                network.wifi_networks(),
+                network.airplane_mode(),
+            )
+
+        run_async(scan, self._loaded, self._failed)
+
+    def _loaded(self, result) -> None:
+        self._busy = False
+        enabled, networks, airplane = result
+        self.networks.setVisible(True)
+        self.airplane_group.setVisible(airplane is not None)
+        if airplane is not None:
+            self.airplane.set_active(airplane)
+        self.wifi.set_active(enabled)
+        connected = next((found.ssid for found in networks if found.active), None)
+        if not enabled:
+            subtitle = "Off"
+        elif connected:
+            subtitle = f"Connected to {connected}"
+        elif networks:
+            subtitle = f"{len(networks)} in range"
+        else:
+            subtitle = "No networks in range"
+        self.wifi.set_subtitle(subtitle)
+
+        self.networks.clear()
+        if not networks:
+            self.networks.add(widgets.EmptyState("No networks in range", "wifi"))
+            return
+        for found in networks:
+            row = widgets.Row(
+                found.ssid,
+                f"{found.strength}% · {security_label(found.security)}",
+                "wifi",
+            )
+            if found.active:
+                row.add_suffix(widgets.Badge("Connected", "accent"))
+                button = self._button("Disconnect", lambda f=found: self._disconnect(f))
+            else:
+                if not found.secure:
+                    row.add_suffix(widgets.Badge("Open", "warning"))
+                button = self._button("Connect", lambda f=found: self._connect(f))
+            row.add_suffix(button)
+            if found.active:
+                row.add_suffix(
+                    self._button(
+                        "Forget", lambda f=found: self._forget(f), destructive=True
+                    )
+                )
+            row.set_action(button)
+            self.networks.add(row)
+
+    def _failed(self, err: BaseException) -> None:
+        self._busy = False
+        self.networks.clear()
+        self.networks.setVisible(False)
+        self.wifi.set_subtitle("Wi-Fi is unavailable")
+        self.show_error(err)
+
+    @staticmethod
+    def _button(label: str, action, destructive: bool = False) -> QPushButton:
+        button = QPushButton(label)
+        button.setProperty("flat", True)
+        if destructive:
+            button.setProperty("kind", "destructive")
+        button.clicked.connect(lambda: action())
+        return button
+
+    def _wifi_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
+        run_async(
+            lambda: network.set_wifi_enabled(enabled),
+            lambda _result: self.reload(),
+            self._wifi_failed,
+        )
+
+    def _wifi_failed(self, err: BaseException) -> None:
+        self.show_error(err)
+        self.reload()
+
+    def _airplane_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
+        run_async(
+            lambda: network.set_airplane_mode(enabled),
+            lambda _result: self.reload(),
+            self._wifi_failed,
+        )
+
+    def _forget(self, found: network.WifiNetwork) -> None:
+        dialog = widgets.Dialog(
+            f"Forget {found.ssid}?",
+            "The saved network will be removed. You can join it again later.",
+            self.window(),
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("forget", "Forget", "destructive")
+        dialog.set_default_response("cancel")
+        dialog.response.connect(
+            lambda response: self._forget_answer(found, response)
+        )
+        dialog.present()
+
+    def _forget_answer(self, found: network.WifiNetwork, response: str) -> None:
+        if response == "forget":
+            run_async(
+                lambda: network.forget(found.ssid),
+                lambda _result: self.reload(),
+                self._wifi_failed,
+            )
+
+    def _connect(self, found: network.WifiNetwork) -> None:
+        if not found.supported:
+            dialog = widgets.Dialog(
+                f"Cannot join {found.ssid}",
+                (
+                    "Enterprise Wi-Fi needs a username, certificate and EAP method, "
+                    "and WEP networks are not supported."
+                    if found.security == "wpa-eap"
+                    else "This settings app cannot configure WEP networks."
+                ),
+                self.window(),
+            )
+            dialog.add_response("close", "Close")
+            dialog.set_default_response("close")
+            dialog.present()
+            return
+        if not found.needs_password:
+            self._join(found, None)
+            return
+
+        dialog = widgets.Dialog(
+            f"Connect to {found.ssid}", "", self.window()
+        )
+        entry = QLineEdit()
+        entry.setEchoMode(QLineEdit.Password)
+        entry.setPlaceholderText("Password")
+        dialog.add(entry)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("connect", "Connect", "suggested")
+        dialog.set_default_response("connect")
+
+        def answered(response: str) -> None:
+            if response == "connect":
+                self._join(found, entry.text())
+
+        dialog.response.connect(answered)
+        entry.returnPressed.connect(lambda: dialog._respond("connect"))
+        dialog.present()
+        entry.setFocus()
+
+    def _join(self, found: network.WifiNetwork, password: str | None) -> None:
+        run_async(
+            lambda: network.connect_wifi(found.ssid, password),
+            lambda _active: self.reload(),
+            self._join_failed,
+        )
+
+    def _join_failed(self, err: BaseException) -> None:
+        self.show_error(err)
+        self.reload()
+
+    def _disconnect(self, found: network.WifiNetwork) -> None:
+        run_async(
+            lambda: network.disconnect(found.device),
+            lambda _result: self.reload(),
+            self._join_failed,
+        )
