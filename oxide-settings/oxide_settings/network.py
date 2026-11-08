@@ -330,3 +330,64 @@ def connect_wifi(ssid: str, password: str | None = None) -> str:
 def disconnect(device_path: str) -> None:
     connection = _bus()
     dbus.call(connection, NM, device_path, DEVICE, "Disconnect", None, ())
+
+
+SETTINGS = "org.freedesktop.NetworkManager.Settings"
+SETTINGS_PATH = "/org/freedesktop/NetworkManager/Settings"
+CONNECTION = "org.freedesktop.NetworkManager.Settings.Connection"
+
+
+def forget(ssid: str) -> None:
+    """Delete the saved profile whose connection id is `ssid`."""
+    connection = _bus()
+    paths = dbus.get_property(connection, NM, SETTINGS_PATH, SETTINGS, "Connections") or []
+    for path in paths:
+        try:
+            settings = dbus.call(
+                connection,
+                NM,
+                path,
+                CONNECTION,
+                "GetSettings",
+                None,
+                "(a{sa{sv}})",
+            ).unpack()[0]
+        except dbus.DBusError:
+            continue
+        identifier = settings.get("connection", {}).get("id")
+        if identifier == ssid:
+            dbus.call(connection, NM, path, CONNECTION, "Delete", None, ())
+            return
+    raise RuntimeError(f"There is no saved profile for {ssid!r}.")
+
+
+def airplane_mode() -> bool | None:
+    """Whether every radio is soft-blocked, or `None` when there are none."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["rfkill", "list"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return None
+    if not result.stdout.strip():
+        return None
+    return "Soft blocked: yes" in result.stdout
+
+
+def set_airplane_mode(enabled: bool) -> None:
+    import subprocess
+
+    result = subprocess.run(
+        ["rfkill", "block" if enabled else "unblock", "all"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        message = result.stderr.strip() or result.stdout.strip()
+        raise RuntimeError(message or "rfkill refused the change.")

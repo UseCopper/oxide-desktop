@@ -34,6 +34,12 @@ session through winit or X11, and handles both server-side and client-side decor
 - Sound effects: notification and XDG `bell` sounds, UPower battery warnings, and USB
   device insert/remove.
 
+**The settings app.** A plain GTK4 system settings window (no libadwaita) in
+`oxide-settings-gui/`, over the Python model and CLI in `oxide-settings/`. It
+covers appearance, Wi-Fi, Ethernet, Bluetooth, local accounts, graphics drivers
+and system information. See [`oxide-settings-gui/README.md`](oxide-settings-gui/README.md)
+for how to run it.
+
 ## Building
 
 Rust 1.85 or newer (the workspace is edition 2024), a C toolchain, `pkg-config`, GTK4 and

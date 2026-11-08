@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oxide-settings-gui"
-version = "0.1.0"
-description = "The system settings app for Oxide (GTK4 + libadwaita)"
+version = "0.2.0"
+description = "The system settings app for Oxide (GTK4)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "GPL-3.0-only" }
@@ -22,4 +22,4 @@ oxide-settings-gui = "oxide_settings_gui.app:main"
 packages = ["oxide_settings_gui", "oxide_settings_gui.pages"]
 
 [tool.setuptools.package-data]
-oxide_settings_gui = ["style.css"]
+oxide_settings_gui = ["style.css", "material-icons/*.svg", "material-icons/*.md"]

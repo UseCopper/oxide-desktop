@@ -27,6 +27,51 @@ use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use crate::panel_proto;
 
 pub(crate) const PANEL_HEIGHT: i32 = 40;
+
+/// The edge the bar is on, as the settings file said when this panel started.
+///
+/// Cached: the menu animations ask for it every frame. A change to the file
+/// quits the panel and the compositor starts a new one on the new edge.
+fn panel_position() -> crate::settings::PanelPosition {
+    static POSITION: std::sync::OnceLock<crate::settings::PanelPosition> =
+        std::sync::OnceLock::new();
+    *POSITION.get_or_init(crate::settings::panel_position)
+}
+
+/// Put a panel surface against the bar's edge, with `gap` between it and that
+/// edge. The layer surface keeps the other vertical edge unanchored.
+fn anchor_vertical<W: IsA<gtk4::Window>>(window: &W, gap: i32) {
+    match panel_position() {
+        crate::settings::PanelPosition::Top => {
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Bottom, false);
+            window.set_margin(Edge::Top, gap);
+            window.set_margin(Edge::Bottom, 0);
+        }
+        crate::settings::PanelPosition::Bottom => {
+            window.set_anchor(Edge::Top, false);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_margin(Edge::Top, 0);
+            window.set_margin(Edge::Bottom, gap);
+        }
+    }
+}
+
+/// Set the vertical margin on whichever edge the bar is on. Used by the menu
+/// slides, so the same numbers move away from the bar on both edges.
+fn set_vertical_margin<W: IsA<gtk4::Window>>(window: &W, value: i32) {
+    match panel_position() {
+        crate::settings::PanelPosition::Top => {
+            window.set_margin(Edge::Top, value);
+            window.set_margin(Edge::Bottom, 0);
+        }
+        crate::settings::PanelPosition::Bottom => {
+            window.set_margin(Edge::Top, 0);
+            window.set_margin(Edge::Bottom, value);
+        }
+    }
+}
+
 /// Each app is a 1:1 square.
 const SQUARE_SIZE: i32 = 36;
 /// The gap between one square and the next: the row box's own spacing.
@@ -968,9 +1013,8 @@ fn build_menu(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> Rc<
     window.set_monitor(Some(monitor));
     // Anchored to the top-left corner, then moved by margins to sit under the
     // icon that opened it.
-    window.set_anchor(Edge::Top, true);
+    anchor_vertical(&window, PANEL_HEIGHT);
     window.set_anchor(Edge::Left, true);
-    window.set_margin(Edge::Top, PANEL_HEIGHT);
     // Reserve nothing: a menu overlays the windows behind it rather than pushing
     // them around.
     window.set_exclusive_zone(-1);
@@ -2765,13 +2809,13 @@ fn animate_surface(
         // leaves with gathering speed rather than bolting and then drifting.
         let eased = if showing { ease_out(t) } else { ease_in(t) };
         window.set_opacity(from_opacity + (to_opacity - from_opacity) * eased);
-        window.set_margin(Edge::Top, from_top + ((to_top - from_top) as f64 * eased) as i32);
+        set_vertical_margin(&window, from_top + ((to_top - from_top) as f64 * eased) as i32);
         if t < 1.0 {
             return glib::ControlFlow::Continue;
         }
         // Land exactly on the ends, so no rounding residue is left behind.
         window.set_opacity(to_opacity);
-        window.set_margin(Edge::Top, to_top);
+        set_vertical_margin(&window, to_top);
         if !showing {
             window.set_visible(false);
         }
@@ -2867,9 +2911,8 @@ fn build_context_menu(app: &Application, monitor: &gdk::Monitor, stream: Channel
     // shield's.
     window.set_layer(Layer::Top);
     window.set_monitor(Some(monitor));
-    window.set_anchor(Edge::Top, true);
+    anchor_vertical(&window, PANEL_HEIGHT);
     window.set_anchor(Edge::Left, true);
-    window.set_margin(Edge::Top, PANEL_HEIGHT);
     window.set_exclusive_zone(-1);
     window.set_opacity(0.0);
 
@@ -2878,10 +2921,13 @@ fn build_context_menu(app: &Application, monitor: &gdk::Monitor, stream: Channel
     // theme, hover states and ellipsising for nothing.
     let rows = GtkBox::new(Orientation::Vertical, 2);
     rows.add_css_class("context-rows");
-    // Pushed below the gap strip, which the window's top then covers: the gap
-    // belongs to the menu, so a pointer resting in it counts as being on the menu
-    // and does not close it on the way across.
-    rows.set_margin_top(MENU_GAP);
+    // Pushed away from the bar by the gap strip, which the window's edge then
+    // covers: the gap belongs to the menu, so a pointer resting in it counts as
+    // being on the menu and does not close it on the way across.
+    match panel_position() {
+        crate::settings::PanelPosition::Top => rows.set_margin_top(MENU_GAP),
+        crate::settings::PanelPosition::Bottom => rows.set_margin_bottom(MENU_GAP),
+    }
     window.set_child(Some(&rows));
 
     // Kept out of the struct, which takes the original by move: attaching the
@@ -3226,9 +3272,10 @@ fn context_ease(
         context
             .window
             .set_margin(Edge::Left, ease_margin(from_left, to_left, moved));
-        context
-            .window
-            .set_margin(Edge::Top, ease_margin(from_top, to_top, moved));
+        set_vertical_margin(
+            &context.window,
+            ease_margin(from_top, to_top, moved),
+        );
         if t < 1.0 {
             return glib::ControlFlow::Continue;
         }
@@ -3237,7 +3284,7 @@ fn context_ease(
         context.window.set_size_request(width.max(1), -1);
         context.window.set_default_size(width.max(1), -1);
         context.window.set_margin(Edge::Left, to_left);
-        context.window.set_margin(Edge::Top, to_top);
+        set_vertical_margin(&context.window, to_top);
         glib::ControlFlow::Break
     });
     token
@@ -3501,9 +3548,8 @@ fn build_launcher(
     window.set_namespace(Some("oxide-panel-launcher"));
     window.set_layer(Layer::Top);
     window.set_monitor(Some(monitor));
-    window.set_anchor(Edge::Top, true);
+    anchor_vertical(&window, PANEL_HEIGHT + LAUNCHER_GAP);
     window.set_anchor(Edge::Left, true);
-    window.set_margin(Edge::Top, PANEL_HEIGHT + LAUNCHER_GAP);
     // The same margin the bar's own squares have, so the menu starts where the
     // square that opened it starts.
     window.set_margin(Edge::Left, 10);
@@ -5243,7 +5289,7 @@ fn launcher_open(launcher: &Rc<Launcher>) {
     // The menu arrives from under the bar, the way the other one does, so it is
     // mapped at the start of the slide rather than at the end of it.
     let resting = PANEL_HEIGHT + LAUNCHER_GAP;
-    launcher.window.set_margin(Edge::Top, resting - MENU_SLIDE);
+    set_vertical_margin(&launcher.window, resting - MENU_SLIDE);
     launcher.window.set_opacity(0.0);
     launcher.shown.set(true);
     launcher.closing.set(false);
@@ -5328,15 +5374,13 @@ fn launcher_ease(
         owned
             .window
             .set_opacity(from_opacity + (to_opacity - from_opacity) * faded);
-        owned
-            .window
-            .set_margin(Edge::Top, ease_margin(from_top, to_top, moved));
+        set_vertical_margin(&owned.window, ease_margin(from_top, to_top, moved));
         if t < 1.0 {
             return glib::ControlFlow::Continue;
         }
         // Land exactly on the ends, so no rounding residue is left behind.
         owned.window.set_opacity(to_opacity);
-        owned.window.set_margin(Edge::Top, to_top);
+        set_vertical_margin(&owned.window, to_top);
         glib::ControlFlow::Break
     });
     token
@@ -6480,6 +6524,10 @@ window.panel-window {{
 .panel.dropping {{
     transform: translate(0, -{panel_height}px);
 }}
+/* A bottom bar starts a bar-height below its own bottom edge. */
+.panel.bottom.dropping {{
+    transform: translate(0, {panel_height}px);
+}}
 .panel label {{
     color: #e8e8e8;
     font-weight: 500;
@@ -7181,6 +7229,46 @@ fn connect_panel() -> Option<Rc<UnixStream>> {
     Some(Rc::new(stream))
 }
 
+/// Quit the panel when `panel-position` changes. The compositor respawns the
+/// panel, and the next start builds every surface on the new edge. Moving the
+/// live layer surfaces would leave the menus' measured positions and slide
+/// directions from the old edge.
+fn watch_panel_position(app: &Application) {
+    let Some(path) = crate::settings::path() else {
+        return;
+    };
+    // Watch the directory, not the file: the settings writer replaces the file
+    // with a rename, and a file monitor would be watching the inode that went
+    // away. It also catches the first time the file is created.
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    // The settings writer creates this too, but the panel may start first.
+    let _ = std::fs::create_dir_all(parent);
+    let directory = gio::File::for_path(parent);
+    let Ok(monitor) =
+        directory.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
+    else {
+        return;
+    };
+    let current = Rc::new(Cell::new(crate::settings::panel_position()));
+    let leaving = Rc::new(Cell::new(false));
+    let app = app.clone();
+    monitor.connect_changed(move |_monitor, _file, _other, _event| {
+        if leaving.get() {
+            return;
+        }
+        let position = crate::settings::panel_position();
+        if position != current.get() {
+            leaving.set(true);
+            app.quit();
+        }
+    });
+    // The monitor has to outlive this function; the panel process owns it for
+    // its whole life anyway.
+    std::mem::forget(monitor);
+}
+
 fn build_ui(app: &Application, socket: Option<Rc<UnixStream>>) {
     if !gtk4_layer_shell::is_supported() {
         eprintln!("oxide-desktop panel: compositor does not support wlr-layer-shell");
@@ -7188,6 +7276,7 @@ fn build_ui(app: &Application, socket: Option<Rc<UnixStream>>) {
     }
 
     install_css();
+    watch_panel_position(app);
     crate::sound::start();
 
     let Some(monitor) = gdk::Display::default().and_then(|display| {
@@ -7289,14 +7378,17 @@ fn build_bar_window(app: &Application, monitor: &gdk::Monitor) -> (ApplicationWi
     window.set_namespace(Some("oxide-panel"));
     window.set_layer(Layer::Top);
     window.set_monitor(Some(monitor));
-    for edge in [Edge::Top, Edge::Left, Edge::Right] {
-        window.set_anchor(edge, true);
-    }
+    anchor_vertical(&window, 0);
+    window.set_anchor(Edge::Left, true);
+    window.set_anchor(Edge::Right, true);
     // Reserve space so maximized windows stop below the bar.
     window.set_exclusive_zone(PANEL_HEIGHT);
 
     let row = GtkBox::new(Orientation::Horizontal, 8);
     row.add_css_class("panel");
+    if panel_position() == crate::settings::PanelPosition::Bottom {
+        row.add_css_class("bottom");
+    }
     row.set_size_request(-1, PANEL_HEIGHT);
 
     let tasks = GtkBox::new(Orientation::Horizontal, TASK_GAP);

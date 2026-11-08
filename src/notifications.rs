@@ -143,9 +143,17 @@ pub fn install(app: &gtk4::Application, monitor: &gdk::Monitor) {
     window.set_namespace(Some("oxide-notifications"));
     window.set_layer(Layer::Top);
     window.set_monitor(Some(monitor));
-    window.set_anchor(Edge::Top, true);
     window.set_anchor(Edge::Right, true);
-    window.set_margin(Edge::Top, PANEL_HEIGHT + MARGIN);
+    match crate::settings::panel_position() {
+        crate::settings::PanelPosition::Top => {
+            window.set_anchor(Edge::Top, true);
+            window.set_margin(Edge::Top, PANEL_HEIGHT + MARGIN);
+        }
+        crate::settings::PanelPosition::Bottom => {
+            window.set_anchor(Edge::Bottom, true);
+            window.set_margin(Edge::Bottom, PANEL_HEIGHT + MARGIN);
+        }
+    }
     window.set_margin(Edge::Right, MARGIN);
     window.set_exclusive_zone(-1);
     // Not a surface to type at: the cards are read, and clicked.

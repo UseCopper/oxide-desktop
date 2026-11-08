@@ -1,1 +1,1 @@
-"""The pages, one module each."""
+"""Settings pages."""

@@ -16,7 +16,7 @@ use smithay::{
     utils::{IsAlive, Logical, Point, Serial, Size, SERIAL_COUNTER as SCOUNTER},
     wayland::{
         compositor::with_states,
-        shell::xdg::{SurfaceCachedState, ToplevelCachedState},
+        shell::xdg::SurfaceCachedState,
     },
 };
 #[cfg(feature = "xwayland")]
@@ -453,17 +453,10 @@ pub struct ResizeData {
     pub initial_window_location: Point<i32, Logical>,
     /// The initial window size (geometry width and height).
     pub initial_window_size: Size<i32, Logical>,
-    /// Latest intended content size. Requested-only state: it drives configure
-    /// requests and anchor math, never the rendered geometry.
+    /// Latest intended content size, and the size the frame is drawn at.
     pub last_window_size: Size<i32, Logical>,
-    /// Committed content size captured on the last client commit. This is the
-    /// only size the display/decoration is allowed to use while resizing.
-    pub committed_size: Size<i32, Logical>,
     /// Size carried by the most recently sent configure.
     pub last_sent_size: Size<i32, Logical>,
-    /// Serial of the most recently sent configure that the client has not yet
-    /// committed. While `Some`, no further size request may be sent.
-    pub outstanding: Option<Serial>,
 }
 
 impl ResizeData {
@@ -479,9 +472,7 @@ impl ResizeData {
             initial_window_location,
             initial_window_size,
             last_window_size: initial_window_size,
-            committed_size: initial_window_size,
             last_sent_size: initial_window_size,
-            outstanding: None,
         }
     }
 }
@@ -546,13 +537,13 @@ fn resize_target_location(
     location
 }
 
-/// Advance the serialized resize pipeline.
+/// Advance the resize pipeline.
 ///
-/// If the outstanding configure has been committed and the latest intended size
-/// differs from the last sent size, send the next configure immediately. At most
-/// one resize request is in flight. Safe to call both from the grab's frame
-/// callback and from the toplevel commit handler, which is what lets the resize
-/// keep advancing after the pointer has stopped.
+/// Send the latest intended size when it differs from the last sent size.
+/// Configures are not serialized on the client's ack: waiting for it made the
+/// resize stutter, and a client that is slow to answer let the frame fall a
+/// step behind the pointer. One configure per input frame is enough; the
+/// client coalesces them.
 pub fn advance_resize_configure(window: &WindowElement, space: &mut Space<WindowElement>) {
     let Some(surface) = window.wl_surface() else {
         return;
@@ -565,20 +556,6 @@ pub fn advance_resize_configure(window: &WindowElement, space: &mut Space<Window
         let ResizeState::Resizing(resize) = &mut data.resize_state else {
             return None;
         };
-
-        if let Some(serial) = resize.outstanding {
-            let committed = states
-                .cached_state
-                .get::<ToplevelCachedState>()
-                .current()
-                .last_acked
-                .as_ref()
-                .is_some_and(|configure| configure.serial.is_no_older_than(&serial));
-            if !committed {
-                return None;
-            }
-            resize.outstanding = None;
-        }
 
         if resize.last_window_size == resize.last_sent_size {
             return None;
@@ -596,16 +573,15 @@ pub fn advance_resize_configure(window: &WindowElement, space: &mut Space<Window
         return;
     };
 
-    let sent = match window.0.underlying_surface() {
+    match window.0.underlying_surface() {
         WindowSurface::Wayland(toplevel) => {
             toplevel.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Resizing);
                 state.size = Some(size);
             });
-            match toplevel.send_pending_configure() {
-                Some(serial) => Some(serial),
+            if toplevel.send_pending_configure().is_none() {
                 // No pending change was sent; retry on the next advance.
-                None => return,
+                return;
             }
         }
         #[cfg(feature = "xwayland")]
@@ -624,16 +600,12 @@ pub fn advance_resize_configure(window: &WindowElement, space: &mut Space<Window
             {
                 return;
             }
-            None
         }
-    };
+    }
 
-    // Record the newly outstanding configure so the next call waits for its
-    // commit (Wayland) before sending anything else.
     with_states(&surface, |states| {
         if let Some(data) = states.data_map.get::<RefCell<SurfaceData>>() {
             if let ResizeState::Resizing(resize) = &mut data.borrow_mut().resize_state {
-                resize.outstanding = sent;
                 resize.last_sent_size = size;
             }
         }
@@ -889,6 +861,19 @@ impl ResizeGrabState {
         width = width.max(min_width).min(max_width);
         height = height.max(min_height).min(max_height);
 
+        // Keep the edge opposite the hand fixed while the dragged edge follows
+        // the pointer. Doing this here, rather than waiting for the client's
+        // commit, is what stops a left/top resize from jumping to a different
+        // place a frame later.
+        let location = resize_target_location(
+            self.edges,
+            self.initial_window_location,
+            self.initial_window_size,
+            (width, height).into(),
+            self.initial_window_location,
+        );
+        data.space.relocate_element(&self.window, location);
+
         // If this window is snapped, move the group dividers to match the
         // intended size so siblings re-flow with it.
         if let Some(area) = self.snap_area {
@@ -921,6 +906,17 @@ impl ResizeGrabState {
             return;
         };
 
+        // Settle the anchored edge now; the frame already shows this size, and
+        // the client's final commit only has to catch up with it.
+        let location = resize_target_location(
+            self.edges,
+            self.initial_window_location,
+            self.initial_window_size,
+            size,
+            self.initial_window_location,
+        );
+        data.space.relocate_element(&self.window, location);
+
         match self.window.0.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 toplevel.with_pending_state(|state| {
@@ -928,10 +924,6 @@ impl ResizeGrabState {
                     state.size = Some(size);
                 });
                 let configure_serial = toplevel.send_pending_configure().unwrap_or(serial);
-
-                // Do not move the window here. The anchor location is applied by
-                // `handle_toplevel_commit` when the client commits the final
-                // size, so the displayed frame never leads the client buffer.
 
                 with_states(&surface, |states| {
                     if let Some(data) = states.data_map.get::<RefCell<SurfaceData>>() {
@@ -991,8 +983,12 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerResiz
     ) {
         // While the grab is active, no client has pointer focus.
         handle.motion(data, None, event);
-        // Only remember the pointer; the resize is processed once per frame.
+        // Advance on the motion itself, like anvil: waiting for the frame
+        // callback made the frame follow the pointer a beat late.
         self.resize.update_pointer(event.location);
+        if !self.resize.on_frame(data) {
+            handle.unset_grab(self, data, event.serial, event.time, true);
+        }
     }
 
     fn relative_motion(
@@ -1166,6 +1162,9 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchResizeSur
         }
         handle.motion(data, None, event);
         self.resize.update_pointer(event.location);
+        if !self.resize.on_frame(data) {
+            handle.unset_grab(self, data);
+        }
     }
 
     fn frame(

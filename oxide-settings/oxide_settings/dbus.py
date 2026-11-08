@@ -71,7 +71,7 @@ def call(
             method,
             parameters,
             reply_type,
-            Gio.DBusCallFlags.NONE,
+            Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
             timeout,
             None,
         )

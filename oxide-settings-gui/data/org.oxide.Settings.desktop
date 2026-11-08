@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=System Settings
+Name=Oxide Settings
 GenericName=System Settings
 Comment=Manage this machine and Oxide Desktop
 Exec=oxide-settings-gui

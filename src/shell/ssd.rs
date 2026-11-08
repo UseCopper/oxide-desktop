@@ -92,6 +92,10 @@ pub struct WindowState {
     /// commit that finally has one. X11 clients have their geometry before they
     /// map and never see this.
     pub center_when_sized: bool,
+    /// The rectangle to centre in once the size arrives. `None` means the work
+    /// area under the window; a transient dialog carries its parent's geometry
+    /// so it lands in the middle of the window that opened it.
+    pub center_area: Option<Rectangle<i32, Logical>>,
     /// The [`content_generation`](Self::content_generation) the panel's current
     /// preview was rendered from, if any. A request matching it is answered with
     /// nothing, leaving the panel to keep showing the image it has.
@@ -1254,6 +1258,7 @@ impl WindowElement {
                 panel_id: None,
                 content_generation: 0,
                 center_when_sized: false,
+                center_area: None,
                 previewed_generation: None,
                 header_bar: HeaderBar {
                     pointer_loc: None,
@@ -1574,26 +1579,24 @@ impl WindowElement {
 
     /// The content size that should be displayed.
     ///
-    /// During an interactive resize this is the snapshot captured by the last
-    /// commit that produced the displayed buffer, never the requested size. The
-    /// pointer only drives configure requests; it can never advance what is
-    /// drawn. This keeps the SSD frame and the client buffer as one visual
-    /// state.
+    /// During an interactive resize this is the size the hand is asking for,
+    /// applied immediately: waiting for the client's commit made the frame lag
+    /// behind the pointer and settle a step behind the release. The client
+    /// buffer catches up on its own commits.
     pub fn resize_content_size(&self) -> Size<i32, Logical> {
         // A ghost has no live surface to query.
         if let Some(size) = self.ghost_size() {
             return size;
         }
-        if let Some(size) = self.resize_committed_size() {
+        if let Some(size) = self.resize_intended_size() {
             return size;
         }
         self.committed_content_size()
     }
 
-    fn resize_committed_size(&self) -> Option<Size<i32, Logical>> {
-        // Only Wayland toplevels commit through `handle_toplevel_commit`, where
-        // the snapshot is captured. X11 has no such hook, so keep using its live
-        // surface extent.
+    fn resize_intended_size(&self) -> Option<Size<i32, Logical>> {
+        // Only Wayland toplevels carry the resize state. X11 has no such hook,
+        // so keep using its live surface extent.
         #[cfg(feature = "xwayland")]
         if matches!(self.0.underlying_surface(), WindowSurface::X11(_)) {
             return None;
@@ -1605,7 +1608,7 @@ impl WindowElement {
             match &data.resize_state {
                 ResizeState::Resizing(resize)
                 | ResizeState::WaitingForFinalAck(resize, _)
-                | ResizeState::WaitingForCommit(resize) => Some(resize.committed_size),
+                | ResizeState::WaitingForCommit(resize) => Some(resize.last_window_size),
                 ResizeState::NotResizing => None,
             }
         })
@@ -1823,7 +1826,7 @@ impl<B: Backend> AnvilState<B> {
             pointer_location,
         );
         resize.set_snap_area(snap_area);
-        let grab = PointerResizeSurfaceGrab {
+        let mut grab = PointerResizeSurfaceGrab {
             start_data: PointerGrabStartData {
                 focus: None,
                 button,
@@ -1837,10 +1840,25 @@ impl<B: Backend> AnvilState<B> {
         let cursor = CursorImageStatus::Named(resize_cursor(edges));
         let seat = self.seat.clone();
         self.handle.insert_idle(move |data| {
-            if let Some(pointer) = seat.get_pointer() {
-                pointer.set_grab(data, grab, serial, Focus::Clear);
-                data.cursor_status = cursor;
+            let Some(pointer) = seat.get_pointer() else {
+                return;
+            };
+            // The idle is a frame away, and a quick flick can press and release
+            // before it runs. Installing the grab with the button already up
+            // would leave it live: the next pointer motion — even hovering back
+            // onto the window — would drive a resize the hand never asked for.
+            // Settle the resize at the place the release happened instead.
+            if !data.pointer_pressed.contains(&button) {
+                if let Some(location) = data.pointer_released_at {
+                    grab.resize.update_pointer(location);
+                }
+                if grab.resize.on_frame(data) {
+                    grab.resize.finish(data, serial);
+                }
+                return;
             }
+            pointer.set_grab(data, grab, serial, Focus::Clear);
+            data.cursor_status = cursor;
         });
     }
 

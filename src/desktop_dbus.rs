@@ -38,6 +38,7 @@ const INTERFACE: &str = "org.oxide.Desktop";
 pub enum Change {
     Accent(String),
     Wallpaper { path: PathBuf, mode: WallpaperMode },
+    KeyboardLayout(String),
 }
 
 const INTROSPECTION: &str = r#"
@@ -50,6 +51,10 @@ const INTROSPECTION: &str = r#"
     <method name="ChangeWallpaper">
       <arg type="s" direction="in" name="path"/>
       <arg type="s" direction="in" name="mode"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <method name="ChangeKeyboardLayout">
+      <arg type="s" direction="in" name="layout"/>
       <arg type="b" direction="out" name="accepted"/>
     </method>
     <method name="GetAppearance">
@@ -152,6 +157,16 @@ fn handle(
                 announce(&connection, state);
             }
         }
+        "ChangeKeyboardLayout" => {
+            let accepted = match parameters.get::<(String,)>() {
+                Some((layout,)) if !layout.trim().is_empty() => {
+                    let _ = sender.send(Change::KeyboardLayout(layout.trim().to_string()));
+                    true
+                }
+                _ => false,
+            };
+            invocation.return_value(Some(&(accepted,).to_variant()));
+        }
         "ChangeWallpaper" => {
             let accepted = match parameters.get::<(String, String)>() {
                 Some((path, mode)) => {
@@ -245,6 +260,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let cap = largest_output(&self.space);
                 crate::background::set(path, mode, cap);
             }
+            Change::KeyboardLayout(layout) => {
+                settings::save_keyboard_layout(&layout);
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    let config = smithay::input::keyboard::XkbConfig {
+                        layout: &layout,
+                        ..Default::default()
+                    };
+                    if let Err(err) = keyboard.set_xkb_config(self, config) {
+                        tracing::warn!(%err, "desktop: could not apply the keyboard layout");
+                    }
+                }
+            }
         }
     }
 }
@@ -273,7 +300,7 @@ mod tests {
     fn the_interface_declares_what_the_settings_app_calls() {
         let node = gio::DBusNodeInfo::for_xml(INTROSPECTION).expect("valid introspection");
         let interface = node.lookup_interface(INTERFACE).expect("the interface");
-        for method in ["ChangeAccent", "ChangeWallpaper", "GetAppearance"] {
+        for method in ["ChangeAccent", "ChangeWallpaper", "ChangeKeyboardLayout", "GetAppearance"] {
             assert!(
                 interface.lookup_method(method).is_some(),
                 "the interface does not declare {method}"

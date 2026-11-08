@@ -29,6 +29,31 @@ pub enum WallpaperMode {
     Center,
 }
 
+/// Which edge the panel bar sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelPosition {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl PanelPosition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+}
+
 impl WallpaperMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -99,6 +124,27 @@ pub fn read() -> Appearance {
         wallpaper: configured.or_else(legacy_wallpaper),
         mode,
     }
+}
+
+/// The keyboard layout the session should start with, if one was chosen.
+pub fn keyboard_layout() -> Option<String> {
+    read_values()
+        .get("keyboard-layout")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Remember a keyboard layout for the next session.
+pub fn save_keyboard_layout(layout: &str) -> bool {
+    write(&[("keyboard-layout", Some(layout))])
+}
+
+/// Which edge the panel bar should sit on.
+pub fn panel_position() -> PanelPosition {
+    read_values()
+        .get("panel-position")
+        .and_then(|value| PanelPosition::parse(value))
+        .unwrap_or_default()
 }
 
 /// The wallpaper locations that predate this file, kept so an existing

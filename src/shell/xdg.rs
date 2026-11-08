@@ -35,9 +35,9 @@ use crate::{
 
 use super::{
     SnapZone,
-    FullscreenSurface, PointerMoveSurfaceGrab, PointerResizeSurfaceGrab, ResizeData, ResizeEdge,
+    FullscreenSurface, PointerMoveSurfaceGrab, PointerResizeSurfaceGrab, ResizeData,
     ResizeGrabState, ResizeState, SurfaceData, WindowElement, advance_resize_configure,
-    centered_in, place_new_window, work_area_under,
+    centered_in, place_new_window, place_new_window_over_parent, work_area_under,
 };
 use super::ssd::{Decoration, DragAnchor, Restore, RestoreTarget};
 
@@ -135,13 +135,51 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         // the surface is not already configured
         let window = WindowElement(Window::new_wayland_window(surface.clone()));
         window.begin_open();
-        place_new_window(&mut self.space, self.pointer.current_location(), &window, true);
+        if let Some(ssd) = self.kde_modes.remove(surface.wl_surface()) {
+            window.set_ssd(ssd);
+        }
+        let parent = surface
+            .parent()
+            .and_then(|parent_surface| self.window_for_surface(&parent_surface));
+        if let Some(parent) = parent {
+            place_new_window_over_parent(&mut self.space, &parent, &window, true);
+        } else {
+            place_new_window(&mut self.space, self.pointer.current_location(), &window, true);
+        }
         // A new window is the thing the person just asked for, so it takes the
         // keyboard as it arrives.
         self.focus_window(&window);
     }
 
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        let Some(parent_surface) = surface.parent() else {
+            return;
+        };
+        let Some(parent) = self.window_for_surface(&parent_surface) else {
+            return;
+        };
+        let Some(area) = self.space.element_geometry(&parent) else {
+            return;
+        };
+        let size = window.geometry().size;
+        let content = window.committed_content_size();
+        if content.w > 0 && content.h > 0 {
+            let effective = if size.w > 0 && size.h > 0 { size } else { content };
+            let location = centered_in(area, effective);
+            self.space.relocate_element(&window, location);
+        } else {
+            window.with_state(|state| {
+                state.center_when_sized = true;
+                state.center_area = Some(area);
+            });
+        }
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.kde_modes.remove(surface.wl_surface());
         // The client is gone (or closing itself); play its close transition from
         // the cached frame.
         let window = self
@@ -363,12 +401,13 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
                 .find(|element| element.wl_surface().as_deref() == Some(&surface));
             if let Some(window) = window {
                 use xdg_decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
-                let is_ssd = configure
+                let decoration_is_ssd = configure
                     .state
                     .decoration_mode
-                    .map(|mode| mode == Mode::ServerSide)
-                    .unwrap_or(false);
-                window.set_ssd(is_ssd);
+                    .map(|mode| mode == Mode::ServerSide);
+                if let Some(is_ssd) = decoration_is_ssd {
+                    window.set_ssd(is_ssd);
+                }
 
                 // A fullscreen configure may have been sent before the client's
                 // decoration preference was known (clients often request
@@ -383,7 +422,7 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
                     && let Some(toplevel) = window.0.toplevel()
                 {
                     let area = super::output_work_area(&self.space, &output).unwrap_or(geometry);
-                    let desired = fullscreen_content_size(area.size, is_ssd);
+                    let desired = fullscreen_content_size(area.size, window.is_ssd());
                     if toplevel.with_pending_state(|state| state.size != Some(desired)) {
                         toplevel.with_pending_state(|state| state.size = Some(desired));
                         toplevel.send_configure();
@@ -645,9 +684,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// that put itself fullscreen exits that instead, so the user is never
     /// stuck. Shared by the button and the top-edge snap zone.
     pub fn toggle_maximize(&mut self, window: WindowElement) {
-        if super::is_settings_window(&window) {
-            return;
-        }
         let fullscreen = window.decoration_state().header_bar.fullscreen;
         // A snapped window is told it is maximized, so the snap must be
         // checked first: otherwise the button would take the unmaximize path,
@@ -711,18 +747,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
-        // The settings utility is deliberately a floating window. A titlebar
-        // double-click or an external maximize request must not enter the
-        // maximize path that has been growing it off-screen.
-        if super::is_settings_window(&window) {
-            surface.with_pending_state(|state| {
-                state.states.unset(xdg_toplevel::State::Maximized);
-            });
-            if surface.is_initial_configure_sent() {
-                surface.send_configure();
-            }
-            return;
-        }
         // A titlebar gesture can ask to maximize in the same click sequence
         // that started a move. Applying it would grow the window under the
         // hand (a full-work-area window being dragged), so the move owns the
@@ -1386,7 +1410,7 @@ pub(crate) fn handle_toplevel_commit(space: &mut Space<WindowElement>, surface: 
         .find(|w| w.wl_surface().as_deref() == Some(surface))
         .cloned()?;
 
-    let mut window_loc = space.element_location(&window)?;
+    let window_loc = space.element_location(&window)?;
     // `resize_content_size` uses the surface bbox for SSD windows so the move
     // and resize land on the same commit; client-decorated windows keep using
     // their declared geometry.
@@ -1402,26 +1426,33 @@ pub(crate) fn handle_toplevel_commit(space: &mut Space<WindowElement>, surface: 
     // read and cleared on its own, and `geometry` below is called with no
     // borrow alive. Reading it inside a held borrow re-enters the same
     // `RefCell` — the panic `with_state`'s own comment warns about.
-    let wants_center = window.with_state(|state| {
+    let (wants_center, center_area) = window.with_state(|state| {
         let wanted = state.center_when_sized;
+        let area = state.center_area.take();
         if wanted {
             state.center_when_sized = false;
         }
-        wanted
+        (wanted, area)
     });
     if wants_center {
         let size = window.geometry().size;
-        if size.w > 0 && size.h > 0 {
-            let at = (window_loc + window.bbox().loc).to_f64()
-                + Point::from((size.w as f64 / 2.0, size.h as f64 / 2.0));
-            let area = work_area_under(space, at);
-            let location = centered_in(area, size);
+        let content = window.committed_content_size();
+        if content.w > 0 && content.h > 0 {
+            let effective = if size.w > 0 && size.h > 0 { size } else { content };
+            let area = center_area.unwrap_or_else(|| {
+                let at = (window_loc + window.bbox().loc).to_f64()
+                    + Point::from((effective.w as f64 / 2.0, effective.h as f64 / 2.0));
+                work_area_under(space, at)
+            });
+            let location = centered_in(area, effective);
             space.relocate_element(&window, location);
-            window_loc = location;
         } else {
             // Still no size to center by: the next commit carrying one tries
             // again.
-            window.with_state(|state| state.center_when_sized = true);
+            window.with_state(|state| {
+                state.center_when_sized = true;
+                state.center_area = center_area;
+            });
         }
     }
 
@@ -1434,70 +1465,25 @@ pub(crate) fn handle_toplevel_commit(space: &mut Space<WindowElement>, surface: 
         animation.resolve_content(geometry, Instant::now());
     }
 
-    // Read the *committed* resize state (if any) and snapshot the committed
-    // geometry atomically with the buffer. The displayed frame is always taken
-    // from this snapshot, so a request can never advance what is drawn. This
-    // covers the in-progress state and the final ack/commit states.
-    let resize = with_states(window.wl_surface().as_deref()?, |states| {
-        let data = states.data_map.get::<RefCell<SurfaceData>>()?;
-        let mut data = data.borrow_mut();
-        match &mut data.resize_state {
-            ResizeState::Resizing(resize)
-            | ResizeState::WaitingForFinalAck(resize, _)
-            | ResizeState::WaitingForCommit(resize) => {
-                resize.committed_size = geometry;
-                Some(*resize)
-            }
-            ResizeState::NotResizing => None,
-        }
-    });
-
-    let new_loc: Option<Point<Option<i32>, Logical>> = resize
-        .filter(|resize| resize.edges.intersects(ResizeEdge::TOP_LEFT))
-        .map(|resize| {
-            let loc = resize.initial_window_location;
-            let size = resize.initial_window_size;
-
-            // The edge opposite the one being dragged stays fixed.
-            let new_x = resize
-                .edges
-                .intersects(ResizeEdge::LEFT)
-                .then_some(loc.x + (size.w - geometry.w));
-
-            let new_y = resize
-                .edges
-                .intersects(ResizeEdge::TOP)
-                .then_some(loc.y + (size.h - geometry.h));
-
-            (new_x, new_y).into()
-        });
-
-    if let Some(new_loc) = new_loc {
-        if let Some(new_x) = new_loc.x {
-            window_loc.x = new_x;
-        }
-        if let Some(new_y) = new_loc.y {
-            window_loc.y = new_y;
-        }
-
-        if new_loc.x.is_some() || new_loc.y.is_some() {
-            // If TOP or LEFT side of the window got resized, we have to move it
-            space.relocate_element(&window, window_loc);
-        }
-    }
-
-    // Advance the serialized resize pipeline immediately: if the latest intended
-    // size differs from the size that was just committed, request it now instead
-    // of waiting for another pointer frame. This runs for every resize edge.
+    // Advance the resize pipeline immediately: if the latest intended size
+    // differs from the size that was just committed, request it now instead of
+    // waiting for another pointer frame.
     advance_resize_configure(&window, space);
 
-    // The final commit has landed; leave the resize state so the displayed
-    // geometry becomes the plain committed geometry.
+    // The final commit has landed when it carries the size the hand released
+    // at. Until then the frame keeps showing that size instead of snapping back
+    // to whatever buffer arrived in between.
     if let Some(surface) = window.wl_surface() {
         with_states(&surface, |states| {
             if let Some(data) = states.data_map.get::<RefCell<SurfaceData>>() {
                 let mut data = data.borrow_mut();
-                if matches!(data.resize_state, ResizeState::WaitingForCommit(_)) {
+                let finished = match &data.resize_state {
+                    ResizeState::WaitingForCommit(resize) => {
+                        geometry == resize.last_window_size
+                    }
+                    _ => false,
+                };
+                if finished {
                     data.resize_state = ResizeState::NotResizing;
                 }
             }

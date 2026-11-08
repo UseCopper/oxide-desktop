@@ -1,86 +1,131 @@
 # oxide-settings-gui
 
-The settings app: GTK4 and libadwaita, a page per thing, and no pretending.
+System settings for the Oxide / cuOS desktop.
 
-It is a GUI over [`../oxide-settings`](../oxide-settings), the model and CLI
-that do the real D-Bus work. The split matters: the GUI owns widgets and
-threads; the model owns the services, the parsers and the files, and can be
-tested without a display.
+A plain GTK4 application: a resizable, grouped sidebar, scrolling pages, and
+server-side decorations from the compositor. No libadwaita. It is a front end
+for [`../oxide-settings`](../oxide-settings), the model and CLI that do the real
+D-Bus work.
 
-## Run it
+## Requirements
+
+- Python 3.10+
+- PyGObject / GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`)
+- The `oxide-settings` model package installed, or available on `PYTHONPATH`
+
+## Run
 
 ```sh
-sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1   # Debian/Ubuntu names
+# with the model installed
+python -m oxide_settings_gui
 
-# Either install both:
-pip install --user -e ../oxide-settings -e .
-oxide-settings-gui
-
-# Or run from the checkout, with the model on the path:
-PYTHONPATH=../oxide-settings python3 -m oxide_settings_gui
+# or from a checkout next to oxide-settings
+PYTHONPATH=../oxide-settings python -m oxide_settings_gui
 ```
 
-The entry point also adds `../oxide-settings` to `sys.path` when the package
-is not installed, so the second form works without ceremony.
+## Window
+
+- The app does not set a custom titlebar, so GTK asks the compositor for
+  server-side decorations. On Oxide the compositor draws the “Oxide Settings”
+  titlebar.
+- The titlebar’s maximize button maximizes the settings window; **F11** toggles
+  fullscreen.
+- **Ctrl+F** focuses search; **Escape** clears it, then closes the window.
+- The sidebar is a `Gtk.Paned`: drag its edge to resize it. Its default width
+  is measured from the labels so none are cut off.
+
+## Sidebar
+
+**Desktop**
+- Appearance
+
+**Connectivity**
+- Network
+- Wi-Fi
+- Bluetooth
+
+**Peripherals**
+- Display
+- Sound
+- Mouse/Trackpad
+- Keyboard
+
+**System**
+- Users
+- Power
+- Updates & Drivers
+- Date & Time
+
+**Other**
+- Printers
+- About
+
 
 ## Pages
 
-- **Appearance** — the accent and the wallpaper. Both are changed in the
-  running compositor over `org.oxide.Desktop`, which applies them to the
-  session and writes its own configuration; the page no longer claims a change
-  takes effect next session, because it does not. The wallpaper section is a
-  preview with a top strip (the current picture and **Change**) and a bottom
-  strip (scaling), leaving the image itself uninterrupted in the middle. The
-  Change button opens a file chooser; Fill / Fit / Stretch / Center changes are
-  applied live. Themes are not here: they are GTK's, and the desktop's own
-  appearance is the accent and the picture.
-- **Wi-Fi** — only present when the machine has a wireless interface. The radio
-  switch and the networks in range, scanned continuously while the page is
-  open; joining a secured network asks for its password.
-- **Ethernet** — wired ports and the connection each one carries.
-- **Bluetooth** — only present when the machine has an `hci` adapter. Power,
-  discovery and pair/connect/disconnect. Discovery runs while the page is open
-  and stops when the window closes; there is no scan button to press.
-- **Users** — local accounts from AccountsService, with avatars, account type
-  and which one is you. **Add** creates an account with a password and optional
-  administrator rights; **Manage** changes the full name and username, resets
-  the password, switches administrator, lock or automatic login; **Delete** can
-  keep or remove the home directory. The account you are signed in to cannot be
-  deleted or locked. Changes are authenticated by the session's polkit agent.
-- **Drivers** — **Graphics Cards**, each named by `lspci`, with the kernel
-  module and version it is running. A **Versions** menu on each card lists the
-  driver variants and their installed, newer and older versions from
-  PackageKit; choosing one asks before installing it. The old driver-packages
-  section is gone.
-- **About** — the machine, the session and the hardware.
+- **Appearance** — the session accent, panel position, and wallpaper. A colour
+  picker, Top/Bottom panel position (the panel moves to that edge), Fill / Fit /
+  Stretch / Center scaling list, Choose Image, and a live preview.
+- **Network** — wired and other non-Wi-Fi network devices.
+- **Wi-Fi** — the radio switch, airplane mode, networks in range, joining
+  with a password, disconnecting and forgetting a saved network.
+- **Bluetooth** — adapter power, discovery, and pair / connect / disconnect.
+- **Users** — local accounts from AccountsService. Create accounts, change
+  names, passwords and privileges, or delete an account and optionally its home
+  directory. Changes are authenticated by the session's polkit agent.
+- **Updates & Drivers** — graphics cards, the kernel module and version they
+  are running, and PackageKit driver updates.
+- **Display** — the monitors the session is drawing on, with resolution,
+  refresh rate and scale.
+- **Sound** — output and input devices, the default device, volume and mute,
+  through PipeWire/PulseAudio.
+- **Mouse/Trackpad** — pointer speed, natural scrolling, acceleration, tap to
+  click and disable-while-typing.
+- **Keyboard** — repeat keys, delay and speed, and a searchable layout picker.
+  The layout is applied live through `org.oxide.Desktop` and remembered in the
+  desktop's settings file.
+- **Power** — the battery (hidden when there is none), the power mode from
+  power-profiles-daemon, the power-button action, and the session's screen
+  blank / suspend delays.
+- **Date & Time** — a live clock, automatic network time, a manual date/time
+  picker when automatic time is off, and the time zone.
+- **Printers** — the printers CUPS knows about, adding one by name and address,
+  setting the default, and removing one.
+- **About** — the machine, hardware, network interfaces and session, with a
+  copy-details button.
 
-Most pages load on a worker thread and update the window on the GTK main
-loop, so a slow or missing service never freezes the window. The Appearance
-page is the exception where it has to be: it reads `Gtk.Settings`, which is
-main-loop-only, and the D-Bus reads beside it are local. Errors are shown in
-the page they belong to, with the service's own message.
+Most pages load off the GTK main loop and deliver their results back through
+`GLib.idle_add`. The Appearance page reads `Gtk.Settings` on the main loop,
+where GTK requires it. Errors appear in the page they belong to.
 
-## Architecture
+## Icons
+
+Icons prefer Google Material Symbols. The app bundles the outlined set it uses
+in `material-icons/`, adds that directory to the GTK icon-theme search path,
+and falls back to the theme's Adwaita names when a Material name is missing.
+
+## Layout
 
 ```
 oxide_settings_gui/
-  app.py          Adw.Application, application id org.oxide.Settings
-  window.py       draggable titlebar, stack sidebar, toast overlay
-  pages/base.py   a PreferencesPage with an async loader and error row
-  pages/*.py      one page each
-  style.css       the little that is not libadwaita
+  app.py          application, accent tracking, D-Bus subscriptions
+  window.py       grouped sidebar, page stack, toasts, fullscreen
+  theme.py        base stylesheet plus the session accent
+  widgets.py      pages, groups, rows, sliders, notices, dialogs
+  style.css       the panel's plate/radius/hover language
+  tasks.py        worker-thread helper
+  icons.py        Material-first icon lookup
+  material-icons/ bundled Material Symbols
+  pages/          one module per settings page
 ```
-
-The model is intentionally not imported at module load in its pure parts, so
-the CLI works on a machine without PyGObject, and the GUI can fail gracefully
-if GTK is absent.
 
 ## Desktop entry
 
-For a launcher entry, install the one in `data/`:
+For a launcher entry:
 
 ```sh
-install -Dm644 data/org.oxide.Settings.desktop ~/.local/share/applications/org.oxide.Settings.desktop
+install -Dm644 data/org.oxide.Settings.desktop \
+  ~/.local/share/applications/org.oxide.Settings.desktop
 ```
 
 It uses the theme's `preferences-system` icon, so it follows the icon theme

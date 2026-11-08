@@ -90,3 +90,11 @@ opt-level = 3
 
 [profile.test.package."*"]
 opt-level = 3
+
+# wayland-backend 0.3.17 calls `client_id_from_ptr(...).unwrap()` in
+# `post_error()`. During libwayland's client-destroy path the client is already
+# gone, so that unwrap aborts the compositor from inside an `extern "C"`
+# destructor. The vendored copy returns early instead; see
+# vendor/wayland-backend/src/sys/server_impl/mod.rs (the `post_error` function).
+[patch.crates-io]
+wayland-backend = { path = "vendor/wayland-backend" }

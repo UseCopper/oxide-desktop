@@ -559,6 +559,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
         let state = wl_pointer::ButtonState::from(evt.state());
 
+        match state {
+            wl_pointer::ButtonState::Pressed => {
+                if !self.pointer_pressed.contains(&button) {
+                    self.pointer_pressed.push(button);
+                }
+            }
+            wl_pointer::ButtonState::Released => {
+                self.pointer_pressed.retain(|pressed| *pressed != button);
+                self.pointer_released_at = Some(self.pointer.current_location());
+            }
+            _ => {}
+        }
+
         if wl_pointer::ButtonState::Pressed == state {
             let location = self.pointer.current_location();
             self.update_keyboard_focus(location, serial);

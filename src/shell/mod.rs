@@ -1495,9 +1495,14 @@ fn place_new_window(
     // then there is nothing to center *by*: the window goes up at the middle of
     // the area and is moved to the middle of its real size on that commit.
     let size = window.geometry().size;
-    let sized = size.w > 0 && size.h > 0;
-    window.with_state(|state| state.center_when_sized = !sized);
-    let location = centered_in(area, size);
+    let content = window.committed_content_size();
+    let sized = content.w > 0 && content.h > 0;
+    let effective = if size.w > 0 && size.h > 0 { size } else { content };
+    window.with_state(|state| {
+        state.center_when_sized = !sized;
+        state.center_area = None;
+    });
+    let location = centered_in(area, effective);
     space.map_element(window.clone(), location, activate);
 
     // `map_element(.., true)` gives the window the xdg activated state, which
@@ -1507,6 +1512,42 @@ fn place_new_window(
     // window does that itself (see the xdg and X11 map paths). A window that is
     // re-mapped because an output changed, or because it is being restored, is
     // not a new one and must not take the keyboard away from the hand.
+}
+
+/// Place a transient dialog in the middle of the window that opened it.
+pub(crate) fn place_new_window_over_parent(
+    space: &mut Space<WindowElement>,
+    parent: &WindowElement,
+    window: &WindowElement,
+    activate: bool,
+) {
+    let area = space
+        .element_geometry(parent)
+        .unwrap_or_else(|| {
+            let at = space
+                .element_location(parent)
+                .map(|loc| loc.to_f64())
+                .unwrap_or_else(|| Point::from((0.0, 0.0)));
+            work_area_under(space, at)
+        });
+
+    #[allow(irrefutable_let_patterns)]
+    if let Some(toplevel) = window.0.toplevel() {
+        toplevel.with_pending_state(|state| {
+            state.bounds = Some(area.size);
+        });
+    }
+
+    let size = window.geometry().size;
+    let content = window.committed_content_size();
+    let sized = content.w > 0 && content.h > 0;
+    let effective = if size.w > 0 && size.h > 0 { size } else { content };
+    window.with_state(|state| {
+        state.center_when_sized = !sized;
+        state.center_area = Some(area);
+    });
+    let location = centered_in(area, effective);
+    space.map_element(window.clone(), location, activate);
 }
 
 pub fn fixup_positions(space: &mut Space<WindowElement>, pointer_location: Point<f64, Logical>) {

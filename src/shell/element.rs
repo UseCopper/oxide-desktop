@@ -12,14 +12,15 @@ use smithay::{
                 AsRenderElements, Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement,
+                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::{TextureBuffer, TextureRenderElement},
                 utils::RescaleRenderElement,
             },
         },
     },
     desktop::{
-        Window, WindowSurface, WindowSurfaceType, space::SpaceElement, utils::OutputPresentationFeedback,
+        PopupManager, Window, WindowSurface, WindowSurfaceType, space::SpaceElement,
+        utils::OutputPresentationFeedback,
     },
     input::{
         Seat,
@@ -848,13 +849,15 @@ where
         };
 
         if decoration.is_server() && !window_bbox.is_empty() {
-            // The size of the buffer we can actually draw right now.
-            let content_size = self.resize_content_size();
-            // The size the frame should occupy on screen (the animation may
-            // stretch the buffer into this while the client catches up).
+            // The size of the buffer we can actually draw right now, and the
+            // size the frame should occupy. During a resize the client lags the
+            // hand, so the buffer is stretched into the frame until its next
+            // commit catches up.
+            let committed_size = self.committed_content_size();
+            let frame_size = self.resize_content_size();
             let display_size = animation_rect
                 .map(|rect| rect.content.to_i32_round())
-                .unwrap_or(content_size);
+                .unwrap_or(frame_size);
 
             // Computed before borrowing the decoration state: the maximize
             // button shows "restore" while the window is maximized or snapped,
@@ -874,7 +877,37 @@ where
                 .header_bar
                 .redraw(width.max(0) as u32, display_size, focused, Some(title.as_str()));
 
+            // The client's main surface starts below the header bar (or at the
+            // top edge when fullscreen). Popups are client surfaces too and must
+            // sit above the compositor's chrome, not under it: a dropdown that
+            // opens across the titlebar is still the client's popup.
+            let content_location = location
+                + if fullscreen {
+                    fullscreen_content_offset()
+                } else {
+                    content_offset()
+                }
+                .to_physical_precise_round(scale);
+            let surface = self.0.wl_surface();
+
             let mut vec: Vec<WindowRenderElement<R>> = Vec::new();
+            if let Some(surface) = surface.as_ref() {
+                for (popup, popup_offset) in PopupManager::popups_for_surface(surface) {
+                    let offset = (self.0.geometry().loc + popup_offset - popup.geometry().loc)
+                        .to_physical_precise_round(scale);
+                    vec.extend(render_elements_from_surface_tree::<
+                        R,
+                        WindowRenderElement<R>,
+                    >(
+                        renderer,
+                        popup.wl_surface(),
+                        content_location + offset,
+                        scale,
+                        alpha,
+                        Kind::Unspecified,
+                    ));
+                }
+            }
 
             let icon_off = icon_offset();
             let base = state.header_bar.width as i32;
@@ -943,12 +976,7 @@ where
                 ));
             }
 
-            location += if fullscreen {
-                fullscreen_content_offset()
-            } else {
-                content_offset()
-            }
-            .to_physical_precise_round(scale);
+            location = content_location;
 
             // Elements are ordered front-to-back and drawn back-to-front, so the
             // snapshot must be pushed *before* the live content to land on top
@@ -963,9 +991,20 @@ where
                 alpha,
                 progress,
             );
-            let window_elements: Vec<WaylandSurfaceRenderElement<R>> =
-                AsRenderElements::render_elements(&self.0, renderer, location, scale, alpha);
-            extend_scaled(&mut vec, window_elements, location, content_size, display_size);
+            let window_elements: Vec<WaylandSurfaceRenderElement<R>> = surface
+                .as_ref()
+                .map(|surface| {
+                    render_elements_from_surface_tree::<R, WaylandSurfaceRenderElement<R>>(
+                        renderer,
+                        surface,
+                        location,
+                        scale,
+                        alpha,
+                        Kind::Unspecified,
+                    )
+                })
+                .unwrap_or_default();
+            extend_scaled(&mut vec, window_elements, location, committed_size, display_size);
 
             let decorated_size: Size<i32, Logical> = if fullscreen {
                 Size::from((display_size.w, HEADER_BAR_HEIGHT + display_size.h))
@@ -977,10 +1016,11 @@ where
             vec = scale_elements_about(vec, center, visibility_scale);
             vec.into_iter().map(C::from).collect()
         } else {
-            let content_size = self.resize_content_size();
+            let committed_size = self.committed_content_size();
+            let frame_size = self.resize_content_size();
             let display_size = animation_rect
                 .map(|rect| rect.content.to_i32_round())
-                .unwrap_or(content_size);
+                .unwrap_or(frame_size);
 
             let mut vec: Vec<WindowRenderElement<R>> = Vec::new();
             push_crossfade_snapshot(
@@ -994,7 +1034,7 @@ where
             );
             let window_elements: Vec<WaylandSurfaceRenderElement<R>> =
                 AsRenderElements::render_elements(&self.0, renderer, location, scale, alpha);
-            extend_scaled(&mut vec, window_elements, location, content_size, display_size);
+            extend_scaled(&mut vec, window_elements, location, committed_size, display_size);
             let center =
                 visibility_pivot.unwrap_or_else(|| window_origin + decorated_center(display_size, scale));
             vec = scale_elements_about(vec, center, visibility_scale);

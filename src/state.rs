@@ -43,8 +43,14 @@ use smithay::{
             },
             shell::server::xdg_toplevel::XdgToplevel,
         },
+        wayland_protocols_misc::server_decoration::server::{
+            org_kde_kwin_server_decoration::{
+                Mode as KdeDecorationMode, OrgKdeKwinServerDecoration,
+            },
+            org_kde_kwin_server_decoration_manager::Mode as KdeDefaultMode,
+        },
         wayland_server::{
-            Client, Display, DisplayHandle, Resource,
+            Client, Display, DisplayHandle, Resource, WEnum,
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
         },
@@ -88,6 +94,7 @@ use smithay::{
             wlr_data_control::{DataControlHandler, DataControlState},
         },
         shell::{
+            kde::decoration::{KdeDecorationHandler, KdeDecorationState},
             wlr_layer::WlrLayerShellState,
             xdg::{
                 ToplevelSurface, XdgShellState,
@@ -222,6 +229,9 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub viewporter_state: ViewporterState,
     pub xdg_activation_state: XdgActivationState,
     pub xdg_decoration_state: XdgDecorationState,
+    pub kde_decoration_state: KdeDecorationState,
+    /// KDE decoration requests that arrived before the toplevel was mapped.
+    pub kde_modes: HashMap<WlSurface, bool>,
     pub xdg_shell_state: XdgShellState,
     pub presentation_state: PresentationState,
     pub fractional_scale_manager_state: FractionalScaleManagerState,
@@ -272,6 +282,18 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub seat: Seat<AnvilState<BackendData>>,
     pub clock: Clock<Monotonic>,
     pub pointer: PointerHandle<AnvilState<BackendData>>,
+    /// Buttons currently held on the pointer.
+    ///
+    /// Smithay's [`PointerHandle`] only exposes this from inside a grab, and
+    /// the SSD resize grab is installed from an idle; this lets that idle tell
+    /// whether the press it was created for is still down.
+    pub pointer_pressed: Vec<u32>,
+    /// Where the pointer was when the last button was released.
+    ///
+    /// The SSD resize grab is installed from an idle; if the release beats it,
+    /// the idle uses this instead of the live pointer, which may already have
+    /// moved on to wherever the hand went next.
+    pub pointer_released_at: Option<Point<f64, Logical>>,
     pub cursor_position_hint: Option<(WlSurface, Point<f64, Logical>)>,
 
     #[cfg(feature = "xwayland")]
@@ -629,11 +651,17 @@ impl<BackendData: Backend> XdgActivationHandler for AnvilState<BackendData> {
 impl<BackendData: Backend> XdgDecorationHandler for AnvilState<BackendData> {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         use xdg_decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
-        // Set the default to client side
+        // Oxide draws the frame. A client that explicitly asks for client-side
+        // decorations in request_mode still gets them; this is only the default
+        // for clients that leave the choice to the compositor.
         toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ClientSide);
+            state.decoration_mode = Some(Mode::ServerSide);
         });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
     }
+
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
         use xdg_decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
 
@@ -656,6 +684,47 @@ impl<BackendData: Backend> XdgDecorationHandler for AnvilState<BackendData> {
 
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
+        }
+    }
+}
+
+impl<BackendData: Backend> KdeDecorationHandler for AnvilState<BackendData> {
+    fn kde_decoration_state(&self) -> &KdeDecorationState {
+        &self.kde_decoration_state
+    }
+
+    fn new_decoration(
+        &mut self,
+        surface: &WlSurface,
+        decoration: &OrgKdeKwinServerDecoration,
+    ) {
+        // GTK 4 still speaks this legacy protocol rather than xdg-decoration.
+        // Offer it the server-side frame by default; it may still request the
+        // client-side mode, which request_mode honours.
+        decoration.mode(KdeDecorationMode::Server);
+        match self.window_for_surface(surface) {
+            Some(window) => window.set_ssd(true),
+            None => {
+                self.kde_modes.insert(surface.clone(), true);
+            }
+        }
+    }
+
+    fn request_mode(
+        &mut self,
+        surface: &WlSurface,
+        decoration: &OrgKdeKwinServerDecoration,
+        mode: WEnum<KdeDecorationMode>,
+    ) {
+        if let WEnum::Value(mode) = mode {
+            decoration.mode(mode);
+            let ssd = mode == KdeDecorationMode::Server;
+            match self.window_for_surface(surface) {
+                Some(window) => window.set_ssd(ssd),
+                None => {
+                    self.kde_modes.insert(surface.clone(), ssd);
+                }
+            }
         }
     }
 }
@@ -861,6 +930,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        let kde_decoration_state = KdeDecorationState::new::<Self>(&dh, KdeDefaultMode::Server);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let presentation_state = PresentationState::new::<Self>(&dh, clock.id() as u32);
         let fractional_scale_manager_state = FractionalScaleManagerState::new::<Self>(&dh);
@@ -904,7 +974,15 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let mut seat = seat_state.new_wl_seat(&dh, seat_name.clone());
 
         let pointer = seat.add_pointer();
-        seat.add_keyboard(XkbConfig::default(), 200, 25)
+        let layout = crate::settings::keyboard_layout();
+        let xkb = match layout.as_deref() {
+            Some(layout) => XkbConfig {
+                layout,
+                ..Default::default()
+            },
+            None => XkbConfig::default(),
+        };
+        seat.add_keyboard(xkb, 200, 25)
             .expect("Failed to initialize the keyboard");
 
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
@@ -956,6 +1034,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             viewporter_state,
             xdg_activation_state,
             xdg_decoration_state,
+            kde_decoration_state,
+            kde_modes: HashMap::new(),
             xdg_shell_state,
             presentation_state,
             fractional_scale_manager_state,
@@ -981,6 +1061,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             seat_name,
             seat,
             pointer,
+            pointer_pressed: Vec::new(),
+            pointer_released_at: None,
             cursor_position_hint: None,
             clock,
 
