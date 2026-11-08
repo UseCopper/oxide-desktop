@@ -172,13 +172,13 @@ class SettingsWindow(QMainWindow):
     def show_error(self, title: str, message: str) -> None:
         self.toast.error(title, message)
 
-    def accent_changed(self, _value: str) -> None:
+    def accent_changed(self, value: str) -> None:
         # Qt repaints from the application stylesheet; pages that cache a
         # colour (the wallpaper preview) can refresh themselves here.
         for page in self.pages:
             refresh = getattr(page, "accent_changed", None)
             if refresh is not None:
-                refresh()
+                refresh(value)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)

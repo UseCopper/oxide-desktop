@@ -8,6 +8,8 @@ from PySide6.QtCore import QTimer
 
 from PySide6.QtWidgets import QApplication
 
+from oxide_settings import appearance
+
 from .polkit import PolkitAgent
 from .theme import Theme
 from .window import SettingsWindow
@@ -36,9 +38,74 @@ class SettingsApplication(QApplication):
             self.polkit = PolkitAgent(self)
         except Exception:  # noqa: BLE001 - no agent is not a startup failure
             self.polkit = None
+        self._accent_session = None
+        self._accent_subscriptions: list[int] = []
+        self._install_accent()
         self.aboutToQuit.connect(self._shutdown)
 
+    def _install_accent(self) -> None:
+        try:
+            from gi.repository import Gio
+        except Exception:  # noqa: BLE001 - a build without PyGObject
+            return
+        try:
+            session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except Exception:  # noqa: BLE001 - no session bus is not a startup failure
+            return
+        self._accent_session = session
+        self._accent_subscriptions.append(
+            session.signal_subscribe(
+                "org.oxide.Desktop",
+                "org.oxide.Desktop",
+                "AppearanceChanged",
+                "/org/oxide/Desktop",
+                None,
+                Gio.DBusSignalFlags.NONE,
+                self._appearance_changed,
+                None,
+            )
+        )
+        self._accent_subscriptions.append(
+            session.signal_subscribe(
+                "org.freedesktop.portal.Desktop",
+                "org.freedesktop.portal.Settings",
+                "SettingChanged",
+                "/org/freedesktop/portal/desktop",
+                None,
+                Gio.DBusSignalFlags.NONE,
+                self._portal_changed,
+                None,
+            )
+        )
+
+    def _appearance_changed(
+        self, _connection, _sender, _path, _interface, _signal, parameters, _data
+    ) -> None:
+        try:
+            accent, _wallpaper, _mode = parameters.unpack()
+        except Exception:  # noqa: BLE001 - a malformed signal is ignored
+            return
+        if accent:
+            self.apply_accent(accent)
+
+    def _portal_changed(
+        self, _connection, _sender, _path, _interface, _signal, parameters, _data
+    ) -> None:
+        try:
+            namespace, key, _value = parameters.unpack()
+        except Exception:  # noqa: BLE001 - a malformed signal is ignored
+            return
+        if namespace == "org.freedesktop.appearance" and key == "accent-color":
+            try:
+                self.apply_accent(appearance.current(include_gtk=False).accent)
+            except Exception:  # noqa: BLE001 - keep the current accent
+                pass
+
     def _shutdown(self) -> None:
+        if self._accent_session is not None:
+            for subscription in self._accent_subscriptions:
+                self._accent_session.signal_unsubscribe(subscription)
+        self._accent_subscriptions.clear()
         if self.polkit is not None:
             self.polkit.close()
             self.polkit = None

@@ -179,6 +179,8 @@ class AppearancePage(Page):
         except Exception as err:  # noqa: BLE001 - reported to the window
             self.show_error(err)
 
-    def accent_changed(self) -> None:
-        if self._current is not None:
+    def accent_changed(self, value: str = "") -> None:
+        if value:
+            self._set_accent(value)
+        elif self._current is not None:
             self._set_accent(self._current.accent)
