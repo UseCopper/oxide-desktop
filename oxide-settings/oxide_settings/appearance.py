@@ -10,17 +10,16 @@ back what it says; it does not write the desktop's file behind its back.
 The **theme and icon theme** are GTK's, read here for display only. Changing
 them is not part of the desktop's own appearance.
 
-When no oxide desktop is running — the settings app on GNOME, for instance —
-the current values still have to be shown. They are read from the settings file
-and the XDG portal for display, and changes say that they need the desktop
-rather than silently writing a file nothing will read.
+When no oxide desktop is running, the current values still have to be shown.
+They are read from the settings file and the XDG portal for display, and
+changes say that they need the desktop rather than silently writing a file
+nothing will read.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 from . import dbus, oxide
 
@@ -118,30 +117,6 @@ def _portal_accent() -> str | None:
     return None
 
 
-def _gnome_wallpaper() -> str | None:
-    try:
-        import gi
-
-        gi.require_version("Gio", "2.0")
-        from gi.repository import Gio
-
-        source = Gio.Settings.new("org.gnome.desktop.background")
-        for key in ("picture-uri-dark", "picture-uri"):
-            value = source.get_string(key)
-            if not value:
-                continue
-            parsed = urlparse(value)
-            if parsed.scheme == "file":
-                # A `file://` URI percent-encodes spaces and non-ASCII bytes;
-                # the path Gtk.Picture wants is the decoded one.
-                path = unquote(parsed.path)
-                return path if Path(path).is_file() else None
-            return value
-    except Exception:
-        pass
-    return None
-
-
 def current(*, include_gtk: bool = True) -> Appearance:
     settings = _gtk_settings() if include_gtk else None
     theme = ""
@@ -175,7 +150,7 @@ def current(*, include_gtk: bool = True) -> Appearance:
         accent = DEFAULT_ACCENT
         source = "default"
     if wallpaper is None:
-        wallpaper = oxide.wallpaper() or _gnome_wallpaper()
+        wallpaper = oxide.wallpaper()
     return Appearance(
         theme=theme,
         icon_theme=icons,

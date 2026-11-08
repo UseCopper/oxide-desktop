@@ -1,28 +1,13 @@
 from __future__ import annotations
 
-import gi
-
-gi.require_version("Gio", "2.0")
-
-from gi.repository import Gio
-
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLineEdit, QListWidget, QListWidgetItem, QPushButton
 
-from oxide_settings import keyboard
+from oxide_settings import keyboard, peripherals
 
 from .. import widgets
 from ..tasks import run_async
 from .base import Page
-
-KEYBOARD = "org.gnome.desktop.peripherals.keyboard"
-
-
-def _settings() -> Gio.Settings | None:
-    try:
-        return Gio.Settings.new(KEYBOARD)
-    except Exception:  # noqa: BLE001 - a desktop without the schema
-        return None
 
 
 class KeyboardPage(Page):
@@ -32,8 +17,6 @@ class KeyboardPage(Page):
             "keyboard",
             keywords=("keyboard", "layout", "repeat", "typing", "keys"),
         )
-        self.settings = _settings()
-
         self.group = widgets.Group("Keyboard")
         self.add(self.group)
         self.repeat = widgets.SwitchRow(
@@ -76,41 +59,32 @@ class KeyboardPage(Page):
         self.layout_row.set_action(change)
         self.layout_group.add(self.layout_row)
 
-        self.group.setEnabled(self.settings is not None)
-        if self.settings is None:
-            self.group.add(
-                widgets.Notice(
-                    "Keyboard settings are not available",
-                    "The desktop does not provide the keyboard settings schema.",
-                    "info",
-                )
-            )
-
     def on_shown(self) -> None:
         self.reload()
 
     def reload(self) -> None:
+        current = peripherals.current()
+        self.repeat.set_active(current.keyboard_repeat)
+        self.delay.set_value(current.keyboard_delay)
+        self.speed.set_value(current.keyboard_rate)
         layout = keyboard.current()
         self.layout_row.set_subtitle(keyboard.label(layout))
-        if self.settings is None:
-            return
-        self.repeat.set_active(self.settings.get_boolean("repeat"))
-        self.delay.set_value(self.settings.get_uint("delay"))
-        interval = max(1, self.settings.get_uint("repeat-interval"))
-        self.speed.set_value(max(1, min(100, round(1000 / interval))))
 
     def _set_repeat(self, _row: widgets.SwitchRow, active: bool) -> None:
-        if self.settings is not None:
-            self.settings.set_boolean("repeat", active)
+        self._set("keyboard-repeat", active)
 
     def _set_delay(self, value: float) -> None:
-        if self.settings is not None:
-            self.settings.set_uint("delay", round(value))
+        self._set("keyboard-delay", round(value))
 
     def _set_speed(self, value: float) -> None:
-        if self.settings is not None:
-            interval = max(1, round(1000 / max(1, value)))
-            self.settings.set_uint("repeat-interval", interval)
+        self._set("keyboard-rate", round(value))
+
+    def _set(self, key: str, value: object) -> None:
+        run_async(
+            lambda: peripherals.set_value(key, value),
+            lambda _result: None,
+            self.show_error,
+        )
 
     def _change_layout(self) -> None:
         dialog = widgets.Dialog(

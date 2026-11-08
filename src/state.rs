@@ -982,8 +982,13 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             },
             None => XkbConfig::default(),
         };
-        seat.add_keyboard(xkb, 200, 25)
-            .expect("Failed to initialize the keyboard");
+        let input = crate::settings::input();
+        seat.add_keyboard(
+            xkb,
+            input.keyboard_delay as i32,
+            input.effective_keyboard_rate(),
+        )
+        .expect("Failed to initialize the keyboard");
 
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
 
@@ -1008,7 +1013,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         handle
             .insert_source(appearance_rx, |event, _, data| {
                 if let smithay::reexports::calloop::channel::Event::Msg(change) = event {
-                    data.apply_appearance(change);
+                    data.apply_change(change);
                 }
             })
             .expect("Failed to create the appearance channel");
@@ -1514,6 +1519,12 @@ pub trait Backend {
     fn reset_buffers(&mut self, output: &Output);
     fn early_import(&mut self, surface: &WlSurface);
     fn update_led_state(&mut self, led_state: LedState);
+
+    /// Apply the desktop's pointer settings to every device this backend owns.
+    ///
+    /// The windowed backends borrow the host's pointer and have nothing to
+    /// configure, so the default is deliberately empty.
+    fn apply_input_settings(&mut self, _input: &crate::settings::Input) {}
 
     /// Render a scaled-down preview of `window` for the panel, fitted inside
     /// `max`. Returns the size it was rendered at — the fit rather than `max`,

@@ -39,6 +39,7 @@ pub enum Change {
     Accent(String),
     Wallpaper { path: PathBuf, mode: WallpaperMode },
     KeyboardLayout(String),
+    Input { key: String, value: String },
 }
 
 const INTROSPECTION: &str = r#"
@@ -55,6 +56,11 @@ const INTROSPECTION: &str = r#"
     </method>
     <method name="ChangeKeyboardLayout">
       <arg type="s" direction="in" name="layout"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <method name="ChangeInputSetting">
+      <arg type="s" direction="in" name="key"/>
+      <arg type="s" direction="in" name="value"/>
       <arg type="b" direction="out" name="accepted"/>
     </method>
     <method name="GetAppearance">
@@ -167,6 +173,16 @@ fn handle(
             };
             invocation.return_value(Some(&(accepted,).to_variant()));
         }
+        "ChangeInputSetting" => {
+            let accepted = match parameters.get::<(String, String)>() {
+                Some((key, value)) if settings::input_value_is_valid(&key, &value) => {
+                    let _ = sender.send(Change::Input { key, value });
+                    true
+                }
+                _ => false,
+            };
+            invocation.return_value(Some(&(accepted,).to_variant()));
+        }
         "ChangeWallpaper" => {
             let accepted = match parameters.get::<(String, String)>() {
                 Some((path, mode)) => {
@@ -238,7 +254,7 @@ fn announce(connection: &gio::DBusConnection, state: &Arc<Mutex<Appearance>>) {
 impl<BackendData: Backend> AnvilState<BackendData> {
     /// Apply a change the settings app asked for, to the running session and
     /// then to the file.
-    pub fn apply_appearance(&mut self, change: Change) {
+    pub fn apply_change(&mut self, change: Change) {
         match change {
             Change::Accent(value) => {
                 let Some(rgb) = settings::parse_hex(&value) else {
@@ -272,6 +288,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     }
                 }
             }
+            Change::Input { key, value } => {
+                if !settings::save_input_value(&key, &value) {
+                    return;
+                }
+                let input = settings::input();
+                self.backend_data.apply_input_settings(&input);
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    keyboard.change_repeat_info(
+                        input.effective_keyboard_rate(),
+                        input.keyboard_delay as i32,
+                    );
+                }
+            }
         }
     }
 }
@@ -300,7 +329,13 @@ mod tests {
     fn the_interface_declares_what_the_settings_app_calls() {
         let node = gio::DBusNodeInfo::for_xml(INTROSPECTION).expect("valid introspection");
         let interface = node.lookup_interface(INTERFACE).expect("the interface");
-        for method in ["ChangeAccent", "ChangeWallpaper", "ChangeKeyboardLayout", "GetAppearance"] {
+        for method in [
+            "ChangeAccent",
+            "ChangeWallpaper",
+            "ChangeKeyboardLayout",
+            "ChangeInputSetting",
+            "GetAppearance",
+        ] {
             assert!(
                 interface.lookup_method(method).is_some(),
                 "the interface does not declare {method}"

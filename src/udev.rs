@@ -75,7 +75,7 @@ use smithay::{
             Device as _,
             control::{Device, connector, crtc},
         },
-        input::{DeviceCapability, Libinput},
+        input::{AccelProfile, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::{
             linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1,
@@ -142,6 +142,8 @@ pub struct UdevData {
     pointer_image: crate::cursor::Cursor,
     debug_flags: DebugFlags,
     keyboards: Vec<smithay::reexports::input::Device>,
+    /// Pointer-capable devices, so settings changes can reach them live.
+    input_devices: Vec<smithay::reexports::input::Device>,
 }
 
 impl UdevData {
@@ -185,12 +187,55 @@ impl DmabufHandler for AnvilState<UdevData> {
     }
 }
 
+/// Push the desktop's pointer settings into one libinput device.
+///
+/// A touchpad is recognised by its tap capability or gesture capability; a
+/// plain mouse has neither and gets the mouse values.
+fn apply_input_to_device(
+    device: &mut smithay::reexports::input::Device,
+    input: &crate::settings::Input,
+) {
+    let touchpad = device.config_tap_finger_count() > 0
+        || device.has_capability(DeviceCapability::Gesture);
+    if touchpad {
+        let _ = device.config_accel_set_speed(input.touchpad_speed);
+        if device.config_scroll_has_natural_scroll() {
+            let _ = device
+                .config_scroll_set_natural_scroll_enabled(input.touchpad_natural_scroll);
+        }
+        if device.config_tap_finger_count() > 0 {
+            let _ = device.config_tap_set_enabled(input.touchpad_tap_to_click);
+        }
+        if device.config_dwt_is_available() {
+            let _ = device.config_dwt_set_enabled(input.touchpad_disable_while_typing);
+        }
+    } else {
+        let _ = device.config_accel_set_speed(input.mouse_speed);
+        let profile = if input.mouse_acceleration {
+            AccelProfile::Adaptive
+        } else {
+            AccelProfile::Flat
+        };
+        let _ = device.config_accel_set_profile(profile);
+        if device.config_scroll_has_natural_scroll() {
+            let _ =
+                device.config_scroll_set_natural_scroll_enabled(input.mouse_natural_scroll);
+        }
+    }
+}
+
 impl Backend for UdevData {
     const HAS_RELATIVE_MOTION: bool = true;
     const HAS_GESTURES: bool = true;
 
     fn seat_name(&self) -> String {
         self.session.seat()
+    }
+
+    fn apply_input_settings(&mut self, input: &crate::settings::Input) {
+        for device in &mut self.input_devices {
+            apply_input_to_device(device, input);
+        }
     }
 
     fn reset_buffers(&mut self, output: &Output) {
@@ -326,6 +371,7 @@ pub fn run_udev() {
         fps_texture: None,
         debug_flags: DebugFlags::empty(),
         keyboards: Vec::new(),
+        input_devices: Vec::new(),
     };
     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
 
@@ -366,9 +412,16 @@ pub fn run_udev() {
                     }
                     data.backend_data.keyboards.push(device.clone());
                 }
+                if device.has_capability(DeviceCapability::Pointer) {
+                    apply_input_to_device(device, &crate::settings::input());
+                    data.backend_data.input_devices.push(device.clone());
+                }
             } else if let InputEvent::DeviceRemoved { ref device } = event {
                 if device.has_capability(DeviceCapability::Keyboard) {
                     data.backend_data.keyboards.retain(|item| item != device);
+                }
+                if device.has_capability(DeviceCapability::Pointer) {
+                    data.backend_data.input_devices.retain(|item| item != device);
                 }
             }
 

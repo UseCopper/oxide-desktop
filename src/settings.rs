@@ -87,6 +87,49 @@ pub struct Appearance {
     pub mode: WallpaperMode,
 }
 
+/// The pointer and keyboard settings the desktop owns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Input {
+    pub mouse_speed: f64,
+    pub touchpad_speed: f64,
+    pub mouse_natural_scroll: bool,
+    pub touchpad_natural_scroll: bool,
+    pub mouse_acceleration: bool,
+    pub touchpad_tap_to_click: bool,
+    pub touchpad_disable_while_typing: bool,
+    pub keyboard_repeat: bool,
+    pub keyboard_delay: u32,
+    pub keyboard_rate: u32,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            mouse_speed: 0.0,
+            touchpad_speed: 0.0,
+            mouse_natural_scroll: false,
+            touchpad_natural_scroll: false,
+            mouse_acceleration: true,
+            touchpad_tap_to_click: true,
+            touchpad_disable_while_typing: true,
+            keyboard_repeat: true,
+            keyboard_delay: 250,
+            keyboard_rate: 25,
+        }
+    }
+}
+
+impl Input {
+    /// The rate Smithay should use: zero disables repeat.
+    pub fn effective_keyboard_rate(&self) -> i32 {
+        if self.keyboard_repeat {
+            self.keyboard_rate as i32
+        } else {
+            0
+        }
+    }
+}
+
 /// Where the file lives, if there is a home to have one in.
 pub fn path() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
@@ -189,6 +232,105 @@ pub fn save_wallpaper(path: &Path, mode: WallpaperMode) -> bool {
         ("wallpaper", Some(path.as_ref())),
         ("wallpaper-mode", Some(mode.as_str())),
     ])
+}
+
+/// The pointer and keyboard settings, with defaults where a key is absent.
+pub fn input() -> Input {
+    let values = read_values();
+    let default = Input::default();
+    let speed = |key: &str, fallback: f64| {
+        values
+            .get(key)
+            .and_then(|value| {
+                value
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .map(|value| value.clamp(-1.0, 1.0))
+            })
+            .unwrap_or(fallback)
+    };
+    let flag = |key: &str, fallback: bool| {
+        values
+            .get(key)
+            .and_then(|value| parse_bool(value))
+            .unwrap_or(fallback)
+    };
+    let number = |key: &str, fallback: u32, low: u32, high: u32| {
+        values
+            .get(key)
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .map(|value| value.clamp(low, high))
+            .unwrap_or(fallback)
+    };
+    Input {
+        mouse_speed: speed("mouse-speed", default.mouse_speed),
+        touchpad_speed: speed("touchpad-speed", default.touchpad_speed),
+        mouse_natural_scroll: flag("mouse-natural-scroll", default.mouse_natural_scroll),
+        touchpad_natural_scroll: flag(
+            "touchpad-natural-scroll",
+            default.touchpad_natural_scroll,
+        ),
+        mouse_acceleration: flag("mouse-acceleration", default.mouse_acceleration),
+        touchpad_tap_to_click: flag("touchpad-tap-to-click", default.touchpad_tap_to_click),
+        touchpad_disable_while_typing: flag(
+            "touchpad-disable-while-typing",
+            default.touchpad_disable_while_typing,
+        ),
+        keyboard_repeat: flag("keyboard-repeat", default.keyboard_repeat),
+        keyboard_delay: number("keyboard-delay", default.keyboard_delay, 100, 1000),
+        keyboard_rate: number("keyboard-rate", default.keyboard_rate, 1, 100),
+    }
+}
+
+/// Whether a key/value pair is one the desktop's input settings understand.
+pub fn input_value_is_valid(key: &str, value: &str) -> bool {
+    match key {
+        "mouse-speed" | "touchpad-speed" => parse_speed(value).is_some(),
+        "mouse-natural-scroll"
+        | "touchpad-natural-scroll"
+        | "mouse-acceleration"
+        | "touchpad-tap-to-click"
+        | "touchpad-disable-while-typing"
+        | "keyboard-repeat" => parse_bool(value).is_some(),
+        "keyboard-delay" => value
+            .trim()
+            .parse::<u32>()
+            .map(|value| (100..=1000).contains(&value))
+            .unwrap_or(false),
+        "keyboard-rate" => value
+            .trim()
+            .parse::<u32>()
+            .map(|value| (1..=100).contains(&value))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Remember one input setting. The value has already been validated.
+pub fn save_input_value(key: &str, value: &str) -> bool {
+    if !input_value_is_valid(key, value) {
+        return false;
+    }
+    write(&[(key, Some(value))])
+}
+
+fn parse_speed(value: &str) -> Option<f64> {
+    let value = value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())?;
+    (-1.0..=1.0).contains(&value).then_some(value)
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 /// `#rrggbb` to linear-ish RGB components, which is what the renderer wants.
@@ -313,5 +455,28 @@ mod tests {
         ] {
             assert_eq!(WallpaperMode::parse(mode.as_str()), Some(mode));
         }
+    }
+
+    #[test]
+    fn input_defaults_are_usable() {
+        let input = Input::default();
+        assert_eq!(input.mouse_speed, 0.0);
+        assert!(input.mouse_acceleration);
+        assert!(input.keyboard_repeat);
+        assert_eq!(input.effective_keyboard_rate(), 25);
+    }
+
+    #[test]
+    fn input_values_are_checked_before_they_are_written() {
+        assert!(input_value_is_valid("mouse-speed", "0.5"));
+        assert!(input_value_is_valid("mouse-speed", "-1"));
+        assert!(!input_value_is_valid("mouse-speed", "2"));
+        assert!(!input_value_is_valid("mouse-speed", "fast"));
+        assert!(input_value_is_valid("touchpad-tap-to-click", "true"));
+        assert!(!input_value_is_valid("touchpad-tap-to-click", "maybe"));
+        assert!(input_value_is_valid("keyboard-delay", "250"));
+        assert!(!input_value_is_valid("keyboard-delay", "10"));
+        assert!(!input_value_is_valid("keyboard-rate", "0"));
+        assert!(!input_value_is_valid("not-a-setting", "1"));
     }
 }
