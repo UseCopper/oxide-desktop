@@ -61,6 +61,11 @@ class Page(QWidget):
     def add(self, widget: QWidget) -> None:
         self.content.insertWidget(self.content.count() - 1, widget)
 
+    def add_expanding(self, widget: QWidget) -> None:
+        """Add a widget that takes the remaining vertical space."""
+        self.content.insertWidget(self.content.count() - 1, widget, 1)
+        self.content.setStretch(self.content.count() - 1, 0)
+
     def add_action(self, widget: QWidget) -> None:
         self.actions.addWidget(widget, 0, Qt.AlignVCenter)
 

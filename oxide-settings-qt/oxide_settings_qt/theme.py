@@ -48,11 +48,13 @@ TEMPLATE = """
     font-size: 10pt;
 }
 QWidget {
-    background-color: #1c1c1c;
     color: #e8e8e8;
 }
-QMainWindow, QWidget#Main {
+QMainWindow, QWidget#Main, QDialog {
     background-color: #1c1c1c;
+}
+QLabel, QCheckBox, QRadioButton, QSlider {
+    background: transparent;
 }
 QWidget#Sidebar {
     background-color: #181818;
@@ -85,8 +87,8 @@ QTreeWidget::item {
     color: #d8d8d8;
 }
 QTreeWidget::item:selected {
-    background-color: %(accent)s;
-    color: %(accent_fg)s;
+    background-color: %(accent_select)s;
+    color: #ffffff;
 }
 QTreeWidget::item:hover:!selected {
     background-color: rgba(255, 255, 255, 0.07);
@@ -113,8 +115,8 @@ QListWidget::item {
     border-radius: 6px;
 }
 QListWidget::item:selected {
-    background-color: %(accent)s;
-    color: %(accent_fg)s;
+    background-color: %(accent_select)s;
+    color: #ffffff;
 }
 QListWidget::item:hover:!selected {
     background-color: rgba(255, 255, 255, 0.07);
@@ -204,15 +206,18 @@ QPushButton[kind="destructive"] {
     color: #ff8a80;
 }
 QRadioButton::indicator {
-    width: 16px;
-    height: 16px;
-    border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    background-color: transparent;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    border: 2px solid rgba(255, 255, 255, 0.30);
+    background: transparent;
+}
+QRadioButton::indicator:hover {
+    border-color: rgba(255, 255, 255, 0.55);
 }
 QRadioButton::indicator:checked {
     background-color: %(accent)s;
-    border: 4px solid #1c1c1c;
+    border: 2px solid %(accent)s;
 }
 QComboBox {
     background-color: #2b2b2b;
@@ -240,7 +245,7 @@ QSlider::groove:horizontal {
     border-radius: 4px;
 }
 QSlider::sub-page:horizontal {
-    background-color: %(accent_soft)s;
+    background-color: %(accent_fill)s;
     border-radius: 4px;
 }
 QSlider::handle:horizontal {
@@ -248,14 +253,56 @@ QSlider::handle:horizontal {
     height: 22px;
     margin: -7px 0;
     border-radius: 2px;
-    background-color: %(accent_bright)s;
+    background-color: %(accent_fill)s;
 }
 QSlider::handle:horizontal:hover {
-    background-color: %(accent)s;
+    background-color: %(accent_fill_hover)s;
 }
 QSlider:focus {
     outline: none;
 }
+/* ------------------------------------------------------------ wallpaper */
+
+QFrame#WallpaperPanel {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+}
+QWidget#WallpaperControls {
+    background: transparent;
+}
+QLabel#WallpaperTitle {
+    color: #e8e8e8;
+    font-weight: 600;
+    font-size: 11pt;
+}
+QLabel#WallpaperSubtitle {
+    color: rgba(232, 232, 232, 0.55);
+    font-size: 9pt;
+}
+QFrame#WallpaperDivider {
+    background-color: rgba(255, 255, 255, 0.10);
+    min-width: 1px;
+    max-width: 1px;
+}
+QWidget#WallpaperPreviewBox {
+    background: transparent;
+}
+QPushButton[scaling="true"] {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 6px 8px;
+    text-align: left;
+}
+QPushButton[scaling="true"]:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+QPushButton[scaling="true"]:checked {
+    background-color: %(accent_select)s;
+    border-color: %(accent_badge_border)s;
+}
+
 QFrame#Notice {
     background-color: rgba(255, 193, 7, 0.10);
     border: 1px solid rgba(255, 193, 7, 0.20);
@@ -269,28 +316,31 @@ QLabel#NoticeBody {
     color: rgba(232, 232, 232, 0.70);
 }
 QLabel[badge="accent"] {
-    background-color: %(accent_soft)s;
-    color: %(accent_bright)s;
-    border-radius: 8px;
+    background-color: %(accent_badge)s;
+    color: #ffffff;
+    border: 1px solid %(accent_badge_border)s;
+    border-radius: 6px;
     padding: 2px 7px;
     font-size: 8.5pt;
-    font-weight: 600;
+    font-weight: 500;
 }
 QLabel[badge="success"] {
-    background-color: rgba(80, 200, 120, 0.15);
-    color: #8ee6a8;
-    border-radius: 8px;
+    background-color: rgba(46, 194, 126, 0.16);
+    color: #7fe0b0;
+    border: 1px solid rgba(46, 194, 126, 0.35);
+    border-radius: 6px;
     padding: 2px 7px;
     font-size: 8.5pt;
-    font-weight: 600;
+    font-weight: 500;
 }
 QLabel[badge="warning"] {
-    background-color: rgba(255, 193, 7, 0.15);
-    color: #f2d27a;
-    border-radius: 8px;
+    background-color: rgba(246, 211, 45, 0.14);
+    color: #efd35f;
+    border: 1px solid rgba(246, 211, 45, 0.32);
+    border-radius: 6px;
     padding: 2px 7px;
     font-size: 8.5pt;
-    font-weight: 600;
+    font-weight: 500;
 }
 QDialog {
     background-color: #1c1c1c;
@@ -357,6 +407,11 @@ class Theme(QObject):
             "accent_soft": _rgba(self.accent, 0.65),
             "accent_faint": _rgba(self.accent, 0.18),
             "accent_soft_rgba": _rgba(self.accent, 0.22),
+            "accent_select": _rgba(self.accent, 0.28),
+            "accent_badge": _rgba(self.accent, 0.28),
+            "accent_badge_border": _rgba(self.accent, 0.50),
+            "accent_fill": _rgba(self.accent, 0.65),
+            "accent_fill_hover": _rgba(self.accent, 0.75),
         }
         app = QApplication.instance()
         if app is not None:

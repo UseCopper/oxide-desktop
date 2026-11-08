@@ -2,24 +2,183 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
-    QColorDialog,
+    QButtonGroup,
     QFileDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from oxide_settings import appearance, oxide
 
-from .. import icons, widgets
+from .. import widgets
 from ..tasks import run_async
 from .base import Page
+
+PRESETS = [
+    "#99c1f1", "#8ff0a4", "#f9f06b", "#ffbe6f", "#f66151", "#dc8add", "#cdab8f", "#ffffff", "#77767b",
+    "#62a0ea", "#57e389", "#f8e45c", "#ffa348", "#ed333b", "#c061cb", "#b5835a", "#f6f5f4", "#5e5c64",
+    "#3584e4", "#33d17a", "#f6d32d", "#ff7800", "#e01b24", "#9141ac", "#986a44", "#deddda", "#3d3846",
+    "#1c71d8", "#26a269", "#e5a50a", "#e66100", "#c01c28", "#813d9c", "#865e3c", "#c0bfbc", "#241f31",
+    "#1a5fb4", "#2ec27e", "#c64600", "#a51d2d", "#613583", "#63452c", "#9a9996", "#000000",
+]
+
+
+class WallpaperPreview(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self._pixmap = QPixmap()
+        self._mode = "fill"
+        self.setMinimumSize(240, 220)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def set_wallpaper(self, path: str | None, mode: str) -> None:
+        self._pixmap = QPixmap(path) if path else QPixmap()
+        self._mode = mode
+        self.update()
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = mode
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect().adjusted(0, 0, -1, -1)
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(rect), 6, 6)
+        painter.setClipPath(clip)
+        painter.fillRect(rect, QColor("#161616"))
+
+        if self._pixmap.isNull():
+            painter.setPen(QColor(232, 232, 232, 120))
+            painter.drawText(rect, Qt.AlignCenter, "No wallpaper")
+            painter.end()
+            return
+
+        size = rect.size()
+        if self._mode == "fill":
+            scaled = self._pixmap.scaled(
+                size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+            )
+        elif self._mode == "fit":
+            scaled = self._pixmap.scaled(
+                size, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+        elif self._mode == "stretch":
+            scaled = self._pixmap.scaled(
+                size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation
+            )
+        else:
+            scaled = self._pixmap
+
+        x = rect.x() + (rect.width() - scaled.width()) // 2
+        y = rect.y() + (rect.height() - scaled.height()) // 2
+        painter.drawPixmap(x, y, scaled)
+        painter.end()
+
+
+class ColorSwatch(QAbstractButton):
+    def __init__(self, colour: str) -> None:
+        super().__init__()
+        self.colour = QColor(colour)
+        if not self.colour.isValid():
+            self.colour = QColor("#d8d8d8")
+        self.setCheckable(True)
+        self.setFixedSize(34, 26)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self.colour)
+        painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 5, 5)
+        if self.isChecked():
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor("#ffffff"), 2))
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 6, 6)
+        painter.end()
+
+
+class AccentDialog(widgets.Dialog):
+    def __init__(self, current: str, parent: QWidget | None = None) -> None:
+        super().__init__(
+            "Accent Color",
+            "Choose the accent colour for Oxide Desktop.",
+            parent,
+        )
+        self._selected = QColor(current)
+        if not self._selected.isValid():
+            self._selected = QColor("#d8d8d8")
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+
+        holder = QWidget()
+        grid = QGridLayout(holder)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(4)
+        for index, colour in enumerate(PRESETS):
+            swatch = ColorSwatch(colour)
+            self._group.addButton(swatch)
+            if QColor(colour).name() == self._selected.name():
+                swatch.setChecked(True)
+            swatch.clicked.connect(
+                lambda _checked=False, value=colour: self._pick(value)
+            )
+            grid.addWidget(swatch, index // 9, index % 9)
+        self.add(holder)
+
+        custom = QWidget()
+        row = QHBoxLayout(custom)
+        row.setContentsMargins(0, 6, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(QLabel("Custom"))
+        self.hex = QLineEdit(self._selected.name())
+        self.hex.setMaxLength(9)
+        self.hex.setPlaceholderText("#rrggbb")
+        row.addWidget(self.hex, 1)
+        self.preview = ColorSwatch(self._selected.name())
+        self.preview.setCheckable(False)
+        self.preview.setCursor(Qt.ArrowCursor)
+        row.addWidget(self.preview)
+        self.add(custom)
+        self.hex.textChanged.connect(self._hex_changed)
+
+        self.add_response("cancel", "Cancel")
+        self.add_response("select", "Select", "suggested")
+        self.set_default_response("select")
+
+    def _pick(self, colour: str) -> None:
+        self._selected = QColor(colour)
+        self.hex.blockSignals(True)
+        self.hex.setText(self._selected.name())
+        self.hex.blockSignals(False)
+        self.preview.colour = self._selected
+        self.preview.update()
+
+    def _hex_changed(self, text: str) -> None:
+        colour = QColor(text)
+        if colour.isValid():
+            self._selected = colour
+            self.preview.colour = colour
+            self.preview.update()
+
+    def chosen(self) -> QColor:
+        colour = QColor(self.hex.text())
+        return colour if colour.isValid() else self._selected
 
 
 class AppearancePage(Page):
@@ -30,7 +189,15 @@ class AppearancePage(Page):
             keywords=("appearance", "accent", "colour", "color", "wallpaper", "panel"),
         )
         self._current: appearance.Appearance | None = None
+        self._mode = "fill"
         self._panel_position = self._read_panel_position()
+
+        self.status_notice = widgets.Notice(
+            "Oxide Desktop is not running",
+            "Start oxide-desktop to change its appearance.",
+            "warning",
+        )
+        self.add(self.status_notice)
 
         accent_group = widgets.Group("")
         self.accent_row = widgets.Row("Accent Color")
@@ -50,60 +217,83 @@ class AppearancePage(Page):
         panel_group.add(self.panel_row)
         self.add(panel_group)
 
-        wallpaper_group = widgets.Group("Wallpaper")
-        self.preview = QLabel()
-        self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setMinimumSize(320, 180)
-        self.preview.setStyleSheet(
-            "background-color: #181818; border-radius: 8px; color: rgba(232,232,232,0.45);"
-        )
-        wallpaper_group.add(self.preview)
-        self.mode_row = widgets.DropdownRow("Scaling Mode")
-        self.mode_row.set_items(
-            [(label, mode) for mode, label in appearance.MODES]
-        )
-        self.mode_row.connect_changed(self._mode_chosen)
-        wallpaper_group.add(self.mode_row)
-        choose = QWidget()
-        choose_layout = QHBoxLayout(choose)
-        choose_layout.setContentsMargins(14, 10, 14, 14)
-        choose_layout.addStretch(1)
+        wallpaper = QFrame()
+        wallpaper.setObjectName("WallpaperPanel")
+        wallpaper.setMinimumHeight(300)
+        wallpaper.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        layout = QHBoxLayout(wallpaper)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        controls = QWidget()
+        controls.setObjectName("WallpaperControls")
+        controls.setFixedWidth(200)
+        column = QVBoxLayout(controls)
+        column.setContentsMargins(16, 14, 16, 14)
+        column.setSpacing(6)
+        title = QLabel("Wallpaper")
+        title.setObjectName("WallpaperTitle")
+        column.addWidget(title)
+        subtitle = QLabel("Scaling Mode")
+        subtitle.setObjectName("WallpaperSubtitle")
+        column.addWidget(subtitle)
+
+        self.scaling_group = QButtonGroup(self)
+        self.scaling_group.setExclusive(True)
+        self.scaling_buttons: dict[str, QPushButton] = {}
+        for mode, label in appearance.MODES:
+            button = QPushButton(label)
+            button.setCheckable(True)
+            button.setProperty("scaling", True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(
+                lambda _checked=False, value=mode: self._mode_chosen(value)
+            )
+            self.scaling_group.addButton(button)
+            self.scaling_buttons[mode] = button
+            column.addWidget(button)
+        column.addStretch(1)
+
         self.change_button = QPushButton("Choose Image")
         self.change_button.clicked.connect(self._choose_wallpaper)
-        choose_layout.addWidget(self.change_button)
-        wallpaper_group.add(choose)
-        self.add(wallpaper_group)
+        column.addWidget(self.change_button)
+        layout.addWidget(controls)
+
+        divider = QFrame()
+        divider.setObjectName("WallpaperDivider")
+        divider.setFixedWidth(1)
+        layout.addWidget(divider)
+
+        preview_box = QWidget()
+        preview_box.setObjectName("WallpaperPreviewBox")
+        preview_layout = QVBoxLayout(preview_box)
+        preview_layout.setContentsMargins(10, 10, 10, 10)
+        self.preview = WallpaperPreview()
+        preview_layout.addWidget(self.preview)
+        layout.addWidget(preview_box, 1)
+
+        self.add_expanding(wallpaper)
 
     def on_shown(self) -> None:
         self.reload()
 
     def reload(self) -> None:
-        self.load(lambda: appearance.current(include_gtk=False), self._loaded, self.show_error)
+        self.load(
+            lambda: appearance.current(include_gtk=False),
+            self._loaded,
+            self.show_error,
+        )
 
     def _loaded(self, current: appearance.Appearance) -> None:
         self._current = current
+        self._mode = current.mode
         self._panel_position = self._read_panel_position()
         self.panel_row.set_current_data(self._panel_position)
-        self.mode_row.set_current_data(current.mode)
+        self.status_notice.setVisible(not current.live)
+        self.preview.set_wallpaper(current.wallpaper, current.mode)
+        for mode, button in self.scaling_buttons.items():
+            button.setChecked(mode == current.mode)
         self._set_accent(current.accent)
-        if current.wallpaper:
-            pixmap = QPixmap(current.wallpaper)
-            if not pixmap.isNull():
-                self.preview.setPixmap(
-                    pixmap.scaled(
-                        320,
-                        180,
-                        Qt.KeepAspectRatio,
-                        Qt.SmoothTransformation,
-                    )
-                )
-                self.preview.setText("")
-            else:
-                self.preview.setPixmap(QPixmap())
-                self.preview.setText("No wallpaper")
-        else:
-            self.preview.setPixmap(QPixmap())
-            self.preview.setText("No wallpaper")
 
     def _set_accent(self, accent: str) -> None:
         colour = QColor(accent)
@@ -113,30 +303,36 @@ class AppearancePage(Page):
         swatch.fill(colour)
         self.accent_button.setIcon(QIcon(swatch))
         self.accent_button.setText(accent.upper())
-        self.accent_button.setStyleSheet(
-            "text-align: left; padding-left: 8px;"
-        )
+        self.accent_button.setStyleSheet("text-align: left; padding-left: 8px;")
 
     def _choose_accent(self) -> None:
         current = self._current.accent if self._current is not None else "#d8d8d8"
-        colour = QColorDialog.getColor(QColor(current), self.window(), "Accent Color")
-        if not colour.isValid():
-            return
-        value = colour.name()
+        dialog = AccentDialog(current, self.window())
 
-        def done(result: str) -> None:
-            self._set_accent(result)
-            app = QApplication.instance()
-            apply_accent = getattr(app, "apply_accent", None)
-            if apply_accent is not None:
-                apply_accent(result)
-            self.reload()
+        def answered(response: str) -> None:
+            if response != "select":
+                return
+            colour = dialog.chosen()
+            if not colour.isValid():
+                return
+            value = colour.name()
 
-        run_async(lambda: appearance.set_accent(value), done, self.show_error)
+            def done(result: str) -> None:
+                self._set_accent(result)
+                app = QApplication.instance()
+                apply_accent = getattr(app, "apply_accent", None)
+                if apply_accent is not None:
+                    apply_accent(result)
+                self.reload()
 
-    def _mode_chosen(self, mode: object) -> None:
-        if not isinstance(mode, str):
-            return
+            run_async(lambda: appearance.set_accent(value), done, self.show_error)
+
+        dialog.response.connect(answered)
+        dialog.present()
+
+    def _mode_chosen(self, mode: str) -> None:
+        self._mode = mode
+        self.preview.set_mode(mode)
         current = self._current
         if current is None or not current.wallpaper:
             return
@@ -155,7 +351,7 @@ class AppearancePage(Page):
         )
         if not path:
             return
-        mode = self._current.mode if self._current is not None else "fill"
+        mode = self._mode if self._mode else "fill"
         run_async(
             lambda: appearance.set_wallpaper(path, mode),
             lambda _result: self.reload(),
