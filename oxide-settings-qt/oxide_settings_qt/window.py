@@ -102,14 +102,19 @@ class SettingsWindow(QMainWindow):
         self.pages: list = []
         index = 0
         for group, page_types in GROUPS:
-            group_item = QTreeWidgetItem([group])
-            group_item.setFlags(Qt.ItemIsEnabled)
-            font = QFont(group_item.font(0))
-            font.setBold(True)
-            group_item.setFont(0, font)
-            group_item.setForeground(0, QColor(232, 232, 232, 115))
-            self.tree.addTopLevelItem(group_item)
+            group_item = None
             for page_type in page_types:
+                available = getattr(page_type, "available", None)
+                if callable(available) and not available():
+                    continue
+                if group_item is None:
+                    group_item = QTreeWidgetItem([group])
+                    group_item.setFlags(Qt.ItemIsEnabled)
+                    font = QFont(group_item.font(0))
+                    font.setBold(True)
+                    group_item.setFont(0, font)
+                    group_item.setForeground(0, QColor(232, 232, 232, 115))
+                    self.tree.addTopLevelItem(group_item)
                 page = page_type()
                 self.pages.append(page)
                 self.stack.addWidget(page)

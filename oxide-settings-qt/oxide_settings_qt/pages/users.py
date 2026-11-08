@@ -104,7 +104,7 @@ class UserDialog(widgets.Dialog):
         self.page = page
         self.account = account
         self.close_on_response = False
-        self.setMinimumSize(520, 640)
+        self.setMinimumSize(540, 640)
         self._error_notice: QWidget | None = None
 
         account_section = widgets.FormSection("Account")

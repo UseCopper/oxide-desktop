@@ -19,7 +19,9 @@ class SettingsApplication(QApplication):
     def __init__(self, argv: list[str]) -> None:
         super().__init__(argv)
         self.setApplicationName("Settings")
-        self.setApplicationDisplayName("Settings")
+        # Do not set an application display name. Qt appends it to every
+        # window title with an em dash on Wayland, which turned the account
+        # dialog into "Account — Settings".
         self.setOrganizationName("Oxide")
         self.setDesktopFileName("org.oxide.Settings")
 

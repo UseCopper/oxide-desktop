@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon, QPixmap
 
 _BUNDLED = Path(__file__).with_name("material-icons")
 
@@ -48,6 +49,7 @@ ALIASES: dict[str, tuple[str, str]] = {
     "audio-headset": ("headset", "audio-headset-symbolic"),
     "audio-card": ("speaker", "audio-speakers-symbolic"),
     "audio-input-microphone": ("mic", "audio-input-microphone-symbolic"),
+    "touchpad": ("touchpad", "input-touchpad-symbolic"),
     "input-mouse": ("mouse", "input-mouse-symbolic"),
     "input-keyboard": ("keyboard", "input-keyboard-symbolic"),
     "phone": ("smartphone", "phone-symbolic"),
@@ -75,4 +77,18 @@ def icon(name: str | None, size: int = 16) -> QIcon:
         # Device-reported icon names are not guaranteed to be in the bundled
         # set; a visible speaker beats a blank row.
         path = _bundled_path("speaker") or _bundled_path("info")
-    return QIcon(str(path)) if path is not None else QIcon()
+    if path is None:
+        return QIcon()
+    pixmap = QPixmap(str(path))
+    if pixmap.isNull():
+        return QIcon(str(path))
+    pixmap = pixmap.scaled(
+        size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation
+    )
+    result = QIcon()
+    # Use the same pixmap for the selected/active states: Qt otherwise tints
+    # the icon with the palette highlight when a sidebar row is selected.
+    for mode in (QIcon.Mode.Normal, QIcon.Mode.Selected, QIcon.Mode.Active):
+        for state in (QIcon.State.Off, QIcon.State.On):
+            result.addPixmap(pixmap, mode, state)
+    return result

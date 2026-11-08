@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
@@ -9,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 from oxide_settings import appearance
 
 DEFAULT_ACCENT = "#d8d8d8"
+_ARROW = str(Path(__file__).with_name("material-icons") / "expand_more-symbolic.svg")
 
 
 def _accent(value: str | None) -> str:
@@ -136,7 +139,7 @@ QCalendarWidget QAbstractItemView:enabled {
     selection-background-color: %(accent)s;
     selection-color: %(accent_fg)s;
 }
-QFrame#GroupCard, QFrame#FormSection {
+QFrame#GroupCard, QFrame#FormCard {
     background-color: #242424;
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 10px;
@@ -223,18 +226,41 @@ QComboBox {
     background-color: #2b2b2b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 7px;
-    padding: 6px 10px;
+    padding: 6px 30px 6px 10px;
     min-width: 110px;
 }
 QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 24px;
     border: none;
-    width: 22px;
+    background: transparent;
+}
+QComboBox::down-arrow {
+    image: url(%(arrow)s);
+    width: 14px;
+    height: 14px;
 }
 QComboBox QAbstractItemView {
     background-color: #2b2b2b;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    selection-background-color: %(accent)s;
-    selection-color: %(accent_fg)s;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    selection-background-color: %(accent_select)s;
+    selection-color: #ffffff;
+    outline: 0;
+}
+QComboBox QAbstractItemView::item {
+    min-height: 28px;
+    padding: 4px 8px;
+    border: none;
+}
+QComboBox QAbstractItemView::item:selected {
+    background-color: %(accent_select)s;
+    color: #ffffff;
+    border: none;
+}
+QComboBoxPrivateContainer {
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background-color: #2b2b2b;
 }
 QSlider {
     min-height: 26px;
@@ -309,7 +335,7 @@ QFrame#Notice {
     border-radius: 10px;
 }
 QLabel#NoticeTitle {
-    color: #f2d27a;
+    color: #e8e8e8;
     font-weight: 600;
 }
 QLabel#NoticeBody {
@@ -350,23 +376,34 @@ QFrame#DialogPlate {
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
 }
+QScrollArea#DialogScroll,
+QScrollArea#DialogScroll > QWidget,
+QScrollArea#DialogScroll > QWidget > QWidget,
+QWidget#DialogContent {
+    background: transparent;
+    border: none;
+}
 QFrame#Toast {
     background-color: #3a2e14;
     border: 1px solid rgba(255, 193, 7, 0.25);
     border-radius: 10px;
 }
-QFrame#FormSection {
-    background-color: #242424;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 10px;
+QLabel#OptionLabel {
+    color: #ececec;
+    font-size: 10pt;
+    font-weight: 500;
+}
+QLabel#DialogBody {
+    color: rgba(232, 232, 232, 0.65);
 }
 QLabel#FieldLabel {
-    color: rgba(232, 232, 232, 0.55);
-    font-size: 9pt;
+    color: rgba(232, 232, 232, 0.65);
+    font-size: 8.5pt;
+    font-weight: 500;
 }
 QLabel#FieldHint {
     color: rgba(232, 232, 232, 0.45);
-    font-size: 8.5pt;
+    font-size: 8pt;
 }
 QScrollBar:vertical {
     background: transparent;
@@ -412,6 +449,7 @@ class Theme(QObject):
             "accent_badge_border": _rgba(self.accent, 0.50),
             "accent_fill": _rgba(self.accent, 0.65),
             "accent_fill_hover": _rgba(self.accent, 0.75),
+            "arrow": _ARROW,
         }
         app = QApplication.instance()
         if app is not None:

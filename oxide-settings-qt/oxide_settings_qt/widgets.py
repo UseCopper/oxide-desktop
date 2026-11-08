@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSlider,
     QVBoxLayout,
@@ -205,6 +206,39 @@ class Slider(QSlider):
         self._timer.stop()
         self.committed.emit(self.value())
 
+    def _set_from_x(self, x: float) -> None:
+        # The visual thumb is deliberately only 4px wide, so make the whole
+        # track the hit area instead of requiring a grab of the thin line.
+        span = max(1, self.width() - 8)
+        ratio = min(1.0, max(0.0, (x - 4) / span))
+        self.setValue(
+            round(self.minimum() + ratio * (self.maximum() - self.minimum()))
+        )
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.LeftButton:
+            self.setSliderDown(True)
+            self._set_from_x(event.position().x())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self.isSliderDown():
+            self._set_from_x(event.position().x())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.LeftButton and self.isSliderDown():
+            self._set_from_x(event.position().x())
+            self.setSliderDown(False)
+            self._commit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
 
 class Badge(QLabel):
     def __init__(self, text: str = "", tone: str = "accent") -> None:
@@ -319,6 +353,16 @@ class DropdownRow(Row):
         super().__init__(title, subtitle, icon_name)
         self.combo = QComboBox()
         self.combo.setMinimumWidth(150)
+        # The popup's container is a private QFrame whose default palette is
+        # the light system palette. The item view does not cover the few
+        # pixels the container reserves for its scroll arrows, which showed
+        # up as white bands above and below the list.
+        popup = self.combo.view().window()
+        popup.setObjectName("ComboBoxPopup")
+        popup.setAttribute(Qt.WA_StyledBackground, True)
+        popup.setStyleSheet(
+            "QFrame#ComboBoxPopup { background-color: #2b2b2b; border: none; }"
+        )
         self.add_suffix(self.combo)
         self.set_action(lambda: self.combo.showPopup())
         self._callback: Callable[[object], None] | None = None
@@ -358,10 +402,13 @@ class SwitchOption(QWidget):
     def __init__(self, label: str) -> None:
         super().__init__()
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(QLabel(label), 1)
+        layout.setContentsMargins(0, 4, 0, 4)
+        layout.setSpacing(14)
+        caption = QLabel(label)
+        caption.setObjectName("OptionLabel")
+        layout.addWidget(caption, 1)
         self.switch = Switch()
-        layout.addWidget(self.switch)
+        layout.addWidget(self.switch, 0, Qt.AlignVCenter)
 
     def set_active(self, active: bool) -> None:
         self.switch.setChecked(active)
@@ -483,9 +530,26 @@ class Dialog(QDialog):
         plate = QFrame()
         plate.setObjectName("DialogPlate")
         outer.addWidget(plate)
-        content = QVBoxLayout(plate)
+        plate_layout = QVBoxLayout(plate)
+        plate_layout.setContentsMargins(0, 0, 0, 0)
+        plate_layout.setSpacing(0)
+
+        # As in the GTK app, the body scrolls when a dialog (the account
+        # editor, most of all) is taller than the window. Without this the
+        # layout squeezed entries down to a few pixels.
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("DialogScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        plate_layout.addWidget(self.scroll, 1)
+
+        body = QWidget()
+        body.setObjectName("DialogContent")
+        content = QVBoxLayout(body)
         content.setContentsMargins(24, 22, 24, 18)
-        content.setSpacing(14)
+        content.setSpacing(18)
 
         if description:
             label = QLabel(description)
@@ -494,13 +558,15 @@ class Dialog(QDialog):
             content.addWidget(label)
 
         self.content = QVBoxLayout()
-        self.content.setSpacing(14)
+        self.content.setSpacing(18)
         content.addLayout(self.content)
+        self.scroll.setWidget(body)
 
         self.footer = QHBoxLayout()
+        self.footer.setContentsMargins(24, 10, 24, 18)
         self.footer.setSpacing(8)
         self.footer.addStretch(1)
-        content.addLayout(self.footer)
+        plate_layout.addLayout(self.footer)
 
     def add(self, widget: QWidget) -> None:
         self.content.addWidget(widget)
@@ -553,19 +619,27 @@ class Dialog(QDialog):
         self._center()
 
 
-class FormSection(QFrame):
+class FormSection(QWidget):
+    """A titled card of fields inside a dialog.
+
+    The title sits above the card, matching the page group cards, rather
+    than inside it.
+    """
+
     def __init__(self, title: str) -> None:
         super().__init__()
-        self.setObjectName("FormSection")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         label = QLabel(title)
         label.setObjectName("GroupTitle")
         layout.addWidget(label)
-        self.body = QVBoxLayout()
-        self.body.setSpacing(10)
-        layout.addLayout(self.body)
+        card = QFrame()
+        card.setObjectName("FormCard")
+        layout.addWidget(card)
+        self.body = QVBoxLayout(card)
+        self.body.setContentsMargins(14, 14, 14, 14)
+        self.body.setSpacing(14)
 
     def add(self, widget: QWidget) -> None:
         self.body.addWidget(widget)
@@ -581,7 +655,7 @@ class Field(QWidget):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(6)
         caption = QLabel(label)
         caption.setObjectName("FieldLabel")
         layout.addWidget(caption)
