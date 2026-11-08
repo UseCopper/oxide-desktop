@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Oxide Settings
+GenericName=System Settings
+Comment=Manage this machine and Oxide Desktop
+Exec=oxide-settings-qt
+Icon=preferences-system
+Terminal=false
+Categories=Settings;DesktopSettings;Qt;
+Keywords=settings;system;network;wifi;bluetooth;users;drivers;appearance;
+StartupNotify=true

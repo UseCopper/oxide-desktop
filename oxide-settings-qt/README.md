@@ -26,3 +26,17 @@ Gio/GioSettings and the polkit session helper. The `__main__` module adds
 
 The panel and notification daemon are still GTK; `qt/panel-spike` is the
 layer-shell feasibility test for moving the panel next.
+
+
+## Making it the launcher target
+
+The panel launches `org.oxide.Settings`. To point that entry at the Qt app:
+
+```sh
+ln -sf "$PWD/oxide-settings-qt/oxide-settings-qt" ~/.local/bin/oxide-settings-qt
+install -Dm644 oxide-settings-qt/data/org.oxide.Settings.desktop \
+  ~/.local/share/applications/org.oxide.Settings.desktop
+```
+
+The launcher script resolves through the symlink, so it still finds the
+repository venv.

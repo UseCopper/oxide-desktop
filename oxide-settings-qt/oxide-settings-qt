@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+# Resolve through a symlink so ~/.local/bin/oxide-settings-qt works.
+SELF=$(readlink -f "$0")
+DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+cd "$DIR"
+exec "$DIR/../.venv/bin/python" -m oxide_settings_qt "$@"
