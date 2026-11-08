@@ -620,20 +620,22 @@ class Dialog(QDialog):
 
 
 class FormSection(QWidget):
-    """A titled card of fields inside a dialog.
+    """A card of fields inside a dialog.
 
-    The title sits above the card, matching the page group cards, rather
-    than inside it.
+    The optional title sits above the card, matching the page group cards,
+    rather than inside it. Callers that already label every field pass no
+    title so the card is not introduced by a redundant heading.
     """
 
-    def __init__(self, title: str) -> None:
+    def __init__(self, title: str = "") -> None:
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        label = QLabel(title)
-        label.setObjectName("GroupTitle")
-        layout.addWidget(label)
+        if title:
+            label = QLabel(title)
+            label.setObjectName("GroupTitle")
+            layout.addWidget(label)
         card = QFrame()
         card.setObjectName("FormCard")
         layout.addWidget(card)

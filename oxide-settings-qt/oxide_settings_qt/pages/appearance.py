@@ -90,11 +90,11 @@ class WallpaperPreview(QWidget):
 
 
 class ColorSwatch(QAbstractButton):
-    def __init__(self, colour: str) -> None:
+    def __init__(self, color: str) -> None:
         super().__init__()
-        self.colour = QColor(colour)
-        if not self.colour.isValid():
-            self.colour = QColor("#d8d8d8")
+        self.color = QColor(color)
+        if not self.color.isValid():
+            self.color = QColor("#d8d8d8")
         self.setCheckable(True)
         self.setFixedSize(34, 26)
         self.setCursor(Qt.PointingHandCursor)
@@ -103,7 +103,7 @@ class ColorSwatch(QAbstractButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(self.colour)
+        painter.setBrush(self.color)
         painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 5, 5)
         if self.isChecked():
             painter.setBrush(Qt.NoBrush)
@@ -116,7 +116,7 @@ class AccentDialog(widgets.Dialog):
     def __init__(self, current: str, parent: QWidget | None = None) -> None:
         super().__init__(
             "Accent Color",
-            "Choose the accent colour for Oxide Desktop.",
+            "Choose the accent color for Oxide Desktop.",
             parent,
         )
         self._selected = QColor(current)
@@ -130,13 +130,13 @@ class AccentDialog(widgets.Dialog):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(4)
         grid.setVerticalSpacing(4)
-        for index, colour in enumerate(PRESETS):
-            swatch = ColorSwatch(colour)
+        for index, color in enumerate(PRESETS):
+            swatch = ColorSwatch(color)
             self._group.addButton(swatch)
-            if QColor(colour).name() == self._selected.name():
+            if QColor(color).name() == self._selected.name():
                 swatch.setChecked(True)
             swatch.clicked.connect(
-                lambda _checked=False, value=colour: self._pick(value)
+                lambda _checked=False, value=color: self._pick(value)
             )
             grid.addWidget(swatch, index // 9, index % 9)
         self.add(holder)
@@ -161,24 +161,24 @@ class AccentDialog(widgets.Dialog):
         self.add_response("select", "Select", "suggested")
         self.set_default_response("select")
 
-    def _pick(self, colour: str) -> None:
-        self._selected = QColor(colour)
+    def _pick(self, color: str) -> None:
+        self._selected = QColor(color)
         self.hex.blockSignals(True)
         self.hex.setText(self._selected.name())
         self.hex.blockSignals(False)
-        self.preview.colour = self._selected
+        self.preview.color = self._selected
         self.preview.update()
 
     def _hex_changed(self, text: str) -> None:
-        colour = QColor(text)
-        if colour.isValid():
-            self._selected = colour
-            self.preview.colour = colour
+        color = QColor(text)
+        if color.isValid():
+            self._selected = color
+            self.preview.color = color
             self.preview.update()
 
     def chosen(self) -> QColor:
-        colour = QColor(self.hex.text())
-        return colour if colour.isValid() else self._selected
+        color = QColor(self.hex.text())
+        return color if color.isValid() else self._selected
 
 
 class AppearancePage(Page):
@@ -186,7 +186,7 @@ class AppearancePage(Page):
         super().__init__(
             "Appearance",
             "appearance",
-            keywords=("appearance", "accent", "colour", "color", "wallpaper", "panel"),
+            keywords=("appearance", "accent", "color", "wallpaper", "panel"),
         )
         self._current: appearance.Appearance | None = None
         self._mode = "fill"
@@ -296,11 +296,11 @@ class AppearancePage(Page):
         self._set_accent(current.accent)
 
     def _set_accent(self, accent: str) -> None:
-        colour = QColor(accent)
-        if not colour.isValid():
-            colour = QColor("#d8d8d8")
+        color = QColor(accent)
+        if not color.isValid():
+            color = QColor("#d8d8d8")
         swatch = QPixmap(24, 24)
-        swatch.fill(colour)
+        swatch.fill(color)
         self.accent_button.setIcon(QIcon(swatch))
         self.accent_button.setText(accent.upper())
         self.accent_button.setStyleSheet("text-align: left; padding-left: 8px;")
@@ -312,10 +312,10 @@ class AppearancePage(Page):
         def answered(response: str) -> None:
             if response != "select":
                 return
-            colour = dialog.chosen()
-            if not colour.isValid():
+            color = dialog.chosen()
+            if not color.isValid():
                 return
-            value = colour.name()
+            value = color.name()
 
             def done(result: str) -> None:
                 self._set_accent(result)

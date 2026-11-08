@@ -93,7 +93,7 @@ def accent() -> str | None:
         return normalize_hex(value)
     except ValueError:
         # The compositor validates what it writes; a hand-edited bad value is
-        # no accent rather than a colour the GUI has to pretend to parse.
+        # no accent rather than a color the GUI has to pretend to parse.
         return None
 
 

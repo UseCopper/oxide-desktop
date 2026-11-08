@@ -179,7 +179,7 @@ class SettingsWindow(QMainWindow):
 
     def accent_changed(self, value: str) -> None:
         # Qt repaints from the application stylesheet; pages that cache a
-        # colour (the wallpaper preview) can refresh themselves here.
+        # color (the wallpaper preview) can refresh themselves here.
         for page in self.pages:
             refresh = getattr(page, "accent_changed", None)
             if refresh is not None:

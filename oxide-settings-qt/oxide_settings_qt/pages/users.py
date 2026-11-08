@@ -107,7 +107,7 @@ class UserDialog(widgets.Dialog):
         self.setMinimumSize(540, 640)
         self._error_notice: QWidget | None = None
 
-        account_section = widgets.FormSection("Account")
+        account_section = widgets.FormSection()
         self.username = QLineEdit()
         self.full_name = QLineEdit()
         account_section.add(
@@ -120,7 +120,7 @@ class UserDialog(widgets.Dialog):
         account_section.add(widgets.Field("Full name", self.full_name))
         self.add(account_section)
 
-        options = widgets.FormSection("Options")
+        options = widgets.FormSection()
         self.admin = widgets.SwitchOption("Administrator")
         options.add(self.admin)
         self.locked: widgets.SwitchOption | None = None
@@ -132,7 +132,7 @@ class UserDialog(widgets.Dialog):
             options.add(self.autologin)
         self.add(options)
 
-        password_section = widgets.FormSection("Password")
+        password_section = widgets.FormSection()
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.Password)
         self.password.setPlaceholderText(
@@ -170,7 +170,7 @@ class UserDialog(widgets.Dialog):
         self.response.connect(self._answered)
 
     def _delete_section(self, account: users.User) -> None:
-        section = widgets.FormSection("Delete account")
+        section = widgets.FormSection()
         row = widgets.Row(f"Delete {account.display_name}")
         button = QPushButton("Delete…")
         button.setProperty("kind", "destructive")

@@ -15,34 +15,34 @@ _ARROW = str(Path(__file__).with_name("material-icons") / "expand_more-symbolic.
 
 
 def _accent(value: str | None) -> str:
-    colour = QColor(value or "")
-    return colour.name() if colour.isValid() else DEFAULT_ACCENT
+    color = QColor(value or "")
+    return color.name() if color.isValid() else DEFAULT_ACCENT
 
 
 def _foreground(value: str) -> str:
-    colour = QColor(value)
-    if not colour.isValid():
-        colour = QColor(DEFAULT_ACCENT)
+    color = QColor(value)
+    if not color.isValid():
+        color = QColor(DEFAULT_ACCENT)
     luminance = (
-        0.2126 * (colour.redF() ** 2.2)
-        + 0.7152 * (colour.greenF() ** 2.2)
-        + 0.0722 * (colour.blueF() ** 2.2)
+        0.2126 * (color.redF() ** 2.2)
+        + 0.7152 * (color.greenF() ** 2.2)
+        + 0.0722 * (color.blueF() ** 2.2)
     )
     return "#000000" if luminance > 0.35 else "#ffffff"
 
 
 def _rgba(value: str, alpha: float) -> str:
-    colour = QColor(value)
-    if not colour.isValid():
-        colour = QColor(DEFAULT_ACCENT)
-    return f"rgba({colour.red()}, {colour.green()}, {colour.blue()}, {alpha})"
+    color = QColor(value)
+    if not color.isValid():
+        color = QColor(DEFAULT_ACCENT)
+    return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
 
 
 def _bright(value: str) -> str:
-    colour = QColor(value)
-    if not colour.isValid():
-        colour = QColor(DEFAULT_ACCENT)
-    return colour.lighter(118).name()
+    color = QColor(value)
+    if not color.isValid():
+        color = QColor(DEFAULT_ACCENT)
+    return color.lighter(118).name()
 
 
 TEMPLATE = """
@@ -209,9 +209,10 @@ QPushButton[kind="destructive"] {
     color: #ff8a80;
 }
 QRadioButton::indicator {
-    width: 18px;
-    height: 18px;
-    border-radius: 9px;
+    width: 16px;
+    height: 16px;
+    /* 16px content + 2px border on each side = a 20px circle. */
+    border-radius: 10px;
     border: 2px solid rgba(255, 255, 255, 0.30);
     background: transparent;
 }
