@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -544,6 +545,82 @@ class Group(QWidget):
 
     def set_visible(self, visible: bool) -> None:
         self.setVisible(visible)
+
+
+class CollapsibleGroup(QWidget):
+    """A section whose card is built the first time it is opened."""
+
+    def __init__(
+        self,
+        title: str,
+        count: int,
+        populate: Callable[[], list[QWidget]],
+        *,
+        expanded: bool = False,
+    ) -> None:
+        super().__init__()
+        self._populate = populate
+        self._populated = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(6)
+        self.arrow = QToolButton()
+        self.arrow.setCheckable(True)
+        self.arrow.setChecked(expanded)
+        self.arrow.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.arrow.setAutoRaise(True)
+        self.arrow.setCursor(Qt.PointingHandCursor)
+        self.arrow.setFixedSize(18, 18)
+        self.arrow.setProperty("section", True)
+        self.arrow.toggled.connect(self._toggled)
+        header.addWidget(self.arrow, 0, Qt.AlignVCenter)
+
+        label = QLabel(title)
+        label.setObjectName("GroupTitle")
+        header.addWidget(label, 0, Qt.AlignVCenter)
+        count_label = QLabel(str(count))
+        count_label.setObjectName("SectionCount")
+        header.addWidget(count_label, 0, Qt.AlignVCenter)
+        header.addStretch(1)
+        layout.addLayout(header)
+
+        self.card = QFrame()
+        self.card.setObjectName("GroupCard")
+        self.rows = QVBoxLayout(self.card)
+        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setSpacing(0)
+        layout.addWidget(self.card)
+        self.card.setVisible(expanded)
+        if expanded:
+            self._fill()
+
+    def _fill(self) -> None:
+        if self._populated:
+            return
+        self._populated = True
+        for widget in self._populate():
+            self.add(widget)
+
+    def _toggled(self, checked: bool) -> None:
+        if checked:
+            self._fill()
+        self.arrow.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
+        self.card.setVisible(checked)
+
+    def add(self, widget: QWidget) -> None:
+        if self.rows.count() > 0:
+            separator = QFrame()
+            separator.setObjectName("Separator")
+            self.rows.addWidget(separator)
+        self.rows.addWidget(widget)
+
+    def is_expanded(self) -> bool:
+        return self.arrow.isChecked()
 
 
 class Dialog(QDialog):

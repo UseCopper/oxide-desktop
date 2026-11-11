@@ -10,12 +10,20 @@ right before offering to change anything.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import dbus, system
 
 PACKAGEKIT = "org.freedesktop.PackageKit"
+
+POLKIT = "org.freedesktop.PolicyKit1"
+POLKIT_PATH = "/org/freedesktop/PolicyKit1/Authority"
+POLKIT_INTERFACE = "org.freedesktop.PolicyKit1.Authority"
+INSTALL_ACTION = "org.freedesktop.packagekit.package-install"
+POLKIT_ALLOW_USER_INTERACTION = 1
+AUTH_TIMEOUT = 60_000
 
 
 @dataclass(frozen=True)
@@ -625,7 +633,70 @@ def search_driver_packages(vendor: str, done, failed) -> None:
         failed(err)
 
 
-def install_packages(package_ids, done, failed) -> None:
+def _process_start_time(pid: int) -> int | None:
+    try:
+        data = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    try:
+        fields = data[data.rindex(")") + 2 :].split()
+        return int(fields[19])
+    except (ValueError, IndexError):
+        return None
+
+
+def authorize_install() -> None:
+    """Ask polkit for interactive authorization to install packages.
+
+    Run this away from the UI thread: the polkit prompt is a window in this
+    same process, and it has to stay responsive while this call waits for the
+    answer. An authority that does not know the action is not fatal;
+    PackageKit repeats the check when the transaction starts.
+    """
+    try:
+        _Gio, GLib = _gi()
+        connection = dbus.bus(system=True)
+    except dbus.DBusError:
+        return
+
+    pid = os.getpid()
+    subject = (
+        "unix-process",
+        {
+            "pid": GLib.Variant("u", pid),
+            "start-time": GLib.Variant("t", _process_start_time(pid) or 0),
+        },
+    )
+    try:
+        reply = dbus.call(
+            connection,
+            POLKIT,
+            POLKIT_PATH,
+            POLKIT_INTERFACE,
+            "CheckAuthorization",
+            "((sa{sv})sa{ss}us)",
+            (
+                subject,
+                INSTALL_ACTION,
+                {},
+                POLKIT_ALLOW_USER_INTERACTION,
+                "",
+            ),
+            "(bba{ss})",
+            timeout=AUTH_TIMEOUT,
+        )
+    except dbus.ServiceUnavailable:
+        return
+    except dbus.DBusError:
+        # Unknown action or an authority that cannot answer: PackageKit still
+        # makes its own check.
+        return
+    authorized, _challenge, _details = reply.unpack()
+    if not authorized:
+        raise dbus.DBusError("Authentication was cancelled or denied.")
+
+
+def install_packages(package_ids, done, failed, progress=None) -> None:
     """Install (or downgrade to) a set of packages as one transaction."""
     package_ids = list(package_ids)
     if not package_ids:
@@ -649,6 +720,7 @@ def install_packages(package_ids, done, failed) -> None:
         return
 
     error: str | None = None
+    percentages: dict[str, int] = {}
     subscription = 0
 
     def on_signal(_connection, _sender, _path, _interface, signal, parameters, _user):
@@ -656,10 +728,17 @@ def install_packages(package_ids, done, failed) -> None:
         if signal == "ErrorCode":
             _code, details = parameters.unpack()
             error = details
+        elif signal == "ItemProgress" and progress is not None:
+            package_id, _status, percentage = parameters.unpack()
+            percentages[package_id] = int(percentage)
+            overall = sum(percentages.values()) / max(1, len(package_ids))
+            progress(int(overall))
         elif signal == "Finished":
             code = int(parameters.unpack()[0])
             _PENDING.pop(subscription, None)
             _connection.signal_unsubscribe(subscription)
+            if progress is not None:
+                progress(100)
             if error is not None and code != 0:
                 failed(dbus.DBusError(error))
             else:
@@ -686,6 +765,7 @@ def install_packages(package_ids, done, failed) -> None:
             "(tas)",
             (INSTALL_FLAGS, package_ids),
             None,
+            timeout=AUTH_TIMEOUT,
         )
     except dbus.DBusError as err:
         if subscription:

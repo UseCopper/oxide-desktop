@@ -150,6 +150,30 @@ QLabel#GroupTitle {
     font-weight: 600;
     padding: 0 4px;
 }
+QLabel#SectionCount {
+    color: rgba(232, 232, 232, 0.40);
+    font-size: 8.5pt;
+}
+QToolButton[section="true"] {
+    background: transparent;
+    border: none;
+    padding: 0;
+}
+QToolButton[section="true"]:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+    border-radius: 4px;
+}
+QProgressBar {
+    background-color: rgba(255, 255, 255, 0.08);
+    border: none;
+    border-radius: 5px;
+    min-height: 10px;
+    max-height: 10px;
+}
+QProgressBar::chunk {
+    background-color: %(accent)s;
+    border-radius: 5px;
+}
 QFrame#Row {
     background: transparent;
     border-radius: 8px;
@@ -323,8 +347,8 @@ QPushButton[scaling="true"]:checked {
 }
 
 QFrame#Notice {
-    background-color: rgba(255, 193, 7, 0.10);
-    border: 1px solid rgba(255, 193, 7, 0.20);
+    background-color: %(accent_badge)s;
+    border: 1px solid %(accent_badge_border)s;
     border-radius: 10px;
 }
 QLabel#NoticeTitle {
