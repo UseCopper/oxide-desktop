@@ -205,23 +205,15 @@ QPushButton[kind="suggested"] {
 QPushButton[kind="suggested"]:hover {
     background-color: %(accent_bright)s;
 }
+QPushButton:disabled {
+    color: rgba(232, 232, 232, 0.35);
+}
+QPushButton[kind="suggested"]:disabled {
+    background-color: %(accent_select)s;
+    color: rgba(255, 255, 255, 0.55);
+}
 QPushButton[kind="destructive"] {
     color: #ff8a80;
-}
-QRadioButton::indicator {
-    width: 16px;
-    height: 16px;
-    /* 16px content + 2px border on each side = a 20px circle. */
-    border-radius: 10px;
-    border: 2px solid rgba(255, 255, 255, 0.30);
-    background: transparent;
-}
-QRadioButton::indicator:hover {
-    border-color: rgba(255, 255, 255, 0.55);
-}
-QRadioButton::indicator:checked {
-    background-color: %(accent)s;
-    border: 2px solid %(accent)s;
 }
 QComboBox {
     background-color: #2b2b2b;

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
@@ -238,6 +238,45 @@ class Slider(QSlider):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+
+class Radio(QAbstractButton):
+    """A Material-style radio indicator with no text.
+
+    Qt stylesheet border-radius rounds the corners of the indicator's box;
+    painting an ellipse is the only way to guarantee a circle at every size
+    and scale.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(22, 22)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        accent = self.palette().highlight().color()
+        if not self.isEnabled():
+            accent.setAlphaF(0.45)
+        rect = self.rect().adjusted(2, 2, -2, -2)
+        if self.isChecked():
+            painter.setPen(QPen(accent, 2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(rect)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(accent)
+            painter.drawEllipse(rect.adjusted(5, 5, -5, -5))
+        else:
+            color = QColor(255, 255, 255, 140 if self.underMouse() else 76)
+            if not self.isEnabled():
+                color.setAlpha(38)
+            painter.setPen(QPen(color, 2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(rect)
+        painter.end()
 
 
 class Badge(QLabel):

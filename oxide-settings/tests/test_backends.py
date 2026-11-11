@@ -91,5 +91,64 @@ class DriverTests(unittest.TestCase):
         self.assertFalse(drivers.update_summary([package("nvidia", "1", False, "x")]).available)
 
 
+class UpdateGroupTests(unittest.TestCase):
+    def package(self, name, summary="", version="2"):
+        return drivers.UpdatePackage(
+            name=name,
+            version=version,
+            arch="x86_64",
+            repo="updates",
+            package_id=f"{name};{version};x86_64;updates",
+            summary=summary,
+            info=4,
+        )
+
+    def test_gpu_packages_stay_with_their_gpu(self):
+        nvidia = system.Gpu("card0", 0x10DE, 0x2482, "NVIDIA", "nvidia", "nvidia")
+        amd = system.Gpu("card1", 0x1002, 0x73FF, "AMD", "amdgpu", "amdgpu")
+        groups = drivers.group_updates(
+            [nvidia, amd],
+            [
+                self.package("nvidia-driver", "NVIDIA driver"),
+                self.package("mesa-dri-drivers", "Mesa drivers"),
+                self.package("iwlwifi-firmware", "Intel Wi-Fi firmware"),
+                self.package("bluez", "Bluetooth stack"),
+                self.package("firefox", "Web browser"),
+            ],
+        )
+        self.assertEqual([gpu.vendor for gpu, _ in groups.gpus], ["NVIDIA", "AMD"])
+        self.assertEqual(
+            [package.name for package in groups.gpus[0][1]], ["nvidia-driver"]
+        )
+        self.assertEqual(
+            [package.name for package in groups.gpus[1][1]], ["mesa-dri-drivers"]
+        )
+        self.assertEqual(
+            [(section, [p.name for p in items]) for section, items in groups.drivers],
+            [
+                ("Wi-Fi", ["iwlwifi-firmware"]),
+                ("Bluetooth", ["bluez"]),
+            ],
+        )
+        self.assertEqual([package.name for package in groups.packages], ["firefox"])
+        self.assertEqual(groups.count, 5)
+
+    def test_mesa_is_installed_once_when_two_cards_share_it(self):
+        first = system.Gpu("card0", 0x1002, 0x73FF, "AMD", "amdgpu", "amdgpu")
+        second = system.Gpu("card1", 0x1002, 0x73FF, "AMD", "amdgpu", "amdgpu")
+        groups = drivers.group_updates(
+            [first, second], [self.package("mesa-dri-drivers", "Mesa")]
+        )
+        self.assertEqual(len(groups.gpus), 2)
+        self.assertEqual(len(groups.all_ids), 1)
+
+    def test_unknown_driver_packages_are_general_packages(self):
+        self.assertIsNone(drivers.driver_category(self.package("firefox", "Browser")))
+        self.assertEqual(
+            drivers.driver_category(self.package("something", "Wi-Fi driver")),
+            "Wi-Fi",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,19 +1,11 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from oxide_settings import drivers
 
-from .. import icons, widgets
-from ..tasks import error_text, run_async
+from .. import widgets
+from ..tasks import error_text
 from .base import Page
 
 
@@ -24,15 +16,35 @@ class DriversPage(Page):
             "updates",
             keywords=(
                 "updates",
+                "packages",
                 "drivers",
+                "firmware",
                 "graphics",
                 "gpu",
+                "wifi",
+                "bluetooth",
                 "nvidia",
                 "amd",
                 "intel",
                 "mesa",
             ),
         )
+        self._report: list[drivers.GpuDriver] = []
+        self._all_ids: tuple[str, ...] = ()
+        self._checking = False
+        self._installing = False
+
+        self.refresh = QPushButton("Refresh")
+        self.refresh.setProperty("flat", True)
+        self.refresh.clicked.connect(self.reload)
+        self.add_action(self.refresh)
+
+        self.update_all = QPushButton("Update All")
+        self.update_all.setProperty("kind", "suggested")
+        self.update_all.setEnabled(False)
+        self.update_all.clicked.connect(self._confirm_all)
+        self.add_action(self.update_all)
+
         self.cards = QWidget()
         self.cards_layout = QVBoxLayout(self.cards)
         self.cards_layout.setContentsMargins(0, 0, 0, 0)
@@ -43,10 +55,20 @@ class DriversPage(Page):
         self.reload()
 
     def reload(self) -> None:
+        if self._checking or self._installing:
+            return
+        self._checking = True
+        self.refresh.setEnabled(False)
+        self.update_all.setText("Update All")
+        self.update_all.setEnabled(False)
+        self._clear()
+        self._notice(
+            "Checking for updates…", "Reading the package database.", "info"
+        )
         self.load(
             lambda: (drivers.report(), drivers.packagekit_available()),
             self._loaded,
-            self.show_error,
+            self._failed,
         )
 
     def _clear(self) -> None:
@@ -56,175 +78,208 @@ class DriversPage(Page):
             if widget is not None:
                 widget.deleteLater()
 
+    def _notice(self, title: str, body: str, tone: str) -> None:
+        self.cards_layout.addWidget(widgets.Notice(title, body, tone))
+
     def _loaded(self, result) -> None:
         report, packagekit = result
-        self._clear()
+        self._report = report
         if not packagekit:
-            self.cards_layout.addWidget(
-                widgets.Notice(
-                    "Driver updates need the software manager",
-                    "PackageKit is not running or not installed.",
-                    "warning",
-                )
+            self._checking = False
+            self.refresh.setEnabled(True)
+            self._clear()
+            self._notice(
+                "Updates need the software manager",
+                "PackageKit is not running or not installed.",
+                "warning",
             )
-        if not report:
-            self.cards_layout.addWidget(
-                widgets.EmptyState("No graphics card found", "drivers")
-            )
+            self._render_gpu_info(report, check_failed=True)
             return
-        for item in report:
-            card = DriverCard(self, item, packagekit)
-            self.cards_layout.addWidget(card)
-            if packagekit:
-                card.check()
-
-
-class DriverCard(QFrame):
-    def __init__(self, page: DriversPage, item: drivers.GpuDriver, packagekit: bool) -> None:
-        super().__init__()
-        self.setObjectName("GroupCard")
-        self.page = page
-        self.item = item
-        self.packagekit = packagekit
-        self._loaded = False
-        self._running = False
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
-
-        header = QHBoxLayout()
-        header.setSpacing(12)
-        image = QLabel()
-        image.setPixmap(icons.icon("gpu", 28).pixmap(28, 28))
-        image.setAlignment(Qt.AlignTop)
-        header.addWidget(image, 0, Qt.AlignTop)
-        text = QVBoxLayout()
-        text.setSpacing(3)
-        name = QLabel(item.gpu.display_name)
-        name.setStyleSheet("font-size: 11pt; font-weight: 600;")
-        name.setWordWrap(True)
-        meta = QLabel(self._meta_text())
-        meta.setStyleSheet("color: rgba(232,232,232,0.60);")
-        meta.setWordWrap(True)
-        text.addWidget(name)
-        text.addWidget(meta)
-        header.addLayout(text, 1)
-        self.check_button = QPushButton("Check for updates")
-        self.check_button.setProperty("flat", True)
-        self.check_button.setEnabled(packagekit)
-        self.check_button.clicked.connect(self.check)
-        header.addWidget(self.check_button, 0, Qt.AlignTop)
-        layout.addLayout(header)
-
-        self.updates = QVBoxLayout()
-        self.updates.setSpacing(8)
-        layout.addLayout(self.updates)
-
-    def _meta_text(self) -> str:
-        module = self.item.gpu.module or self.item.gpu.driver or "no kernel module"
-        parts = [module]
-        if self.item.version:
-            parts.append(f"version {self.item.version}")
-        parts.append("loaded" if self.item.loaded else "not loaded")
-        return " · ".join(parts)
-
-    def _clear_updates(self) -> None:
-        while self.updates.count():
-            item = self.updates.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-
-    def check(self) -> None:
-        if not self.packagekit or self._running or self._loaded:
-            return
-        self._running = True
-        self.check_button.setEnabled(False)
-        self.check_button.setText("Checking…")
-        self._clear_updates()
-        self.updates.addWidget(
-            widgets.Notice(
-                "Checking for updates…", "Reading the package database.", "info"
-            )
-        )
         try:
-            drivers.search_driver_packages(
-                self.item.gpu.vendor, self._filled, self._failed
-            )
-        except Exception as err:  # noqa: BLE001 - shown in the card
-            self._failed(err)
+            drivers.available_updates(self._updates_ready, self._updates_failed)
+        except Exception as err:  # noqa: BLE001 - shown in the page
+            self._updates_failed(err)
 
-    def _filled(self, packages) -> None:
-        self._loaded = True
-        self._running = False
-        self.check_button.setEnabled(True)
-        self.check_button.setText("Check again")
-        self._clear_updates()
-        update = drivers.update_summary(packages)
-        if update.installed_version is None:
-            self.updates.addWidget(
-                widgets.Notice(
-                    "No driver update is available",
-                    "This card is using the driver built into the system.",
-                    "info",
-                )
-            )
-            return
-        if not update.available:
-            self.updates.addWidget(
-                widgets.Notice(
-                    "Your driver is up to date",
-                    f"Version {update.installed_version} is installed.",
-                    "info",
-                )
-            )
-            return
-        row = widgets.Row(
-            "Update available",
-            f"Version {update.target_version} is ready to install.",
+    def _updates_ready(self, packages) -> None:
+        self._checking = False
+        self.refresh.setEnabled(True)
+        groups = drivers.group_updates(
+            [item.gpu for item in self._report], list(packages)
         )
-        button = QPushButton("Update")
-        button.setProperty("kind", "suggested")
-        button.clicked.connect(lambda: self._confirm(update))
-        row.add_suffix(button)
-        self.updates.addWidget(row)
-        installed = QLabel(f"Installed version {update.installed_version}")
-        installed.setStyleSheet("color: rgba(232,232,232,0.50);")
-        self.updates.addWidget(installed)
+        self._all_ids = groups.all_ids
+        self._render(groups)
+        if groups.count:
+            self.update_all.setText(f"Update All ({groups.count})")
+            self.update_all.setEnabled(not self._installing)
+        else:
+            self.update_all.setText("Update All")
+            self.update_all.setEnabled(False)
+
+    def _updates_failed(self, err: BaseException) -> None:
+        self._checking = False
+        self.refresh.setEnabled(True)
+        self._clear()
+        self._notice("Could not check for updates", error_text(err), "warning")
+        self._render_gpu_info(self._report, check_failed=True)
+        self.update_all.setText("Update All")
+        self.update_all.setEnabled(False)
 
     def _failed(self, err: BaseException) -> None:
-        self._loaded = False
-        self._running = False
-        self.check_button.setEnabled(True)
-        self.check_button.setText("Check again")
-        self._clear_updates()
-        self.updates.addWidget(
-            widgets.Notice("Could not check for updates", error_text(err), "warning")
-        )
+        self._checking = False
+        self.refresh.setEnabled(True)
+        self._clear()
+        self._notice("Could not read update information", error_text(err), "warning")
+        self.update_all.setText("Update All")
+        self.update_all.setEnabled(False)
 
-    def _confirm(self, update: drivers.DriverUpdate) -> None:
+    def _render(self, groups: drivers.UpdateGroups) -> None:
+        self._clear()
+        if groups.count:
+            noun = "update" if groups.count == 1 else "updates"
+            self._notice(
+                f"{groups.count} {noun} available",
+                "Use Update All to install them at once.",
+                "warning",
+            )
+        else:
+            self._notice(
+                "Everything is up to date",
+                "No package or driver updates are available.",
+                "info",
+            )
+
+        if not groups.gpus:
+            self._notice(
+                "No graphics card found",
+                "No display adapter was detected.",
+                "info",
+            )
+        for gpu, updates in groups.gpus:
+            item = next(
+                (entry for entry in self._report if entry.gpu == gpu), None
+            )
+            self._add_gpu(item, updates)
+
+        for section, updates in groups.drivers:
+            group = widgets.Group(section)
+            for package in updates:
+                group.add(self._package_row(package))
+            self.cards_layout.addWidget(group)
+
+        if groups.packages:
+            group = widgets.Group("Package Updates")
+            for package in groups.packages:
+                group.add(self._package_row(package))
+            self.cards_layout.addWidget(group)
+
+    def _render_gpu_info(
+        self, report: list[drivers.GpuDriver], *, check_failed: bool
+    ) -> None:
+        for item in report:
+            self._add_gpu(item, (), check_failed=check_failed)
+
+    def _add_gpu(
+        self,
+        item: drivers.GpuDriver | None,
+        updates: tuple[drivers.UpdatePackage, ...],
+        *,
+        check_failed: bool = False,
+    ) -> None:
+        if item is None:
+            return
+        group = widgets.Group(item.gpu.display_name)
+        module = item.gpu.module or item.gpu.driver or "no kernel module"
+        details = [module]
+        if item.version:
+            details.append(f"version {item.version}")
+        details.append("loaded" if item.loaded else "not loaded")
+        row = widgets.Row("Driver", " · ".join(details), "gpu")
+        if updates:
+            button = QPushButton("Update")
+            button.setProperty("flat", True)
+            button.clicked.connect(
+                lambda _checked=False, ids=tuple(p.package_id for p in updates), name=item.gpu.display_name: self._confirm_ids(
+                    ids, name
+                )
+            )
+            row.add_suffix(button)
+        group.add(row)
+
+        if updates:
+            for package in updates:
+                group.add(self._package_row(package))
+        elif check_failed:
+            group.add(
+                widgets.Row(
+                    "Could not check for updates",
+                    "The software manager did not answer for this card.",
+                )
+            )
+        else:
+            group.add(
+                widgets.Row(
+                    "Up to date",
+                    "No driver update is available for this card.",
+                )
+            )
+        self.cards_layout.addWidget(group)
+
+    @staticmethod
+    def _package_row(package: drivers.UpdatePackage) -> widgets.Row:
+        summary = package.summary.strip()
+        details = [f"{package.version} · {package.repo}"]
+        if summary:
+            details.insert(0, summary)
+        return widgets.Row(package.name, " · ".join(details))
+
+    def _confirm_all(self) -> None:
+        if not self._all_ids or self._installing:
+            return
+        self._confirm_ids(self._all_ids, "all updates")
+
+    def _confirm_ids(self, ids: tuple[str, ...], label: str) -> None:
+        if not ids or self._installing:
+            return
         dialog = widgets.Dialog(
-            "Update graphics driver?",
-            f"Install version {update.target_version}? This can take a few "
-            "minutes, and the screen may flicker while it is applied.",
+            f"Install {label}?",
+            f"{len(ids)} update{'s' if len(ids) != 1 else ''} will be installed. "
+            "This can take a few minutes, and may ask for a restart.",
             self.window(),
         )
         dialog.add_response("cancel", "Cancel")
-        dialog.add_response("update", "Update", "suggested")
-        dialog.set_default_response("update")
+        dialog.add_response("install", "Install", "suggested")
+        dialog.set_default_response("install")
 
         def answered(response: str) -> None:
-            if response == "update":
-                self._install(update)
+            if response == "install":
+                self._install(ids)
 
         dialog.response.connect(answered)
         dialog.present()
 
-    def _install(self, update: drivers.DriverUpdate) -> None:
-        self.check_button.setEnabled(False)
-        self.check_button.setText("Installing…")
-        drivers.install_packages(update.package_ids, self._installed, self._failed)
+    def _install(self, ids: tuple[str, ...]) -> None:
+        self._installing = True
+        self.refresh.setEnabled(False)
+        self.update_all.setText("Installing…")
+        self.update_all.setEnabled(False)
+        self._clear()
+        self._notice(
+            "Installing updates…",
+            "The software manager is applying the selected updates.",
+            "info",
+        )
+        try:
+            drivers.install_packages(ids, self._installed, self._install_failed)
+        except Exception as err:  # noqa: BLE001 - shown as a toast
+            self._install_failed(err)
 
-    def _installed(self, _ok: bool) -> None:
-        self.page.reload()
+    def _installed(self, ok: bool) -> None:
+        self._installing = False
+        if not ok:
+            self.show_error(RuntimeError("The software manager did not finish the update."))
+        self.reload()
+
+    def _install_failed(self, err: BaseException) -> None:
+        self._installing = False
+        self.show_error(err)
+        self.reload()

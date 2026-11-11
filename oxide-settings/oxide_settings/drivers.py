@@ -124,6 +124,68 @@ class DriverPackage:
 
 
 @dataclass(frozen=True)
+class UpdatePackage:
+    """One package PackageKit says has a newer version available."""
+
+    name: str
+    version: str
+    arch: str
+    repo: str
+    package_id: str
+    summary: str
+    info: int
+
+
+# The sections general driver updates are filed under, in page order.
+DRIVER_SECTIONS = (
+    "Wi-Fi",
+    "Bluetooth",
+    "Firmware",
+    "Chipset",
+    "Input",
+    "Other Drivers",
+)
+
+
+@dataclass(frozen=True)
+class UpdateGroups:
+    """The page's update sections.
+
+    Every GPU gets a section of its own, whether or not it has an update.
+    General drivers are grouped by the hardware they serve; everything else
+    is a package update.
+    """
+
+    gpus: tuple[tuple[system.Gpu, tuple[UpdatePackage, ...]], ...]
+    drivers: tuple[tuple[str, tuple[UpdatePackage, ...]], ...]
+    packages: tuple[UpdatePackage, ...]
+
+    @property
+    def all_ids(self) -> tuple[str, ...]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for _gpu, items in self.gpus:
+            for package in items:
+                if package.package_id not in seen:
+                    seen.add(package.package_id)
+                    result.append(package.package_id)
+        for _section, items in self.drivers:
+            for package in items:
+                if package.package_id not in seen:
+                    seen.add(package.package_id)
+                    result.append(package.package_id)
+        for package in self.packages:
+            if package.package_id not in seen:
+                seen.add(package.package_id)
+                result.append(package.package_id)
+        return tuple(result)
+
+    @property
+    def count(self) -> int:
+        return len(self.all_ids)
+
+
+@dataclass(frozen=True)
 class DriverUpdate:
     """A person-sized answer to “is there a driver update?”.
 
@@ -266,6 +328,214 @@ def _group(vendor: str, packages: list[DriverPackage]) -> list[DriverPackage]:
         members.sort(key=lambda package: (package.installed, _version_key(package.version)), reverse=True)
         result.extend(members[:10])
     return result
+
+
+def is_gpu_update(vendor: str, name: str) -> bool:
+    """Whether a package belongs to this GPU vendor's driver stack."""
+    lower = name.strip().lower()
+    vendor = vendor.strip().lower()
+    if vendor == "nvidia":
+        return lower.startswith(
+            (
+                "nvidia",
+                "akmod-nvidia",
+                "kmod-nvidia",
+                "xorg-x11-drv-nvidia",
+                "libnvidia",
+            )
+        )
+    if vendor in ("amd", "intel"):
+        if lower.startswith("mesa"):
+            return True
+        if lower.startswith(("vulkan-radeon", "vulkan-intel", "libvulkan-radeon")):
+            return True
+        if vendor == "amd":
+            return lower.startswith(("xorg-x11-drv-amdgpu", "xf86-video-amdgpu"))
+        return lower.startswith(("xorg-x11-drv-intel", "xf86-video-intel"))
+    return False
+
+
+def driver_category(package: UpdatePackage) -> str | None:
+    """Which hardware section a general driver update belongs in.
+
+    `None` means it is not a driver update and belongs with the packages.
+    """
+    text = f"{package.name} {package.summary}".lower()
+    if any(
+        word in text
+        for word in ("bluez", "bluetooth", "btusb", "btintel", "btrtl", "btbcm")
+    ):
+        return "Bluetooth"
+    if any(
+        word in text
+        for word in (
+            "wifi",
+            "wi-fi",
+            "wireless",
+            "iwlwifi",
+            "iwl",
+            "ath5k",
+            "ath9k",
+            "ath10k",
+            "ath11k",
+            "ath12k",
+            "rtw",
+            "rtl8",
+            "realtek",
+            "broadcom",
+            "brcm",
+        )
+    ):
+        return "Wi-Fi"
+    if any(word in text for word in ("firmware", "ucode", "microcode")):
+        return "Firmware"
+    if any(
+        word in text
+        for word in ("chipset", "pci", "i2c", "platform", "mobo", "motherboard")
+    ):
+        return "Chipset"
+    if any(
+        word in text
+        for word in ("libinput", "xorg-x11-drv", "xf86-input", "synaptics")
+    ):
+        return "Input"
+    if "driver" in text:
+        return "Other Drivers"
+    return None
+
+
+def group_updates(
+    gpus: list[system.Gpu], packages: list[UpdatePackage]
+) -> UpdateGroups:
+    """Split PackageKit's update list into the page's sections.
+
+    A package is assigned to a GPU section by vendor. The same package can be
+    listed under two cards of the same vendor (Mesa for two AMD cards, for
+    instance), but `all_ids` still installs it once.
+    """
+    unique: dict[str, UpdatePackage] = {}
+    for package in packages:
+        unique[package.package_id] = package
+    remaining = list(unique.values())
+
+    gpu_sections: list[tuple[system.Gpu, tuple[UpdatePackage, ...]]] = []
+    gpu_ids: set[str] = set()
+    for gpu in gpus:
+        matched = [p for p in remaining if is_gpu_update(gpu.vendor, p.name)]
+        matched.sort(key=lambda p: (p.name, _version_key(p.version)))
+        gpu_ids.update(p.package_id for p in matched)
+        gpu_sections.append((gpu, tuple(matched)))
+
+    remaining = [p for p in remaining if p.package_id not in gpu_ids]
+
+    by_section: dict[str, list[UpdatePackage]] = {}
+    package_updates: list[UpdatePackage] = []
+    for package in remaining:
+        section = driver_category(package)
+        if section is None:
+            package_updates.append(package)
+        else:
+            by_section.setdefault(section, []).append(package)
+
+    driver_sections = tuple(
+        (section, tuple(sorted(by_section[section], key=lambda p: (p.name, p.version))))
+        for section in DRIVER_SECTIONS
+        if section in by_section
+    )
+    package_updates.sort(key=lambda p: (p.name, p.version))
+    return UpdateGroups(
+        gpus=tuple(gpu_sections),
+        drivers=driver_sections,
+        packages=tuple(package_updates),
+    )
+
+
+def available_updates(done, failed) -> None:
+    """Collect every available update from PackageKit in one transaction.
+
+    `done` receives `UpdatePackage` rows, `failed` a `DBusError`. Like the
+    search helper, the transaction reports its results on the caller's main
+    loop.
+    """
+    try:
+        Gio, _GLib = _gi()
+        connection = dbus.bus(system=True)
+        path = dbus.call(
+            connection,
+            PACKAGEKIT,
+            PACKAGEKIT_PATH,
+            PACKAGEKIT,
+            "CreateTransaction",
+            None,
+            (),
+            "(o)",
+        ).unpack()[0]
+    except dbus.DBusError as err:
+        failed(err)
+        return
+
+    packages: list[UpdatePackage] = []
+    error: str | None = None
+    subscription = 0
+
+    def on_signal(_connection, _sender, _path, _interface, signal, parameters, _user):
+        nonlocal error
+        if signal == "Package":
+            info, package_id, summary = parameters.unpack()
+            parsed = parse_package_id(package_id)
+            if parsed is None:
+                return
+            name, version, arch, repo = parsed
+            packages.append(
+                UpdatePackage(
+                    name=name,
+                    version=version,
+                    arch=arch,
+                    repo=repo,
+                    package_id=package_id,
+                    summary=summary,
+                    info=int(info),
+                )
+            )
+        elif signal == "ErrorCode":
+            _code, details = parameters.unpack()
+            error = details
+        elif signal == "Finished":
+            _PENDING.pop(subscription, None)
+            _connection.signal_unsubscribe(subscription)
+            if error is not None and not packages:
+                failed(dbus.DBusError(error))
+            else:
+                done(packages)
+
+    try:
+        subscription = connection.signal_subscribe(
+            PACKAGEKIT,
+            TRANSACTION,
+            None,
+            path,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            on_signal,
+            None,
+        )
+        _PENDING[subscription] = (connection, path)
+        dbus.call(
+            connection,
+            PACKAGEKIT,
+            path,
+            TRANSACTION,
+            "GetUpdates",
+            "(t)",
+            (0,),
+            None,
+            timeout=10000,
+        )
+    except dbus.DBusError as err:
+        if subscription:
+            _PENDING.pop(subscription, None)
+            connection.signal_unsubscribe(subscription)
+        failed(err)
 
 
 def search_driver_packages(vendor: str, done, failed) -> None:

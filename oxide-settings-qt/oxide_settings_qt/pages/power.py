@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QButtonGroup, QRadioButton
+from PySide6.QtWidgets import QButtonGroup
 
 from oxide_settings import power
 
@@ -71,7 +71,7 @@ class PowerPage(Page):
         group.setExclusive(True)
         for profile in profiles:
             row = widgets.Row(profile.label, profile.description)
-            radio = QRadioButton()
+            radio = widgets.Radio()
             radio.setChecked(profile.name == active)
             group.addButton(radio)
             radio.toggled.connect(
