@@ -208,7 +208,6 @@ class DriversPage(Page):
                     "GPU Drivers",
                     self._unique_count(gpu_updates),
                     lambda: self._gpu_widgets(groups),
-                    expanded=True,
                 )
             )
         else:
@@ -264,7 +263,6 @@ class DriversPage(Page):
                 "GPU Drivers",
                 0,
                 widgets_for_report,
-                expanded=True,
             )
         )
 

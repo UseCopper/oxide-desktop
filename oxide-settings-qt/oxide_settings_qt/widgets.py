@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -547,6 +546,23 @@ class Group(QWidget):
         self.setVisible(visible)
 
 
+class ClickableLabel(QLabel):
+    """A label that reports a left click, without looking like a button."""
+
+    clicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class CollapsibleGroup(QWidget):
     """A section whose card is built the first time it is opened."""
 
@@ -561,6 +577,7 @@ class CollapsibleGroup(QWidget):
         super().__init__()
         self._populate = populate
         self._populated = False
+        self._expanded = expanded
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -569,15 +586,11 @@ class CollapsibleGroup(QWidget):
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
-        self.arrow = QToolButton()
-        self.arrow.setCheckable(True)
-        self.arrow.setChecked(expanded)
-        self.arrow.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
-        self.arrow.setAutoRaise(True)
-        self.arrow.setCursor(Qt.PointingHandCursor)
+        self.arrow = ClickableLabel()
         self.arrow.setFixedSize(18, 18)
-        self.arrow.setProperty("section", True)
-        self.arrow.toggled.connect(self._toggled)
+        self.arrow.setAlignment(Qt.AlignCenter)
+        self.arrow.setPixmap(self._arrow_pixmap())
+        self.arrow.clicked.connect(self._toggle)
         header.addWidget(self.arrow, 0, Qt.AlignVCenter)
 
         label = QLabel(title)
@@ -589,6 +602,10 @@ class CollapsibleGroup(QWidget):
         header.addStretch(1)
         layout.addLayout(header)
 
+        line = QFrame()
+        line.setObjectName("Separator")
+        layout.addWidget(line)
+
         self.card = QFrame()
         self.card.setObjectName("GroupCard")
         self.rows = QVBoxLayout(self.card)
@@ -599,6 +616,10 @@ class CollapsibleGroup(QWidget):
         if expanded:
             self._fill()
 
+    def _arrow_pixmap(self):
+        name = "expand_more" if self._expanded else "chevron_right"
+        return icons.icon(name, 16).pixmap(16, 16)
+
     def _fill(self) -> None:
         if self._populated:
             return
@@ -606,11 +627,12 @@ class CollapsibleGroup(QWidget):
         for widget in self._populate():
             self.add(widget)
 
-    def _toggled(self, checked: bool) -> None:
-        if checked:
+    def _toggle(self) -> None:
+        self._expanded = not self._expanded
+        if self._expanded:
             self._fill()
-        self.arrow.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
-        self.card.setVisible(checked)
+        self.arrow.setPixmap(self._arrow_pixmap())
+        self.card.setVisible(self._expanded)
 
     def add(self, widget: QWidget) -> None:
         if self.rows.count() > 0:
@@ -620,7 +642,7 @@ class CollapsibleGroup(QWidget):
         self.rows.addWidget(widget)
 
     def is_expanded(self) -> bool:
-        return self.arrow.isChecked()
+        return self._expanded
 
 
 class Dialog(QDialog):

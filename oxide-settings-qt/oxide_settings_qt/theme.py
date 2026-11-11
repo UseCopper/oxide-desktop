@@ -154,15 +154,6 @@ QLabel#SectionCount {
     color: rgba(232, 232, 232, 0.40);
     font-size: 8.5pt;
 }
-QToolButton[section="true"] {
-    background: transparent;
-    border: none;
-    padding: 0;
-}
-QToolButton[section="true"]:hover {
-    background-color: rgba(255, 255, 255, 0.06);
-    border-radius: 4px;
-}
 QProgressBar {
     background-color: rgba(255, 255, 255, 0.08);
     border: none;

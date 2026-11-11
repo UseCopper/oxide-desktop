@@ -33,6 +33,7 @@ ALIASES: dict[str, tuple[str, str]] = {
     "add": ("add", "list-add-symbolic"),
     "copy": ("content_copy", "edit-copy-symbolic"),
     "check": ("check_circle", "emblem-ok-symbolic"),
+    "chevron_right": ("chevron_right", "go-next-symbolic"),
     "warning": ("warning", "dialog-warning-symbolic"),
     "error": ("error", "dialog-error-symbolic"),
     "info": ("info", "dialog-information-symbolic"),
