@@ -362,17 +362,11 @@ class DriversPage(Page):
         self._clear()
         self._progress_widget = InstallProgress()
         self.cards_layout.addWidget(self._progress_widget)
-        self.load(
-            drivers.authorize_install,
-            lambda _result: self._start_install(ids),
-            self._install_failed,
-        )
+        self._start_install(ids)
 
     def _start_install(self, ids: tuple[str, ...]) -> None:
         if not self._installing:
             return
-        if self._progress_widget is not None:
-            self._progress_widget.set_status("Installing updates… 0%")
         try:
             drivers.install_packages(
                 ids,

@@ -10,7 +10,7 @@ right before offering to change anything.
 
 from __future__ import annotations
 
-import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,11 +18,8 @@ from . import dbus, system
 
 PACKAGEKIT = "org.freedesktop.PackageKit"
 
-POLKIT = "org.freedesktop.PolicyKit1"
-POLKIT_PATH = "/org/freedesktop/PolicyKit1/Authority"
-POLKIT_INTERFACE = "org.freedesktop.PolicyKit1.Authority"
-INSTALL_ACTION = "org.freedesktop.packagekit.package-install"
-POLKIT_ALLOW_USER_INTERACTION = 1
+# Authentication is a window the user has to read and answer. The privileged
+# call runs on a worker so this process's main loop is free to show it.
 AUTH_TIMEOUT = 60_000
 
 
@@ -648,69 +645,6 @@ def _exit_message(code: int) -> str:
     }.get(code, f"The transaction exited with code {code}.")
 
 
-def _process_start_time(pid: int) -> int | None:
-    try:
-        data = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    try:
-        fields = data[data.rindex(")") + 2 :].split()
-        return int(fields[19])
-    except (ValueError, IndexError):
-        return None
-
-
-def authorize_install() -> None:
-    """Ask polkit for interactive authorization to install packages.
-
-    Run this away from the UI thread: the polkit prompt is a window in this
-    same process, and it has to stay responsive while this call waits for the
-    answer. An authority that does not know the action is not fatal;
-    PackageKit repeats the check when the transaction starts.
-    """
-    try:
-        _Gio, GLib = _gi()
-        connection = dbus.bus(system=True)
-    except dbus.DBusError:
-        return
-
-    pid = os.getpid()
-    subject = (
-        "unix-process",
-        {
-            "pid": GLib.Variant("u", pid),
-            "start-time": GLib.Variant("t", _process_start_time(pid) or 0),
-        },
-    )
-    try:
-        reply = dbus.call(
-            connection,
-            POLKIT,
-            POLKIT_PATH,
-            POLKIT_INTERFACE,
-            "CheckAuthorization",
-            "((sa{sv})sa{ss}us)",
-            (
-                subject,
-                INSTALL_ACTION,
-                {},
-                POLKIT_ALLOW_USER_INTERACTION,
-                "",
-            ),
-            "((bba{ss}))",
-            timeout=AUTH_TIMEOUT,
-        )
-    except dbus.ServiceUnavailable:
-        return
-    except dbus.DBusError:
-        # Unknown action or an authority that cannot answer: PackageKit still
-        # makes its own check.
-        return
-    authorized, _challenge, _details = reply.unpack()[0]
-    if not authorized:
-        raise dbus.DBusError("Authentication was cancelled or denied.")
-
-
 def install_packages(package_ids, done, failed, progress=None) -> None:
     """Install (or downgrade to) a set of packages as one transaction."""
     package_ids = list(package_ids)
@@ -718,7 +652,7 @@ def install_packages(package_ids, done, failed, progress=None) -> None:
         done(True)
         return
     try:
-        Gio, _GLib = _gi()
+        Gio, GLib = _gi()
         connection = dbus.bus(system=True)
         path = dbus.call(
             connection,
@@ -773,22 +707,37 @@ def install_packages(package_ids, done, failed, progress=None) -> None:
             None,
         )
         _PENDING[subscription] = (connection, path)
-        dbus.call(
-            connection,
-            PACKAGEKIT,
-            path,
-            TRANSACTION,
-            "InstallPackages",
-            "(tas)",
-            (INSTALL_FLAGS, package_ids),
-            None,
-            timeout=AUTH_TIMEOUT,
-        )
-    except dbus.DBusError as err:
-        if subscription:
-            _PENDING.pop(subscription, None)
-            connection.signal_unsubscribe(subscription)
+    except Exception as err:  # noqa: BLE001 - reported to the page
         failed(err)
+        return
+
+    def call_install() -> None:
+        # This is the privileged call. PackageKit asks polkit for permission
+        # while the method is in flight; running it here leaves the main loop
+        # free to show the authentication dialog, exactly as the user pages do.
+        try:
+            dbus.call(
+                connection,
+                PACKAGEKIT,
+                path,
+                TRANSACTION,
+                "InstallPackages",
+                "(tas)",
+                (INSTALL_FLAGS, package_ids),
+                None,
+                timeout=AUTH_TIMEOUT,
+            )
+        except dbus.DBusError as err:
+
+            def report() -> bool:
+                _PENDING.pop(subscription, None)
+                connection.signal_unsubscribe(subscription)
+                failed(err)
+                return False
+
+            GLib.idle_add(report)
+
+    threading.Thread(target=call_install, daemon=True).start()
 
 
 def install_package(package_id: str, done, failed) -> None:
