@@ -186,6 +186,12 @@ QFrame#Separator {
     max-height: 1px;
     border: none;
 }
+QFrame#HeaderSeparator {
+    background-color: rgba(255, 255, 255, 0.10);
+    min-height: 1px;
+    max-height: 1px;
+    border: none;
+}
 QLabel#PageTitle {
     font-size: 20pt;
     font-weight: 700;

@@ -149,6 +149,10 @@ class UpdateGroupTests(unittest.TestCase):
             "Wi-Fi",
         )
 
+    def test_packagekit_exit_codes_are_explained(self):
+        self.assertIn("not authorized", drivers._exit_message(13))
+        self.assertIn("code 99", drivers._exit_message(99))
+
 
 if __name__ == "__main__":
     unittest.main()

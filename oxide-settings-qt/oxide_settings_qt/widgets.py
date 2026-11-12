@@ -595,16 +595,16 @@ class CollapsibleGroup(QWidget):
 
         label = QLabel(title)
         label.setObjectName("GroupTitle")
+        label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         header.addWidget(label, 0, Qt.AlignVCenter)
         count_label = QLabel(str(count))
         count_label.setObjectName("SectionCount")
+        count_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         header.addWidget(count_label, 0, Qt.AlignVCenter)
-        header.addStretch(1)
-        layout.addLayout(header)
-
         line = QFrame()
-        line.setObjectName("Separator")
-        layout.addWidget(line)
+        line.setObjectName("HeaderSeparator")
+        header.addWidget(line, 1, Qt.AlignVCenter)
+        layout.addLayout(header)
 
         self.card = QFrame()
         self.card.setObjectName("GroupCard")

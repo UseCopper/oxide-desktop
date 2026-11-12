@@ -633,6 +633,21 @@ def search_driver_packages(vendor: str, done, failed) -> None:
         failed(err)
 
 
+def _exit_message(code: int) -> str:
+    return {
+        2: "The package manager reported a failure.",
+        3: "The update was cancelled.",
+        4: "A signing key is required.",
+        5: "A license must be accepted.",
+        6: "The transaction was killed.",
+        7: "A media change is required.",
+        8: "Untrusted packages are not allowed.",
+        11: "There was nothing to do.",
+        12: "The packages are already installed.",
+        13: "The update was not authorized.",
+    }.get(code, f"The transaction exited with code {code}.")
+
+
 def _process_start_time(pid: int) -> int | None:
     try:
         data = Path(f"/proc/{pid}/stat").read_text()
@@ -682,7 +697,7 @@ def authorize_install() -> None:
                 POLKIT_ALLOW_USER_INTERACTION,
                 "",
             ),
-            "(bba{ss})",
+            "((bba{ss}))",
             timeout=AUTH_TIMEOUT,
         )
     except dbus.ServiceUnavailable:
@@ -691,7 +706,7 @@ def authorize_install() -> None:
         # Unknown action or an authority that cannot answer: PackageKit still
         # makes its own check.
         return
-    authorized, _challenge, _details = reply.unpack()
+    authorized, _challenge, _details = reply.unpack()[0]
     if not authorized:
         raise dbus.DBusError("Authentication was cancelled or denied.")
 
@@ -739,10 +754,12 @@ def install_packages(package_ids, done, failed, progress=None) -> None:
             _connection.signal_unsubscribe(subscription)
             if progress is not None:
                 progress(100)
-            if error is not None and code != 0:
+            if code == 1 and error is None:
+                done(True)
+            elif error is not None:
                 failed(dbus.DBusError(error))
             else:
-                done(code == 0)
+                failed(dbus.DBusError(_exit_message(code)))
 
     try:
         subscription = connection.signal_subscribe(
