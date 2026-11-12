@@ -85,7 +85,7 @@ QTreeWidget {
     outline: 0;
 }
 QTreeWidget::item {
-    padding: 7px 6px;
+    padding: 6px 6px;
     border-radius: 8px;
     color: #d8d8d8;
 }
@@ -188,6 +188,12 @@ QFrame#Separator {
 }
 QFrame#HeaderSeparator {
     background-color: rgba(255, 255, 255, 0.10);
+    min-height: 1px;
+    max-height: 1px;
+    border: none;
+}
+QFrame#SidebarSeparator {
+    background-color: rgba(255, 255, 255, 0.12);
     min-height: 1px;
     max-height: 1px;
     border: none;

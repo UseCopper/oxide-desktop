@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QFrame,
     QHBoxLayout,
     QLineEdit,
     QMainWindow,
@@ -89,7 +90,7 @@ class SettingsWindow(QMainWindow):
         self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
         self.tree.setFocusPolicy(Qt.NoFocus)
         self.tree.setIconSize(QSize(18, 18))
-        self.tree.setUniformRowHeights(True)
+        self.tree.setUniformRowHeights(False)
         side.addWidget(self.tree, 1)
         splitter.addWidget(sidebar)
 
@@ -108,8 +109,10 @@ class SettingsWindow(QMainWindow):
                 if callable(available) and not available():
                     continue
                 if group_item is None:
+                    if self.tree.topLevelItemCount() > 0:
+                        self._add_sidebar_separator()
                     group_item = QTreeWidgetItem([group])
-                    group_item.setFlags(Qt.ItemIsEnabled)
+                    group_item.setFlags(Qt.NoItemFlags)
                     font = QFont(group_item.font(0))
                     font.setBold(True)
                     group_item.setFont(0, font)
@@ -137,25 +140,46 @@ class SettingsWindow(QMainWindow):
 
     # ------------------------------------------------------------- navigation
 
+    def _add_sidebar_separator(self) -> None:
+        separator = QTreeWidgetItem([""])
+        separator.setFlags(Qt.NoItemFlags)
+        separator.setData(0, Qt.UserRole, "sidebar-separator")
+        separator.setSizeHint(0, QSize(0, 5))
+        self.tree.addTopLevelItem(separator)
+
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(8, 2, 8, 2)
+        layout.setSpacing(0)
+        line = QFrame()
+        line.setObjectName("SidebarSeparator")
+        line.setFixedHeight(1)
+        layout.addWidget(line)
+        self.tree.setItemWidget(separator, 0, holder)
+
     def _current_changed(self, current, _previous) -> None:
         if current is None:
             return
         index = current.data(0, Qt.UserRole)
-        if index is None:
+        if not isinstance(index, int):
             return
-        self.stack.setCurrentIndex(int(index))
-        self.pages[int(index)].on_shown()
+        self.stack.setCurrentIndex(index)
+        self.pages[index].on_shown()
 
     def _filter(self, text: str) -> None:
+        query = text.strip()
         for i in range(self.tree.topLevelItemCount()):
             group = self.tree.topLevelItem(i)
+            if group.data(0, Qt.UserRole) == "sidebar-separator":
+                group.setHidden(bool(query))
+                continue
             visible = 0
             for j in range(group.childCount()):
                 child = group.child(j)
                 index = child.data(0, Qt.UserRole)
-                if index is None:
+                if not isinstance(index, int):
                     continue
-                match = self.pages[int(index)].matches(text)
+                match = self.pages[index].matches(text)
                 child.setHidden(not match)
                 if match:
                     visible += 1
@@ -164,6 +188,8 @@ class SettingsWindow(QMainWindow):
         if current is not None and current.isHidden():
             for i in range(self.tree.topLevelItemCount()):
                 group = self.tree.topLevelItem(i)
+                if group.data(0, Qt.UserRole) == "sidebar-separator":
+                    continue
                 if group.isHidden():
                     continue
                 for j in range(group.childCount()):

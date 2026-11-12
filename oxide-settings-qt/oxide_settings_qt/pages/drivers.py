@@ -48,6 +48,12 @@ class InstallProgress(QFrame):
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
+        self.error = QLabel("")
+        self.error.setObjectName("FieldHint")
+        self.error.setWordWrap(True)
+        self.error.setVisible(False)
+        layout.addWidget(self.error)
+
     def set_status(self, text: str) -> None:
         self.status.setText(text)
 
@@ -55,6 +61,11 @@ class InstallProgress(QFrame):
         value = max(0, min(100, value))
         self.bar.setValue(value)
         self.status.setText(f"Installing updates… {value}%")
+
+    def set_error(self, text: str) -> None:
+        self.error.setText(text)
+        self.error.setVisible(True)
+        self.status.setText("Update failed.")
 
 
 class DriversPage(Page):
@@ -392,6 +403,13 @@ class DriversPage(Page):
 
     def _install_failed(self, err: BaseException) -> None:
         self._installing = False
-        self._progress_widget = None
+        if self._progress_widget is not None:
+            self._progress_widget.set_error(error_text(err))
         self.show_error(err)
-        self.reload()
+        self.refresh.setEnabled(True)
+        if self._all_ids:
+            self.update_all.setText(f"Update All ({len(self._all_ids)})")
+            self.update_all.setEnabled(True)
+        else:
+            self.update_all.setText("Update All")
+            self.update_all.setEnabled(False)
