@@ -40,6 +40,17 @@ pub enum Change {
     Wallpaper { path: PathBuf, mode: WallpaperMode },
     KeyboardLayout(String),
     Input { key: String, value: String },
+    Update { packages: Vec<String> },
+}
+
+/// The panel-side package command's state, shared with the settings app.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateState {
+    pub running: bool,
+    pub finished: bool,
+    pub ok: bool,
+    pub percent: u32,
+    pub status: String,
 }
 
 const INTROSPECTION: &str = r#"
@@ -63,6 +74,16 @@ const INTROSPECTION: &str = r#"
       <arg type="s" direction="in" name="value"/>
       <arg type="b" direction="out" name="accepted"/>
     </method>
+    <method name="StartUpdate">
+      <arg type="as" direction="in" name="packages"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <method name="GetUpdateStatus">
+      <arg type="u" direction="out" name="percent"/>
+      <arg type="s" direction="out" name="status"/>
+      <arg type="b" direction="out" name="finished"/>
+      <arg type="b" direction="out" name="ok"/>
+    </method>
     <method name="GetAppearance">
       <arg type="s" direction="out" name="accent"/>
       <arg type="s" direction="out" name="wallpaper"/>
@@ -78,20 +99,29 @@ const INTROSPECTION: &str = r#"
 "#;
 
 /// Offer the service on the session bus. The sender wakes the compositor.
-pub fn start(sender: Sender<Change>, appearance: Appearance) {
+pub fn start(
+    sender: Sender<Change>,
+    appearance: Appearance,
+    update: Arc<Mutex<UpdateState>>,
+) {
     let state = Arc::new(Mutex::new(appearance));
     let spawned = std::thread::Builder::new()
         .name("oxide-desktop-dbus".to_string())
         .spawn(move || {
             let context = glib::MainContext::new();
-            let _ = context.with_thread_default(|| serve(sender, state, &context));
+            let _ = context.with_thread_default(|| serve(sender, state, update, &context));
         });
     if let Err(err) = spawned {
         tracing::warn!(%err, "desktop: could not start the settings service");
     }
 }
 
-fn serve(sender: Sender<Change>, state: Arc<Mutex<Appearance>>, context: &glib::MainContext) {
+fn serve(
+    sender: Sender<Change>,
+    state: Arc<Mutex<Appearance>>,
+    update: Arc<Mutex<UpdateState>>,
+    context: &glib::MainContext,
+) {
     let connection = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
         Ok(connection) => connection,
         Err(err) => {
@@ -111,11 +141,19 @@ fn serve(sender: Sender<Change>, state: Arc<Mutex<Appearance>>, context: &glib::
         return;
     };
     let handled = state.clone();
+    let update_handled = update.clone();
     let registration = connection
         .register_object(PATH, &interface)
         .method_call(
             move |_connection, _sender, _path, _interface, method, parameters, invocation| {
-                handle(&handled, &sender, method, parameters, invocation);
+                handle(
+                    &handled,
+                    &update_handled,
+                    &sender,
+                    method,
+                    parameters,
+                    invocation,
+                );
             },
         )
         .build();
@@ -140,6 +178,7 @@ fn serve(sender: Sender<Change>, state: Arc<Mutex<Appearance>>, context: &glib::
 
 fn handle(
     state: &Arc<Mutex<Appearance>>,
+    update: &Arc<Mutex<UpdateState>>,
     sender: &Sender<Change>,
     method: &str,
     parameters: glib::Variant,
@@ -211,6 +250,47 @@ fn handle(
             if accepted {
                 announce(&connection, state);
             }
+        }
+        "StartUpdate" => {
+            let accepted = match parameters.get::<(Vec<String>,)>() {
+                Some((packages,)) => {
+                    let ready = match update.lock() {
+                        Ok(mut current) => {
+                            if current.running {
+                                false
+                            } else {
+                                *current = UpdateState {
+                                    running: true,
+                                    finished: false,
+                                    ok: false,
+                                    percent: 0,
+                                    status: "Waiting for authentication".to_string(),
+                                };
+                                true
+                            }
+                        }
+                        Err(_) => false,
+                    };
+                    if ready {
+                        let _ = sender.send(Change::Update { packages });
+                    }
+                    ready
+                }
+                _ => false,
+            };
+            invocation.return_value(Some(&(accepted,).to_variant()));
+        }
+        "GetUpdateStatus" => {
+            let (percent, status, finished, ok) = match update.lock() {
+                Ok(current) => (
+                    current.percent,
+                    current.status.clone(),
+                    current.finished,
+                    current.ok,
+                ),
+                Err(_) => (0, String::new(), true, false),
+            };
+            invocation.return_value(Some(&(percent, status, finished, ok).to_variant()));
         }
         "GetAppearance" => {
             let (accent, wallpaper, mode) = match state.lock() {
@@ -301,6 +381,24 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     );
                 }
             }
+            Change::Update { packages } => {
+                if let Some(panel) = self.panel_ipc.as_mut() {
+                    let mut message = String::from("update");
+                    for package in packages {
+                        message.push('\t');
+                        message.push_str(&crate::panel_proto::sanitize(&package));
+                    }
+                    panel.send_message(&message);
+                } else if let Ok(mut update) = self.update_state.lock() {
+                    *update = UpdateState {
+                        running: false,
+                        finished: true,
+                        ok: false,
+                        percent: 0,
+                        status: "The panel is not running.".to_string(),
+                    };
+                }
+            }
         }
     }
 }
@@ -334,6 +432,8 @@ mod tests {
             "ChangeWallpaper",
             "ChangeKeyboardLayout",
             "ChangeInputSetting",
+            "StartUpdate",
+            "GetUpdateStatus",
             "GetAppearance",
         ] {
             assert!(

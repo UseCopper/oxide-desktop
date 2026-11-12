@@ -100,6 +100,45 @@ def packagekit_available() -> bool:
     return dbus.has_owner(connection, PACKAGEKIT) or dbus.activatable(connection, PACKAGEKIT)
 
 
+# The update command itself belongs to the session shell. The settings app
+# only asks the compositor to start it and watches the status; the panel shows
+# the password popup and runs the privileged command beside it.
+
+OXIDE = "org.oxide.Desktop"
+OXIDE_PATH = "/org/oxide/Desktop"
+OXIDE_INTERFACE = "org.oxide.Desktop"
+
+
+def start_update(packages: list[str]) -> None:
+    reply = dbus.call(
+        dbus.bus(system=False),
+        OXIDE,
+        OXIDE_PATH,
+        OXIDE_INTERFACE,
+        "StartUpdate",
+        "(as)",
+        (list(packages),),
+        "(b)",
+    )
+    if not reply.unpack()[0]:
+        raise RuntimeError("Oxide Desktop is already installing an update.")
+
+
+def update_status() -> tuple[int, str, bool, bool]:
+    reply = dbus.call(
+        dbus.bus(system=False),
+        OXIDE,
+        OXIDE_PATH,
+        OXIDE_INTERFACE,
+        "GetUpdateStatus",
+        None,
+        (),
+        "(usbb)",
+    )
+    percent, status, finished, ok = reply.unpack()
+    return int(percent), str(status), bool(finished), bool(ok)
+
+
 # ---------------------------------------------------------------- PackageKit
 #
 # The package manager is the only thing that may install or remove a driver.

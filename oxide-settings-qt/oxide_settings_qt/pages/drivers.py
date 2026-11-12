@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
@@ -57,10 +58,10 @@ class InstallProgress(QFrame):
     def set_status(self, text: str) -> None:
         self.status.setText(text)
 
-    def set_progress(self, value: int) -> None:
+    def set_progress(self, value: int, text: str = "") -> None:
         value = max(0, min(100, value))
         self.bar.setValue(value)
-        self.status.setText(f"Installing updates… {value}%")
+        self.status.setText(text or f"Installing updates… {value}%")
 
     def set_error(self, text: str) -> None:
         self.error.setText(text)
@@ -90,9 +91,12 @@ class DriversPage(Page):
         )
         self._report: list[drivers.GpuDriver] = []
         self._all_ids: tuple[str, ...] = ()
+        self._all_packages: tuple[str, ...] = ()
+        self._update_count = 0
         self._checking = False
         self._installing = False
         self._progress_widget: InstallProgress | None = None
+        self._poll_timer: QTimer | None = None
 
         self.refresh = QPushButton("Refresh")
         self.refresh.setProperty("flat", True)
@@ -167,6 +171,16 @@ class DriversPage(Page):
             [item.gpu for item in self._report], list(packages)
         )
         self._all_ids = groups.all_ids
+        self._update_count = groups.count
+        all_packages: list[drivers.UpdatePackage] = []
+        for _gpu, items in groups.gpus:
+            all_packages.extend(items)
+        for _section, items in groups.drivers:
+            all_packages.extend(items)
+        all_packages.extend(groups.packages)
+        self._all_packages = tuple(
+            dict.fromkeys(package.name for package in all_packages)
+        )
         self._render(groups)
         if groups.count:
             self.update_all.setText(f"Update All ({groups.count})")
@@ -302,12 +316,12 @@ class DriversPage(Page):
         details.append("loaded" if item.loaded else "not loaded")
         row = widgets.Row(item.gpu.display_name, " · ".join(details), "gpu")
         if updates:
-            ids = tuple(package.package_id for package in updates)
+            names = tuple(package.name for package in updates)
             button = QPushButton("Update")
             button.setProperty("flat", True)
             button.clicked.connect(
-                lambda _checked=False, ids=ids, name=item.gpu.display_name: self._confirm_ids(
-                    ids, name
+                lambda _checked=False, names=names, name=item.gpu.display_name: self._confirm_packages(
+                    names, name
                 )
             )
             row.add_suffix(button)
@@ -340,18 +354,19 @@ class DriversPage(Page):
         return widgets.Row(package.name, " · ".join(details))
 
     def _confirm_all(self) -> None:
-        if not self._all_ids or self._installing:
+        if not self._all_packages or self._installing:
             return
-        self._confirm_ids(self._all_ids, "all updates")
+        self._confirm_packages(self._all_packages, "all updates")
 
-    def _confirm_ids(self, ids: tuple[str, ...], label: str) -> None:
-        if not ids or self._installing:
+    def _confirm_packages(self, packages: tuple[str, ...], label: str) -> None:
+        if not packages or self._installing:
             return
+        count = len(packages)
         dialog = widgets.Dialog(
             f"Install {label}?",
-            f"{len(ids)} update{'s' if len(ids) != 1 else ''} will be installed. "
+            f"{count} update{'s' if count != 1 else ''} will be installed. "
             "This can take a few minutes, and may ask for a restart. "
-            "You may be asked to authenticate.",
+            "The panel will ask for your password.",
             self.window(),
         )
         dialog.add_response("cancel", "Cancel")
@@ -360,12 +375,12 @@ class DriversPage(Page):
 
         def answered(response: str) -> None:
             if response == "install":
-                self._install(ids)
+                self._install(packages)
 
         dialog.response.connect(answered)
         dialog.present()
 
-    def _install(self, ids: tuple[str, ...]) -> None:
+    def _install(self, packages: tuple[str, ...]) -> None:
         self._installing = True
         self.refresh.setEnabled(False)
         self.update_all.setText("Installing…")
@@ -373,46 +388,51 @@ class DriversPage(Page):
         self._clear()
         self._progress_widget = InstallProgress()
         self.cards_layout.addWidget(self._progress_widget)
-        self.load(
-            drivers.authorize_install,
-            lambda _result: self._start_install(ids),
-            self._install_failed,
-        )
-
-    def _start_install(self, ids: tuple[str, ...]) -> None:
-        if not self._installing:
-            return
         try:
-            drivers.install_packages(
-                ids,
-                self._installed,
-                self._install_failed,
-                self._progress,
-            )
+            drivers.start_update(list(packages))
         except Exception as err:  # noqa: BLE001 - shown on the installing screen
             self._install_failed(err)
-
-    def _progress(self, percentage: int) -> None:
-        if self._progress_widget is not None:
-            self._progress_widget.set_progress(percentage)
-
-    def _installed(self, ok: bool) -> None:
-        if not ok:
-            self._install_failed(
-                RuntimeError("The software manager did not finish the update.")
-            )
             return
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(250)
+        self._poll_timer.timeout.connect(self._poll_update)
+        self._poll_timer.start()
+
+    def _stop_poll(self) -> None:
+        if self._poll_timer is not None:
+            self._poll_timer.stop()
+            self._poll_timer.deleteLater()
+            self._poll_timer = None
+
+    def _poll_update(self) -> None:
+        try:
+            percent, status, finished, ok = drivers.update_status()
+        except Exception as err:  # noqa: BLE001 - shown on the installing screen
+            self._stop_poll()
+            self._install_failed(err)
+            return
+        if self._progress_widget is not None:
+            self._progress_widget.set_progress(percent, status)
+        if not finished:
+            return
+        self._stop_poll()
         self._installing = False
-        self._progress_widget = None
-        self.reload()
+        if ok:
+            self._progress_widget = None
+            self.reload()
+        else:
+            self._install_failed(
+                RuntimeError(status or "The update did not finish.")
+            )
 
     def _install_failed(self, err: BaseException) -> None:
+        self._stop_poll()
         self._installing = False
         if self._progress_widget is not None:
             self._progress_widget.set_error(error_text(err))
         self.refresh.setEnabled(True)
-        if self._all_ids:
-            self.update_all.setText(f"Update All ({len(self._all_ids)})")
+        if self._update_count:
+            self.update_all.setText(f"Update All ({self._update_count})")
             self.update_all.setEnabled(True)
         else:
             self.update_all.setText("Update All")

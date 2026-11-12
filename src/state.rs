@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     collections::HashMap,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -327,6 +327,9 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// The panel connection, when the panel feature is enabled and it bound
     /// successfully.
     pub panel_ipc: Option<crate::panel_ipc::PanelIpc>,
+    /// The panel-side package command's progress, shared with the settings
+    /// service so the app can watch it.
+    pub update_state: Arc<Mutex<crate::desktop_dbus::UpdateState>>,
     /// Counter for assigning stable panel ids to windows.
     pub next_panel_id: u64,
     /// Windows the panel has asked a preview of that have not been rendered yet.
@@ -1017,7 +1020,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 }
             })
             .expect("Failed to create the appearance channel");
-        crate::desktop_dbus::start(appearance_tx, appearance);
+        let update_state = Arc::new(Mutex::new(crate::desktop_dbus::UpdateState::default()));
+        crate::desktop_dbus::start(appearance_tx, appearance, update_state.clone());
 
         let mut state = AnvilState {
             backend_data,
@@ -1086,6 +1090,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             snap_candidate: None,
             snap_candidate_since: Instant::now(),
             panel_ipc: None,
+            update_state,
             next_panel_id: 1,
             panel_preview_queue: std::collections::VecDeque::new(),
             panel_preview_queued: std::collections::HashSet::new(),

@@ -10,17 +10,19 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    io::{ErrorKind, Read, Write},
-
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     rc::Rc,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
 use gtk4::{gdk, gio, glib, prelude::*};
 use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation,
+    PasswordEntry, ProgressBar,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 
@@ -3497,6 +3499,15 @@ enum Confirm {
     Logout,
     /// Powering the machine off.
     Shutdown,
+    /// Installing the available package updates.
+    Update,
+}
+
+/// A message from the update command running beside the dialog.
+enum UpdateMsg {
+    Status(String),
+    Progress(f64, String),
+    Finished(bool, String),
 }
 
 struct Launcher {
@@ -3808,6 +3819,13 @@ struct Dialog {
     /// The way out that is always there, and where the keyboard starts.
     cancel: Button,
     confirm: Button,
+    /// The update controls, shown instead of the app list for Confirm::Update.
+    update_box: GtkBox,
+    password: PasswordEntry,
+    progress: ProgressBar,
+    status: Label,
+    /// Packages for the pending update; empty means every available update.
+    packages: RefCell<Vec<String>>,
     /// What the question is about now.
     state: Cell<DialogState>,
     /// Which of the two ways out is being asked about.
@@ -3876,6 +3894,24 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
     apps.add_css_class("dialog-apps");
     apps.set_visible(false);
 
+    // The update answer: a password and a progress bar in place of the app
+    // list. The dialog itself is the regular popup; the panel is where the
+    // privileged command runs, so closing the settings window cannot orphan it.
+    let status = Label::new(None);
+    status.add_css_class("dialog-status");
+    status.set_xalign(0.0);
+    status.set_wrap(true);
+    let password = PasswordEntry::new();
+    password.set_placeholder_text(Some("Password"));
+    password.set_hexpand(true);
+    let progress = ProgressBar::new();
+    progress.set_show_text(false);
+    let update_box = GtkBox::new(Orientation::Vertical, 10);
+    update_box.append(&status);
+    update_box.append(&password);
+    update_box.append(&progress);
+    update_box.set_visible(false);
+
     let cancel = Button::new();
     cancel.add_css_class("dialog-button");
     cancel.set_label("Cancel");
@@ -3896,6 +3932,7 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
     let content = GtkBox::new(Orientation::Vertical, 18);
     content.append(&question);
     content.append(&apps);
+    content.append(&update_box);
     content.append(&answers);
     content.set_halign(gtk4::Align::Center);
     content.set_valign(gtk4::Align::Center);
@@ -3936,6 +3973,11 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
         gap,
         cancel: cancel.clone(),
         confirm: confirm.clone(),
+        update_box,
+        password,
+        progress,
+        status,
+        packages: RefCell::new(Vec::new()),
         state: Cell::new(DialogState::None),
         action: Cell::new(None),
         closing: RefCell::new(Vec::new()),
@@ -4020,6 +4062,14 @@ fn dialog_ask(dialog: &Rc<Dialog>, what: Confirm, launcher: &std::rc::Weak<Launc
     dialog.action.set(Some(what));
     dialog.state.set(DialogState::Asking);
     dialog.opened_at.set(Instant::now());
+    if what == Confirm::Update {
+        dialog.password.set_text("");
+        dialog.password.set_sensitive(true);
+        dialog.progress.set_fraction(0.0);
+        dialog.status.set_text("Enter your password to install updates.");
+        dialog.confirm.set_sensitive(true);
+        dialog.cancel.set_sensitive(true);
+    }
     dialog.closing.borrow_mut().clear();
     while let Some(child) = dialog.apps.first_child() {
         dialog.apps.remove(&child);
@@ -4047,7 +4097,11 @@ fn dialog_ask(dialog: &Rc<Dialog>, what: Confirm, launcher: &std::rc::Weak<Launc
     // The keyboard starts on the way out. The other answer is the one that
     // ends a session; it should be reached deliberately, not by pressing
     // Return on a question that just appeared.
-    dialog.cancel.grab_focus();
+    if what == Confirm::Update {
+        dialog.password.grab_focus();
+    } else {
+        dialog.cancel.grab_focus();
+    }
     dialog_dim(dialog, true);
     // And the "anyway" button comes back on its own, three seconds after the
     // dialog opened -- or after the wait it is already in the middle of. It is
@@ -4097,10 +4151,149 @@ fn dialog_fade_answer(dialog: &Rc<Dialog>) {
 ///
 /// The apps are asked to close, and the list says how each of them is doing.
 /// Nothing is killed: the client is told, and the client decides.
+fn update_status_message(dialog: &Dialog, text: &str) -> String {
+    let percent = (dialog.progress.fraction() * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u32;
+    let clean = panel_proto::sanitize(text);
+    let clean = panel_proto::truncate(&clean);
+    format!("update-status\t{percent}\t{clean}")
+}
+
+fn dialog_update_start(dialog: &Rc<Dialog>) {
+    let password = dialog.password.text().to_string();
+    if password.is_empty() {
+        dialog.status.set_text("Enter your password to install updates.");
+        dialog.password.grab_focus();
+        return;
+    }
+    let packages = dialog.packages.borrow().clone();
+    dialog.confirm.set_label("Install");
+    dialog.confirm.set_sensitive(false);
+    dialog.password.set_sensitive(false);
+    dialog.cancel.set_sensitive(false);
+    dialog.status.set_text("Starting the update…");
+    dialog.progress.set_fraction(0.0);
+
+    let (tx, rx) = mpsc::channel::<UpdateMsg>();
+    std::thread::spawn(move || {
+        let mut command = Command::new("sudo");
+        command.args(["-S", "-p", "", "pkcon", "-p", "update", "-y"]);
+        if !packages.is_empty() {
+            command.args(&packages);
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                let _ = tx.send(UpdateMsg::Finished(
+                    false,
+                    format!("Could not start the update: {err}"),
+                ));
+                return;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = writeln!(stdin, "{password}");
+        }
+        let stderr = child.stderr.take().map(|stderr| {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let mut reader = BufReader::new(stderr);
+                let _ = reader.read_to_string(&mut text);
+                text
+            })
+        });
+        let mut last = String::from("Installing updates…");
+        if let Some(stdout) = child.stdout.take() {
+            for line in BufReader::new(stdout).lines().flatten() {
+                let line = line.trim().to_string();
+                if line.is_empty() {
+                    continue;
+                }
+                if let Some(value) = line.strip_prefix("Status:") {
+                    last = value.trim().to_string();
+                    let _ = tx.send(UpdateMsg::Status(last.clone()));
+                } else if let Some(value) = line.strip_prefix("Percentage:") {
+                    if let Ok(percent) = value.trim().parse::<f64>() {
+                        let fraction = (percent / 100.0).clamp(0.0, 1.0);
+                        let _ = tx.send(UpdateMsg::Progress(fraction, last.clone()));
+                    }
+                } else {
+                    last = line;
+                    let _ = tx.send(UpdateMsg::Status(last.clone()));
+                }
+            }
+        }
+        let status = child.wait();
+        let stderr = stderr
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let ok = status.map(|status| status.success()).unwrap_or(false);
+        let message = if ok {
+            "Updates installed".to_string()
+        } else if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            last
+        };
+        let _ = tx.send(UpdateMsg::Finished(ok, message));
+    });
+
+    let weak = Rc::downgrade(dialog);
+    glib::timeout_add_local(Duration::from_millis(100), move || {
+        let Some(dialog) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        while let Ok(message) = rx.try_recv() {
+            match message {
+                UpdateMsg::Status(text) => {
+                    dialog.status.set_text(&text);
+                    dialog.progress.pulse();
+                    let message = update_status_message(&dialog, &text);
+                    dialog.stream.send(&message);
+                }
+                UpdateMsg::Progress(value, text) => {
+                    dialog.progress.set_fraction(value);
+                    dialog.status.set_text(&text);
+                    let message = update_status_message(&dialog, &text);
+                    dialog.stream.send(&message);
+                }
+                UpdateMsg::Finished(ok, text) => {
+                    dialog.status.set_text(&text);
+                    dialog
+                        .progress
+                        .set_fraction(if ok { 1.0 } else { 0.0 });
+                    let message = update_status_message(&dialog, &text);
+                    dialog.stream.send(&message);
+                    dialog
+                        .stream
+                        .send(&format!("update-finished\t{}", if ok { 1 } else { 0 }));
+                    // The settings page owns the failure and the retry; keeping
+                    // this dialog open would leave two screens asking.
+                    dialog.state.set(DialogState::None);
+                    dialog_close(&dialog);
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
 fn dialog_confirm(dialog: &Rc<Dialog>) {
     let Some(action) = dialog.action.get() else {
         return;
     };
+    if action == Confirm::Update {
+        if dialog.state.get() == DialogState::Asking && dialog.confirm.is_sensitive() {
+            dialog_update_start(dialog);
+        }
+        return;
+    }
     match dialog.state.get() {
         DialogState::Asking => {
             // The menu the question was asked from has nothing left to say.
@@ -4114,6 +4307,7 @@ fn dialog_confirm(dialog: &Rc<Dialog>) {
             let message = match action {
                 Confirm::Logout => "logout",
                 Confirm::Shutdown => "shutdown",
+                Confirm::Update => return,
             };
             dialog_transition(dialog, DialogState::Closing);
             dialog.stream.send(message);
@@ -4207,6 +4401,18 @@ impl Dialog {
 
 /// The question is called off.
 fn dialog_cancel(dialog: &Rc<Dialog>) {
+    if dialog.action.get() == Some(Confirm::Update) {
+        // While the command is running the answer is already being carried out:
+        // a click behind the dialog must not pretend it was taken back.
+        if !dialog.confirm.is_sensitive() {
+            return;
+        }
+        dialog.stream.send("update-status\t0\tUpdate cancelled");
+        dialog.stream.send("update-finished\t0");
+        dialog.state.set(DialogState::None);
+        dialog_close(dialog);
+        return;
+    }
     if dialog.state.get() == DialogState::Closing {
         // The compositor is waiting for the apps: tell it to stop waiting.
         dialog.stream.send("cancel");
@@ -4350,6 +4556,7 @@ fn dialog_show(dialog: &Rc<Dialog>, state: DialogState) {
     let (question, answer) = match (state, action) {
         (DialogState::Asking, Some(Confirm::Logout)) => ("Log out now?", "Log out"),
         (DialogState::Asking, Some(Confirm::Shutdown)) => ("Shut down now?", "Shut down"),
+        (DialogState::Asking, Some(Confirm::Update)) => ("Authentication required", "Install"),
         (DialogState::Closing, Some(Confirm::Logout)) => ("Logging out", "Log out anyway"),
         (DialogState::Closing, Some(Confirm::Shutdown)) => ("Shutting down", "Shut down anyway"),
         _ => ("", ""),
@@ -4361,6 +4568,9 @@ fn dialog_show(dialog: &Rc<Dialog>, state: DialogState) {
     dialog.answers.set_visible(state != DialogState::None);
     dialog.apps.set_visible(
         state == DialogState::Closing && !dialog.closing.borrow().is_empty(),
+    );
+    dialog.update_box.set_visible(
+        action == Some(Confirm::Update) && state != DialogState::None,
     );
     // The button that overrules the apps is not on the dialog for the first
     // few seconds, so that a session cannot be ended by somebody who is still
@@ -6794,6 +7004,33 @@ scrollbar slider:active {{
     color: #e8e8e8;
     font-weight: 500;
 }}
+.dialog-plate entry,
+.dialog-plate passwordentry {{
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: none;
+    color: #e8e8e8;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: {cell_radius}px;
+    padding: 7px 9px;
+}}
+.dialog-plate entry:focus,
+.dialog-plate passwordentry:focus {{
+    border-color: rgb({r}, {g}, {b});
+}}
+.dialog-plate progressbar trough {{
+    background-color: rgba(255, 255, 255, 0.10);
+    background-image: none;
+    border: none;
+    border-radius: 4px;
+    min-height: 8px;
+}}
+.dialog-plate progressbar progress {{
+    background-color: rgb({r}, {g}, {b});
+    background-image: none;
+    border: none;
+    border-radius: 4px;
+    min-height: 8px;
+}}
 /* The apps that were asked to close: one row each, its mark and its name at
    the start and what it is doing at the end. The row is the plate the app
    menu's rows sit on, so the two are one panel in two places. */
@@ -6975,6 +7212,8 @@ enum PanelEvent {
     /// The session's accent changed. The compositor owns it now, and the panel
     /// is the other surface that has to follow.
     Accent((f64, f64, f64)),
+    /// The settings app asked for the available updates to be installed.
+    Update { packages: Vec<String> },
 }
 
 /// Reads the compositor's byte stream into events.
@@ -7094,6 +7333,9 @@ fn parse_frame(frame: &[u8]) -> Option<PanelEvent> {
                 .filter_map(|field| field.parse().ok())
                 .collect(),
         )),
+        Some("update") => Some(PanelEvent::Update {
+            packages: fields[1..].to_vec(),
+        }),
         _ => None,
     }
 }
@@ -7786,6 +8028,10 @@ fn start_polling(
                 PanelEvent::Refusing(ids) => {
                     // The apps that would not close, by name and by mark.
                     dialog_refusing(&dialog, &ids);
+                }
+                PanelEvent::Update { packages } => {
+                    dialog.packages.replace(packages);
+                    dialog_ask(&dialog, Confirm::Update, &Rc::downgrade(&launcher));
                 }
                 PanelEvent::OpenMenu => {
                     // The Super key, on its own. The menu opens where it is:
