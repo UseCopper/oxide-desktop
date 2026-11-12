@@ -94,7 +94,7 @@ QTreeWidget::item:selected {
     color: #ffffff;
 }
 QTreeWidget::item:hover:!selected {
-    background-color: rgba(255, 255, 255, 0.07);
+    background-color: transparent;
 }
 QTreeWidget::item:disabled {
     color: rgba(232, 232, 232, 0.45);
@@ -188,12 +188,6 @@ QFrame#Separator {
 }
 QFrame#HeaderSeparator {
     background-color: rgba(255, 255, 255, 0.10);
-    min-height: 1px;
-    max-height: 1px;
-    border: none;
-}
-QFrame#SidebarSeparator {
-    background-color: rgba(255, 255, 255, 0.12);
     min-height: 1px;
     max-height: 1px;
     border: none;

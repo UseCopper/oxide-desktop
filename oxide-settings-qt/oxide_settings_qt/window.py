@@ -7,12 +7,12 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QFrame,
     QHBoxLayout,
     QLineEdit,
     QMainWindow,
     QSplitter,
     QStackedWidget,
+    QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -37,6 +37,60 @@ from .pages import (
     WifiPage,
 )
 from .widgets import Toast
+
+class SidebarDelegate(QStyledItemDelegate):
+    """Keep group headings inert and draw the rules between them."""
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt API
+        if not index.parent().isValid():
+            rect = option.rect
+            if index.row() > 0:
+                painter.fillRect(
+                    rect.left() + 8,
+                    rect.top(),
+                    max(0, rect.width() - 16),
+                    1,
+                    QColor(255, 255, 255, 40),
+                )
+            painter.save()
+            font = index.data(Qt.FontRole)
+            painter.setFont(font if isinstance(font, QFont) else option.font)
+            painter.setPen(QColor(232, 232, 232, 115))
+            painter.drawText(
+                rect.adjusted(12, 0, -12, 0),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                str(index.data(Qt.DisplayRole) or ""),
+            )
+            painter.restore()
+            return
+        super().paint(painter, option, index)
+
+
+class SidebarTree(QTreeWidget):
+    """A tree where only real pages respond to the pointer."""
+
+    def _on_heading(self, event) -> bool:
+        index = self.indexAt(event.position().toPoint())
+        return index.isValid() and not index.parent().isValid()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._on_heading(event):
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._on_heading(event):
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._on_heading(event):
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
 
 GROUPS: list[tuple[str, list[type]]] = [
     ("Desktop", [AppearancePage]),
@@ -82,7 +136,7 @@ class SettingsWindow(QMainWindow):
         self.search.setClearButtonEnabled(True)
         side.addWidget(self.search)
 
-        self.tree = QTreeWidget()
+        self.tree = SidebarTree()
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(0)
         self.tree.setRootIsDecorated(False)
@@ -91,6 +145,7 @@ class SettingsWindow(QMainWindow):
         self.tree.setFocusPolicy(Qt.NoFocus)
         self.tree.setIconSize(QSize(18, 18))
         self.tree.setUniformRowHeights(False)
+        self.tree.setItemDelegate(SidebarDelegate(self.tree))
         side.addWidget(self.tree, 1)
         splitter.addWidget(sidebar)
 
@@ -109,10 +164,8 @@ class SettingsWindow(QMainWindow):
                 if callable(available) and not available():
                     continue
                 if group_item is None:
-                    if self.tree.topLevelItemCount() > 0:
-                        self._add_sidebar_separator()
                     group_item = QTreeWidgetItem([group])
-                    group_item.setFlags(Qt.NoItemFlags)
+                    group_item.setFlags(Qt.ItemIsEnabled)
                     font = QFont(group_item.font(0))
                     font.setBold(True)
                     group_item.setFont(0, font)
@@ -140,23 +193,6 @@ class SettingsWindow(QMainWindow):
 
     # ------------------------------------------------------------- navigation
 
-    def _add_sidebar_separator(self) -> None:
-        separator = QTreeWidgetItem([""])
-        separator.setFlags(Qt.NoItemFlags)
-        separator.setData(0, Qt.UserRole, "sidebar-separator")
-        separator.setSizeHint(0, QSize(0, 5))
-        self.tree.addTopLevelItem(separator)
-
-        holder = QWidget()
-        layout = QVBoxLayout(holder)
-        layout.setContentsMargins(8, 2, 8, 2)
-        layout.setSpacing(0)
-        line = QFrame()
-        line.setObjectName("SidebarSeparator")
-        line.setFixedHeight(1)
-        layout.addWidget(line)
-        self.tree.setItemWidget(separator, 0, holder)
-
     def _current_changed(self, current, _previous) -> None:
         if current is None:
             return
@@ -167,12 +203,8 @@ class SettingsWindow(QMainWindow):
         self.pages[index].on_shown()
 
     def _filter(self, text: str) -> None:
-        query = text.strip()
         for i in range(self.tree.topLevelItemCount()):
             group = self.tree.topLevelItem(i)
-            if group.data(0, Qt.UserRole) == "sidebar-separator":
-                group.setHidden(bool(query))
-                continue
             visible = 0
             for j in range(group.childCount()):
                 child = group.child(j)
@@ -188,8 +220,6 @@ class SettingsWindow(QMainWindow):
         if current is not None and current.isHidden():
             for i in range(self.tree.topLevelItemCount()):
                 group = self.tree.topLevelItem(i)
-                if group.data(0, Qt.UserRole) == "sidebar-separator":
-                    continue
                 if group.isHidden():
                     continue
                 for j in range(group.childCount()):

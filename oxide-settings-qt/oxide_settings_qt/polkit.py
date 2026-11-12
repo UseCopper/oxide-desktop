@@ -199,7 +199,13 @@ class PolkitAgent:
         if method == "BeginAuthentication":
             message = params.get_child_value(1).get_string()
             cookie = params.get_child_value(4).get_string()
-            uid = self._first_user(params.get_child_value(5))
+            identities = params.get_child_value(5)
+            uid = self._first_user(identities)
+            if uid is None and self._has_group(identities):
+                # An auth_admin action can offer only the administrator group.
+                # The person at the keyboard is normally a member; prompt for
+                # their own password rather than silently refusing.
+                uid = os.getuid()
             if uid is None:
                 invocation.return_value(None)
                 return
@@ -211,16 +217,28 @@ class PolkitAgent:
 
     @staticmethod
     def _first_user(identities: GLib.Variant) -> int | None:
+        fallback: int | None = None
         for index in range(identities.n_children()):
             identity = identities.get_child_value(index)
             if identity.get_child_value(0).get_string() != "unix-user":
                 continue
             try:
-                uid = identity.get_child_value(1).lookup_value("uid")
-                return int(uid.get_uint32())
+                uid = int(identity.get_child_value(1).lookup_value("uid").get_uint32())
             except (AttributeError, TypeError, ValueError):
                 continue
-        return None
+            if uid == os.getuid():
+                return uid
+            if fallback is None:
+                fallback = uid
+        return fallback
+
+    @staticmethod
+    def _has_group(identities: GLib.Variant) -> bool:
+        for index in range(identities.n_children()):
+            identity = identities.get_child_value(index)
+            if identity.get_child_value(0).get_string() == "unix-group":
+                return True
+        return False
 
     @staticmethod
     def _username(uid: int) -> str:
