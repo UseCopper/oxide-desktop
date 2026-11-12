@@ -37,7 +37,7 @@ from .pages import (
     UsersPage,
     WifiPage,
 )
-from .widgets import Toast
+
 
 class SidebarDelegate(QStyledItemDelegate):
     """Keep group headings inert and draw their rules beside the labels."""
@@ -196,10 +196,6 @@ class SettingsWindow(QMainWindow):
         self.tree.currentItemChanged.connect(self._current_changed)
         self.search.textChanged.connect(self._filter)
 
-        self.toast = Toast(central)
-        self.toast.setParent(central)
-        self.toast.hide()
-
         first = self.tree.topLevelItem(0).child(0)
         self.tree.setCurrentItem(first)
         self._current_changed(first, None)
@@ -243,9 +239,6 @@ class SettingsWindow(QMainWindow):
 
     # ------------------------------------------------------------------ misc
 
-    def show_error(self, title: str, message: str) -> None:
-        self.toast.error(title, message)
-
     def accent_changed(self, value: str) -> None:
         # Qt repaints from the application stylesheet; pages that cache a
         # color (the wallpaper preview) can refresh themselves here.
@@ -253,7 +246,3 @@ class SettingsWindow(QMainWindow):
             refresh = getattr(page, "accent_changed", None)
             if refresh is not None:
                 refresh(value)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
-        super().resizeEvent(event)
-        self.toast._place()

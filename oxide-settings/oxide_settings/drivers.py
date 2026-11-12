@@ -10,6 +10,7 @@ right before offering to change anything.
 
 from __future__ import annotations
 
+import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,12 @@ from pathlib import Path
 from . import dbus, system
 
 PACKAGEKIT = "org.freedesktop.PackageKit"
+
+POLKIT = "org.freedesktop.PolicyKit1"
+POLKIT_PATH = "/org/freedesktop/PolicyKit1/Authority"
+POLKIT_INTERFACE = "org.freedesktop.PolicyKit1.Authority"
+INSTALL_ACTION = "org.freedesktop.packagekit.package-install"
+POLKIT_ALLOW_USER_INTERACTION = 1
 
 # Authentication is a window the user has to read and answer. The privileged
 # call runs on a worker so this process's main loop is free to show it.
@@ -643,6 +650,68 @@ def _exit_message(code: int) -> str:
         12: "The packages are already installed.",
         13: "The update was not authorized.",
     }.get(code, f"The transaction exited with code {code}.")
+
+
+def _process_start_time(pid: int) -> int | None:
+    try:
+        data = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    try:
+        fields = data[data.rindex(")") + 2 :].split()
+        return int(fields[19])
+    except (ValueError, IndexError):
+        return None
+
+
+def authorize_install() -> None:
+    """Ask polkit for interactive authorization to install packages.
+
+    This is the call that draws the authentication dialog. It runs away from
+    the UI thread because the dialog belongs to this same process and has to
+    stay responsive while the authority waits for an answer.
+    """
+    try:
+        _Gio, GLib = _gi()
+        connection = dbus.bus(system=True)
+    except dbus.DBusError:
+        return
+
+    pid = os.getpid()
+    subject = (
+        "unix-process",
+        {
+            "pid": GLib.Variant("u", pid),
+            "start-time": GLib.Variant("t", _process_start_time(pid) or 0),
+        },
+    )
+    try:
+        reply = dbus.call(
+            connection,
+            POLKIT,
+            POLKIT_PATH,
+            POLKIT_INTERFACE,
+            "CheckAuthorization",
+            "((sa{sv})sa{ss}us)",
+            (
+                subject,
+                INSTALL_ACTION,
+                {},
+                POLKIT_ALLOW_USER_INTERACTION,
+                "",
+            ),
+            "((bba{ss}))",
+            timeout=AUTH_TIMEOUT,
+        )
+    except dbus.ServiceUnavailable:
+        return
+    except dbus.DBusError:
+        # Unknown action or an authority that cannot answer: PackageKit still
+        # makes its own check when the transaction starts.
+        return
+    authorized, _challenge, _details = reply.unpack()[0]
+    if not authorized:
+        raise dbus.DBusError("Authentication was cancelled or denied.")
 
 
 def install_packages(package_ids, done, failed, progress=None) -> None:

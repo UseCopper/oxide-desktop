@@ -30,6 +30,7 @@ class Page(QWidget):
         self.title = title
         self.icon_name = icon_name
         self.keywords = keywords
+        self._error_notice: Notice | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 22, 28, 22)
@@ -75,12 +76,21 @@ class Page(QWidget):
         done: Callable[[Any], None],
         failed: Callable[[BaseException], None] | None = None,
     ) -> None:
+        self.clear_error()
         run_async(work, done, failed or self.show_error)
 
+    def clear_error(self) -> None:
+        if self._error_notice is None:
+            return
+        self.content.removeWidget(self._error_notice)
+        self._error_notice.deleteLater()
+        self._error_notice = None
+
     def show_error(self, err: BaseException) -> None:
-        window = self.window()
-        if hasattr(window, "toast"):
-            window.toast.error("Something went wrong", error_text(err))
+        self.clear_error()
+        notice = Notice("Something went wrong", error_text(err), "warning")
+        self.content.insertWidget(0, notice)
+        self._error_notice = notice
 
     def notice(self, title: str, body: str, icon_name: str = "warning") -> None:
         self.content.insertWidget(0, Notice(title, body, icon_name))

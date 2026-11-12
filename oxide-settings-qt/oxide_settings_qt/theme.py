@@ -397,11 +397,6 @@ QWidget#DialogContent {
     background: transparent;
     border: none;
 }
-QFrame#Toast {
-    background-color: #3a2e14;
-    border: 1px solid rgba(255, 193, 7, 0.25);
-    border-radius: 10px;
-}
 QLabel#OptionLabel {
     color: #ececec;
     font-size: 10pt;

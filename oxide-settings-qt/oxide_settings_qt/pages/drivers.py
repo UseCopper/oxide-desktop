@@ -373,7 +373,11 @@ class DriversPage(Page):
         self._clear()
         self._progress_widget = InstallProgress()
         self.cards_layout.addWidget(self._progress_widget)
-        self._start_install(ids)
+        self.load(
+            drivers.authorize_install,
+            lambda _result: self._start_install(ids),
+            self._install_failed,
+        )
 
     def _start_install(self, ids: tuple[str, ...]) -> None:
         if not self._installing:
@@ -385,7 +389,7 @@ class DriversPage(Page):
                 self._install_failed,
                 self._progress,
             )
-        except Exception as err:  # noqa: BLE001 - shown as a toast
+        except Exception as err:  # noqa: BLE001 - shown on the installing screen
             self._install_failed(err)
 
     def _progress(self, percentage: int) -> None:
@@ -393,19 +397,19 @@ class DriversPage(Page):
             self._progress_widget.set_progress(percentage)
 
     def _installed(self, ok: bool) -> None:
-        self._installing = False
-        self._progress_widget = None
         if not ok:
-            self.show_error(
+            self._install_failed(
                 RuntimeError("The software manager did not finish the update.")
             )
+            return
+        self._installing = False
+        self._progress_widget = None
         self.reload()
 
     def _install_failed(self, err: BaseException) -> None:
         self._installing = False
         if self._progress_widget is not None:
             self._progress_widget.set_error(error_text(err))
-        self.show_error(err)
         self.refresh.setEnabled(True)
         if self._all_ids:
             self.update_all.setText(f"Update All ({len(self._all_ids)})")
