@@ -784,9 +784,12 @@ def install_packages(package_ids, done, failed, progress=None) -> None:
         # This is the privileged call. PackageKit asks polkit for permission
         # while the method is in flight; running it here leaves the main loop
         # free to show the authentication dialog, exactly as the user pages do.
+        # Use a connection of its own: a synchronous call on the main
+        # connection can hold its lock while polkit waits, freezing the UI.
         try:
+            worker_connection = dbus.bus(system=True)
             dbus.call(
-                connection,
+                worker_connection,
                 PACKAGEKIT,
                 path,
                 TRANSACTION,
