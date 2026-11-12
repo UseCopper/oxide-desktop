@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QSplitter,
     QStackedWidget,
+    QStyle,
     QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
@@ -39,30 +40,42 @@ from .pages import (
 from .widgets import Toast
 
 class SidebarDelegate(QStyledItemDelegate):
-    """Keep group headings inert and draw the rules between them."""
+    """Keep group headings inert and draw their rules beside the labels."""
 
     def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt API
         if not index.parent().isValid():
             rect = option.rect
-            if index.row() > 0:
-                painter.fillRect(
-                    rect.left() + 8,
-                    rect.top(),
-                    max(0, rect.width() - 16),
-                    1,
-                    QColor(255, 255, 255, 40),
-                )
+            text = str(index.data(Qt.DisplayRole) or "")
             painter.save()
             font = index.data(Qt.FontRole)
             painter.setFont(font if isinstance(font, QFont) else option.font)
             painter.setPen(QColor(232, 232, 232, 115))
+            text_rect = rect.adjusted(12, 0, -12, 0)
             painter.drawText(
-                rect.adjusted(12, 0, -12, 0),
+                text_rect,
                 Qt.AlignLeft | Qt.AlignVCenter,
-                str(index.data(Qt.DisplayRole) or ""),
+                text,
             )
+            start = text_rect.left() + painter.fontMetrics().horizontalAdvance(text) + 8
+            end = text_rect.right()
+            if start < end:
+                painter.fillRect(
+                    start,
+                    rect.center().y(),
+                    end - start,
+                    1,
+                    QColor(255, 255, 255, 40),
+                )
             painter.restore()
             return
+        if option.state & QStyle.State_MouseOver and not (
+            option.state & QStyle.State_Selected
+        ):
+            painter.save()
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 18))
+            painter.drawRoundedRect(option.rect.adjusted(0, 1, 0, -1), 8, 8)
+            painter.restore()
         super().paint(painter, option, index)
 
 
