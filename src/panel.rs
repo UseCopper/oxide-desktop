@@ -3901,6 +3901,7 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
     // privileged command runs, so closing the settings window cannot orphan it.
     let status = Label::new(None);
     status.add_css_class("dialog-status");
+    status.add_css_class("dialog-elevation");
     status.set_xalign(0.0);
     status.set_wrap(true);
     let password = PasswordEntry::new();
@@ -4079,6 +4080,11 @@ fn dialog_ask(dialog: &Rc<Dialog>, what: Confirm, launcher: &std::rc::Weak<Launc
             .set_text("Oxide Settings is asking for elevation.");
         dialog.confirm.set_sensitive(true);
         dialog.cancel.set_sensitive(true);
+        dialog.content.set_spacing(8);
+        dialog.answers.set_margin_top(10);
+    } else {
+        dialog.content.set_spacing(18);
+        dialog.answers.set_margin_top(0);
     }
     dialog.closing.borrow_mut().clear();
     while let Some(child) = dialog.apps.first_child() {
@@ -7020,6 +7026,11 @@ scrollbar slider:active {{
 .dialog-question {{
     color: #e8e8e8;
     font-weight: 500;
+}}
+.dialog-elevation {{
+    color: rgba(232, 232, 232, 0.70);
+    font-size: 13px;
+    font-weight: 400;
 }}
 .dialog-plate entry,
 .dialog-plate passwordentry {{
