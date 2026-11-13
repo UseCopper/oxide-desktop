@@ -3826,6 +3826,8 @@ struct Dialog {
     status: Label,
     /// Packages for the pending update; empty means every available update.
     packages: RefCell<Vec<String>>,
+    /// True while the update command is running.
+    updating: Cell<bool>,
     /// What the question is about now.
     state: Cell<DialogState>,
     /// Which of the two ways out is being asked about.
@@ -3904,8 +3906,12 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
     let password = PasswordEntry::new();
     password.set_placeholder_text(Some("Password"));
     password.set_hexpand(true);
+    // The peek icon is an animated child that appears on typing; in this
+    // fullscreen layer surface that animation is what wobbles the frame.
+    password.set_show_peek_icon(false);
     let progress = ProgressBar::new();
     progress.set_show_text(false);
+    progress.set_visible(false);
     let update_box = GtkBox::new(Orientation::Vertical, 10);
     update_box.append(&status);
     update_box.append(&password);
@@ -3978,6 +3984,7 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
         progress,
         status,
         packages: RefCell::new(Vec::new()),
+        updating: Cell::new(false),
         state: Cell::new(DialogState::None),
         action: Cell::new(None),
         closing: RefCell::new(Vec::new()),
@@ -4063,10 +4070,13 @@ fn dialog_ask(dialog: &Rc<Dialog>, what: Confirm, launcher: &std::rc::Weak<Launc
     dialog.state.set(DialogState::Asking);
     dialog.opened_at.set(Instant::now());
     if what == Confirm::Update {
+        dialog.updating.set(false);
         dialog.password.set_text("");
         dialog.password.set_sensitive(true);
         dialog.progress.set_fraction(0.0);
-        dialog.status.set_text("Enter your password to install updates.");
+        dialog.progress.set_visible(false);
+        dialog.status
+            .set_text("Oxide Settings is asking for elevation.");
         dialog.confirm.set_sensitive(true);
         dialog.cancel.set_sensitive(true);
     }
@@ -4163,17 +4173,20 @@ fn update_status_message(dialog: &Dialog, text: &str) -> String {
 fn dialog_update_start(dialog: &Rc<Dialog>) {
     let password = dialog.password.text().to_string();
     if password.is_empty() {
-        dialog.status.set_text("Enter your password to install updates.");
+        dialog.status.set_text("Enter your password.");
         dialog.password.grab_focus();
         return;
     }
     let packages = dialog.packages.borrow().clone();
+    dialog.updating.set(true);
     dialog.confirm.set_label("Install");
     dialog.confirm.set_sensitive(false);
     dialog.password.set_sensitive(false);
     dialog.cancel.set_sensitive(false);
     dialog.status.set_text("Starting the update…");
     dialog.progress.set_fraction(0.0);
+    dialog.progress.set_visible(true);
+    dialog_resize(dialog, DialogState::Asking);
 
     let (tx, rx) = mpsc::channel::<UpdateMsg>();
     std::thread::spawn(move || {
@@ -4274,6 +4287,7 @@ fn dialog_update_start(dialog: &Rc<Dialog>) {
                         .send(&format!("update-finished\t{}", if ok { 1 } else { 0 }));
                     // The settings page owns the failure and the retry; keeping
                     // this dialog open would leave two screens asking.
+                    dialog.updating.set(false);
                     dialog.state.set(DialogState::None);
                     dialog_close(&dialog);
                     return glib::ControlFlow::Break;
@@ -4289,7 +4303,7 @@ fn dialog_confirm(dialog: &Rc<Dialog>) {
         return;
     };
     if action == Confirm::Update {
-        if dialog.state.get() == DialogState::Asking && dialog.confirm.is_sensitive() {
+        if dialog.state.get() == DialogState::Asking && !dialog.updating.get() {
             dialog_update_start(dialog);
         }
         return;
@@ -4404,7 +4418,7 @@ fn dialog_cancel(dialog: &Rc<Dialog>) {
     if dialog.action.get() == Some(Confirm::Update) {
         // While the command is running the answer is already being carried out:
         // a click behind the dialog must not pretend it was taken back.
-        if !dialog.confirm.is_sensitive() {
+        if dialog.updating.get() {
             return;
         }
         dialog.stream.send("update-status\t0\tUpdate cancelled");
@@ -4556,7 +4570,7 @@ fn dialog_show(dialog: &Rc<Dialog>, state: DialogState) {
     let (question, answer) = match (state, action) {
         (DialogState::Asking, Some(Confirm::Logout)) => ("Log out now?", "Log out"),
         (DialogState::Asking, Some(Confirm::Shutdown)) => ("Shut down now?", "Shut down"),
-        (DialogState::Asking, Some(Confirm::Update)) => ("Authentication required", "Install"),
+        (DialogState::Asking, Some(Confirm::Update)) => ("Authentication needed", "Install"),
         (DialogState::Closing, Some(Confirm::Logout)) => ("Logging out", "Log out anyway"),
         (DialogState::Closing, Some(Confirm::Shutdown)) => ("Shutting down", "Shut down anyway"),
         _ => ("", ""),
@@ -4577,8 +4591,11 @@ fn dialog_show(dialog: &Rc<Dialog>, state: DialogState) {
     // clicking. The question's own answer is: that is what the dialog is for.
     // And Cancel is always there, because leaving is always allowed.
     let ready = anyway_ready(state, dialog.opened_at.get(), Instant::now());
-    dialog.confirm.set_visible(state != DialogState::Closing || ready);
-    dialog.confirm.set_sensitive(ready);
+    dialog.confirm
+        .set_visible(state != DialogState::Closing || ready);
+    dialog
+        .confirm
+        .set_sensitive(ready && !dialog.updating.get());
     // One answer on its own is centred; two answers sit at the ends of their
     // row. The space between them goes with the one at the end of it: a box
     // keeps the gap its hidden child left behind, and that gap is what puts a
@@ -7014,8 +7031,12 @@ scrollbar slider:active {{
     padding: 7px 9px;
 }}
 .dialog-plate entry:focus,
-.dialog-plate passwordentry:focus {{
+.dialog-plate entry:focus-within,
+.dialog-plate passwordentry:focus,
+.dialog-plate passwordentry:focus-within {{
     border-color: rgb({r}, {g}, {b});
+    box-shadow: none;
+    outline: none;
 }}
 .dialog-plate progressbar trough {{
     background-color: rgba(255, 255, 255, 0.10);
