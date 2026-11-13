@@ -21,8 +21,8 @@ use std::{
 
 use gtk4::{gdk, gio, glib, prelude::*};
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation,
-    PasswordEntry, ProgressBar,
+    Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry, Image, Label,
+    Orientation, ProgressBar,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 
@@ -3821,7 +3821,7 @@ struct Dialog {
     confirm: Button,
     /// The update controls, shown instead of the app list for Confirm::Update.
     update_box: GtkBox,
-    password: PasswordEntry,
+    password: Entry,
     progress: ProgressBar,
     status: Label,
     /// Packages for the pending update; empty means every available update.
@@ -3902,18 +3902,18 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
     let status = Label::new(None);
     status.add_css_class("dialog-status");
     status.add_css_class("dialog-elevation");
-    status.set_xalign(0.0);
+    status.set_xalign(0.5);
+    status.set_justify(gtk4::Justification::Center);
     status.set_wrap(true);
-    let password = PasswordEntry::new();
+    let password = Entry::new();
     password.set_placeholder_text(Some("Password"));
+    password.set_visibility(false);
+    password.set_input_purpose(gtk4::InputPurpose::Password);
     password.set_hexpand(true);
-    // The peek icon is an animated child that appears on typing; in this
-    // fullscreen layer surface that animation is what wobbles the frame.
-    password.set_show_peek_icon(false);
     let progress = ProgressBar::new();
     progress.set_show_text(false);
     progress.set_visible(false);
-    let update_box = GtkBox::new(Orientation::Vertical, 10);
+    let update_box = GtkBox::new(Orientation::Vertical, 8);
     update_box.append(&status);
     update_box.append(&password);
     update_box.append(&progress);
@@ -4080,8 +4080,8 @@ fn dialog_ask(dialog: &Rc<Dialog>, what: Confirm, launcher: &std::rc::Weak<Launc
             .set_text("Oxide Settings is asking for elevation.");
         dialog.confirm.set_sensitive(true);
         dialog.cancel.set_sensitive(true);
-        dialog.content.set_spacing(8);
-        dialog.answers.set_margin_top(10);
+        dialog.content.set_spacing(4);
+        dialog.answers.set_margin_top(14);
     } else {
         dialog.content.set_spacing(18);
         dialog.answers.set_margin_top(0);
@@ -7017,7 +7017,7 @@ scrollbar slider:active {{
    dimmed screen. The plate is the bar's own fill, like the two menus, so the
    three of them are one panel in three places. */
 .dialog-plate {{
-    padding: 14px 18px;
+    padding: 12px 18px;
     background-color: rgba({panel_r}, {panel_g}, {panel_b}, 0.95);
     background-image: none;
     border: 1px solid rgba(255, 255, 255, {menu_edge_a});
@@ -7029,7 +7029,7 @@ scrollbar slider:active {{
 }}
 .dialog-elevation {{
     color: rgba(232, 232, 232, 0.70);
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 400;
 }}
 .dialog-plate entry,
@@ -7039,7 +7039,9 @@ scrollbar slider:active {{
     color: #e8e8e8;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: {cell_radius}px;
-    padding: 7px 9px;
+    padding: 5px 8px;
+    min-height: 0;
+    caret-color: transparent;
 }}
 .dialog-plate entry:focus,
 .dialog-plate entry:focus-within,
