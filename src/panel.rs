@@ -3910,6 +3910,7 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
     password.set_visibility(false);
     password.set_input_purpose(gtk4::InputPurpose::Password);
     password.set_hexpand(true);
+    password.set_margin_top(6);
     let progress = ProgressBar::new();
     progress.set_show_text(false);
     progress.set_visible(false);
