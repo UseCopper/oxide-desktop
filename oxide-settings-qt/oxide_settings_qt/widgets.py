@@ -383,11 +383,15 @@ class SliderRow(Row):
 
 
 class MenuDelegate(QStyledItemDelegate):
-    """Paint the hover plate in combo popups.
+    """Paint combo popup rows, including their hover and selected plates.
 
     Qt's stylesheet item:hover selector does not reach the combo's private
-    popup list, so the row gets its highlight from the delegate instead.
+    popup list, and forcing row sizes through the stylesheet made the list's
+    hit areas overlap. The row height and the plates are therefore set here,
+    where the view takes its layout from the delegate.
     """
+
+    ROW_HEIGHT = 32
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -401,26 +405,38 @@ class MenuDelegate(QStyledItemDelegate):
         if isinstance(parent, QWidget):
             parent.viewport().update()
 
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt API
+        size = super().sizeHint(option, index)
+        return QSize(max(size.width() + 20, 120), self.ROW_HEIGHT)
+
     def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt API
         selected = bool(option.state & QStyle.State_Selected)
+        hovered = index.row() == self.hovered or bool(
+            option.state & QStyle.State_MouseOver
+        )
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        plate = option.rect.adjusted(2, 2, -2, -2)
         if selected:
             colour = option.palette.highlight().color()
-            colour.setAlpha(72)
-            painter.save()
+            colour.setAlpha(90)
+        elif hovered:
+            colour = QColor(255, 255, 255, 28)
+        else:
+            colour = None
+        if colour is not None:
             painter.setPen(Qt.NoPen)
             painter.setBrush(colour)
-            painter.drawRoundedRect(option.rect.adjusted(2, 1, -2, -1), 5, 5)
-            painter.restore()
-        if (
-            index.row() == self.hovered
-            or option.state & QStyle.State_MouseOver
-        ) and not selected:
-            painter.save()
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 32))
-            painter.drawRoundedRect(option.rect.adjusted(2, 1, -2, -1), 5, 5)
-            painter.restore()
-        super().paint(painter, option, index)
+            painter.drawRoundedRect(plate, 6, 6)
+        painter.setPen(QColor("#e8e8e8") if not selected else QColor("#ffffff"))
+        text_rect = plate.adjusted(10, 0, -10, 0)
+        text = str(index.data(Qt.DisplayRole) or "")
+        painter.drawText(
+            text_rect,
+            Qt.AlignVCenter | Qt.AlignLeft,
+            option.fontMetrics.elidedText(text, Qt.ElideRight, text_rect.width()),
+        )
+        painter.restore()
 
 
 class MenuHoverFilter(QObject):

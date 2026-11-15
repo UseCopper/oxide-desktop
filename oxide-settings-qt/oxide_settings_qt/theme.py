@@ -289,18 +289,7 @@ QComboBox::down-arrow {
 QComboBox QAbstractItemView {
     background-color: #2b2b2b;
     border: 1px solid rgba(255, 255, 255, 0.12);
-    selection-background-color: %(accent_select)s;
-    selection-color: #ffffff;
     outline: 0;
-}
-QComboBox QAbstractItemView::item:selected {
-    background-color: %(accent_select)s;
-    color: #ffffff;
-    border: none;
-}
-QComboBox QAbstractItemView::item:hover {
-    background-color: rgba(255, 255, 255, 0.10);
-    color: #ffffff;
 }
 QComboBoxPrivateContainer {
     border: 1px solid rgba(255, 255, 255, 0.12);
