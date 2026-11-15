@@ -12,7 +12,6 @@ from PySide6.QtCore import (
     QEvent,
     QModelIndex,
     QObject,
-    QParallelAnimationGroup,
     QPoint,
     QPropertyAnimation,
     QRect,
@@ -572,8 +571,12 @@ class DropdownRow(Row):
         popup = self.combo.view().window()
         popup.setObjectName("ComboBoxPopup")
         popup.setAttribute(Qt.WA_StyledBackground, True)
+        popup.setAttribute(Qt.WA_TranslucentBackground, True)
+        popup.setAttribute(Qt.WA_NoSystemBackground, True)
         popup.setStyleSheet(
-            "QFrame#ComboBoxPopup { background-color: #2b2b2b; border: none; }"
+            "QFrame#ComboBoxPopup { background-color: #2b2b2b;"
+            " border: 1px solid rgba(255, 255, 255, 0.12);"
+            " border-radius: 10px; }"
         )
         self.add_suffix(self.combo)
         self.set_action(lambda: self.combo.showPopup())
@@ -858,13 +861,13 @@ class ModalHost(QWidget):
 
     Dialogs are cards inside the settings window instead of separate
     top-level windows, so they cannot leave the window or show up as
-    another window in the shell. The scrim fades in while the card grows
-    from just under its final size.
+    another window in the shell. The card and scrim fade in and out at a
+    fixed size.
     """
 
     MARGIN = 28
-    OPEN_DURATION = 190
-    CLOSE_DURATION = 130
+    OPEN_DURATION = 150
+    CLOSE_DURATION = 110
 
     def __init__(self, window: QWidget, dialog: Dialog) -> None:
         super().__init__(window)
@@ -877,7 +880,7 @@ class ModalHost(QWidget):
             self._central.isEnabled() if self._central is not None else False
         )
         self._closing = False
-        self._animation: QParallelAnimationGroup | None = None
+        self._animation: QPropertyAnimation | None = None
         self._effect: QGraphicsOpacityEffect | None = None
         window.installEventFilter(self)
 
@@ -929,15 +932,6 @@ class ModalHost(QWidget):
         y = area.y() + (area.height() - size.height()) // 2
         return QRect(QPoint(x, y), size)
 
-    @staticmethod
-    def _scaled(rect: QRect, factor: float) -> QRect:
-        width = max(1, round(rect.width() * factor))
-        height = max(1, round(rect.height() * factor))
-        center = rect.center()
-        return QRect(
-            center.x() - width // 2, center.y() - height // 2, width, height
-        )
-
     # ----------------------------------------------------------- animation
 
     def _stop_animation(self) -> None:
@@ -967,30 +961,21 @@ class ModalHost(QWidget):
         if self._central is not None and self._central_enabled:
             self._central.setEnabled(False)
         self.setGeometry(self.parentWidget().rect())
-        target = self._target_rect()
-        start = self._scaled(target, 0.96)
-        self._dialog.setGeometry(start)
+        self._dialog.setGeometry(self._target_rect())
         self.show()
         self.raise_()
         self._dialog.show()
         self._dialog.focus_first()
 
         effect = self._attach_effect(0.0)
-        group = QParallelAnimationGroup(self)
-        fade = QPropertyAnimation(effect, b"opacity", group)
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(self.OPEN_DURATION)
         fade.setStartValue(0.0)
         fade.setEndValue(1.0)
-        grow = QPropertyAnimation(self._dialog, b"geometry", group)
-        grow.setStartValue(start)
-        grow.setEndValue(target)
-        for animation in (fade, grow):
-            animation.setDuration(self.OPEN_DURATION)
-            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        group.addAnimation(fade)
-        group.addAnimation(grow)
-        group.finished.connect(lambda: self._settle(target))
-        self._animation = group
-        group.start()
+        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        fade.finished.connect(self._settle)
+        self._animation = fade
+        fade.start()
 
     def dismiss(self) -> None:
         if self._closing:
@@ -998,27 +983,17 @@ class ModalHost(QWidget):
         self._closing = True
         self._stop_animation()
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        target = self._dialog.geometry()
-        end = self._scaled(target, 0.97)
         effect = self._attach_effect(1.0)
-        group = QParallelAnimationGroup(self)
-        fade = QPropertyAnimation(effect, b"opacity", group)
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(self.CLOSE_DURATION)
         fade.setStartValue(1.0)
         fade.setEndValue(0.0)
-        shrink = QPropertyAnimation(self._dialog, b"geometry", group)
-        shrink.setStartValue(target)
-        shrink.setEndValue(end)
-        for animation in (fade, shrink):
-            animation.setDuration(self.CLOSE_DURATION)
-            animation.setEasingCurve(QEasingCurve.Type.InCubic)
-        group.addAnimation(fade)
-        group.addAnimation(shrink)
-        group.finished.connect(self._finish_dismiss)
-        self._animation = group
-        group.start()
+        fade.setEasingCurve(QEasingCurve.Type.InCubic)
+        fade.finished.connect(self._finish_dismiss)
+        self._animation = fade
+        fade.start()
 
-    def _settle(self, target: QRect) -> None:
-        self._dialog.setGeometry(target)
+    def _settle(self) -> None:
         self._stop_animation()
         self._detach_effect()
 
@@ -1095,7 +1070,10 @@ class Dialog(QFrame):
         self.content.setSpacing(18)
         content.addSpacing(4)
         content.addLayout(self.content)
+        self._content_index = content.count() - 1
         content.addStretch(1)
+        self._tail_index = content.count() - 1
+        self._body_layout = content
         self.scroll.setWidget(body)
 
         self.footer = QHBoxLayout()
@@ -1106,6 +1084,12 @@ class Dialog(QFrame):
 
     def add(self, widget: QWidget) -> None:
         self.content.addWidget(widget)
+
+    def add_expanding(self, widget: QWidget) -> None:
+        """Add content that should fill the card instead of the empty tail."""
+        self.content.addWidget(widget, 1)
+        self._body_layout.setStretch(self._content_index, 1)
+        self._body_layout.setStretch(self._tail_index, 0)
 
     def add_response(
         self,
@@ -1216,32 +1200,6 @@ class Dialog(QFrame):
         super().keyPressEvent(event)
 
 
-class FileRowDelegate(QStyledItemDelegate):
-    """Paint the file list's selection as one continuous row plate."""
-
-    def __init__(self, view: QTreeView) -> None:
-        super().__init__(view)
-        self.view = view
-
-    def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt API
-        if index.column() == 0 and option.state & QStyle.State_Selected:
-            rect = QRect(
-                2,
-                option.rect.y() + 1,
-                self.view.viewport().width() - 4,
-                option.rect.height() - 2,
-            )
-            colour = option.palette.highlight().color()
-            colour.setAlpha(80)
-            painter.save()
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(colour)
-            painter.drawRoundedRect(rect, 6, 6)
-            painter.restore()
-        super().paint(painter, option, index)
-
-
 class FileDialog(Dialog):
     """Choose an existing file inside the settings window."""
 
@@ -1265,6 +1223,7 @@ class FileDialog(Dialog):
         super().__init__(title, "", parent)
         self.close_on_response = False
         self._preview_enabled = preview
+        self._preview_path: Path | None = None
         self._selected = ""
         start = Path(directory).expanduser()
         self._directory = start if start.is_dir() else Path.home()
@@ -1288,11 +1247,13 @@ class FileDialog(Dialog):
 
         navigation = QHBoxLayout()
         navigation.setSpacing(6)
-        up = QPushButton("Up")
-        up.setProperty("flat", True)
-        up.setToolTip("Go to the parent folder")
-        up.clicked.connect(self._go_up)
-        navigation.addWidget(up)
+        back = QPushButton()
+        back.setIcon(icons.icon("chevron_left", 16))
+        back.setProperty("flat", True)
+        back.setFixedSize(28, 28)
+        back.setToolTip("Back to the parent folder")
+        back.clicked.connect(self._go_back)
+        navigation.addWidget(back)
 
         crumbs = QScrollArea()
         crumbs.setObjectName("CrumbScroll")
@@ -1330,12 +1291,15 @@ class FileDialog(Dialog):
         self.view.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.view.setSortingEnabled(True)
         self.view.sortByColumn(0, Qt.AscendingOrder)
-        self.view.setItemDelegate(FileRowDelegate(self.view))
         header = self.view.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         for column in (1, 2, 3):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+            header.setSectionResizeMode(column, QHeaderView.Fixed)
+        self.view.setColumnWidth(1, 84)
+        self.view.setColumnWidth(3, 128)
+        # The type only ever repeats the extension the picker already filters.
+        self.view.setColumnHidden(2, True)
         center.addWidget(self.view, 1)
 
         name_box = QVBoxLayout()
@@ -1360,19 +1324,23 @@ class FileDialog(Dialog):
         if preview:
             panel = QVBoxLayout()
             panel.setSpacing(8)
+            # Line the preview up with the file list, below the breadcrumbs.
+            panel.addSpacing(40)
             self.preview = QLabel("No image selected")
             self.preview.setObjectName("FilePreview")
-            self.preview.setFixedSize(180, 122)
+            self.preview.setFixedWidth(180)
+            self.preview.setMinimumHeight(150)
+            self.preview.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
             self.preview.setAlignment(Qt.AlignCenter)
-            panel.addWidget(self.preview)
+            panel.addWidget(self.preview, 1)
             self.preview_info = QLabel("")
             self.preview_info.setObjectName("FieldHint")
             self.preview_info.setWordWrap(True)
+            self.preview_info.setFixedWidth(180)
             panel.addWidget(self.preview_info)
-            panel.addStretch(1)
             layout.addLayout(panel)
 
-        self.add(body)
+        self.add_expanding(body)
 
         self.add_response("cancel", "Cancel")
         self.open_button = self.add_response("open", "Open", "suggested")
@@ -1481,7 +1449,7 @@ class FileDialog(Dialog):
                 self.places.setCurrentItem(item)
                 return
 
-    def _go_up(self) -> None:
+    def _go_back(self) -> None:
         parent = self._directory.parent
         if parent != self._directory:
             self._set_root(parent)
@@ -1540,22 +1508,29 @@ class FileDialog(Dialog):
     def _show_preview(self, path: Path) -> None:
         if not self._preview_enabled or self.preview is None:
             return
+        self._preview_path = Path(path)
+        self._render_preview(fade=True)
+
+    def _render_preview(self, fade: bool = False) -> None:
+        if self.preview is None or self._preview_path is None:
+            return
+        path = self._preview_path
         reader = QImageReader(str(path))
         reader.setAutoTransform(True)
         size = reader.size()
         if not size.isValid():
             self._clear_preview()
             return
-        reader.setScaledSize(
-            size.scaled(self.preview.size() - QSize(12, 12), Qt.KeepAspectRatio)
-        )
+        available = self.preview.size() - QSize(12, 12)
+        reader.setScaledSize(size.scaled(available, Qt.KeepAspectRatio))
         image = reader.read()
         if image.isNull():
             self._clear_preview()
             return
         self.preview.setText("")
         self.preview.setPixmap(QPixmap.fromImage(image))
-        fade_in(self.preview, 150)
+        if fade:
+            fade_in(self.preview, 150)
         if self.preview_info is not None:
             try:
                 size_text = _file_size(path.stat().st_size)
@@ -1563,9 +1538,14 @@ class FileDialog(Dialog):
                 size_text = ""
             dimensions = f"{size.width()} × {size.height()}"
             details = " · ".join(part for part in (dimensions, size_text) if part)
-            self.preview_info.setText(f"{path.name}\n{details}")
+            name = self.preview_info.fontMetrics().elidedText(
+                path.name, Qt.ElideMiddle, self.preview.width() - 4
+            )
+            self.preview_info.setToolTip(path.name)
+            self.preview_info.setText(f"{name}\n{details}")
 
     def _clear_preview(self) -> None:
+        self._preview_path = None
         if self.preview is not None:
             self.preview.setPixmap(QPixmap())
             self.preview.setText("No image selected")
@@ -1601,6 +1581,8 @@ class FileDialog(Dialog):
         self.preview.setVisible(roomy)
         if self.preview_info is not None:
             self.preview_info.setVisible(roomy)
+        if roomy and self._preview_path is not None:
+            self._render_preview()
 
     def selected_file(self) -> str:
         return self._selected

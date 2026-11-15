@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon, QPixmap, QTransform
 
 _BUNDLED = Path(__file__).with_name("material-icons")
 
@@ -73,6 +73,11 @@ def _bundled_path(name: str | None) -> Path | None:
 
 
 def icon(name: str | None, size: int = 16) -> QIcon:
+    if name == "chevron_left":
+        # The bundled set has no left chevron; mirror the right one.
+        base = icon("chevron_right", size).pixmap(QSize(size, size))
+        mirrored = base.transformed(QTransform().scale(-1, 1))
+        return QIcon(mirrored)
     path = _bundled_path(name)
     if path is None:
         # Device-reported icon names are not guaranteed to be in the bundled

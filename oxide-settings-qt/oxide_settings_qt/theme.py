@@ -169,10 +169,9 @@ QTreeView#FileView {
 }
 QTreeView#FileView::item {
     padding: 5px 4px;
-    border-radius: 5px;
 }
 QTreeView#FileView::item:selected {
-    background: transparent;
+    background-color: %(accent_select)s;
     color: #ffffff;
 }
 QTreeView#FileView QHeaderView {
@@ -350,18 +349,20 @@ QPushButton[flat="true"]:hover {
     background-color: rgba(255, 255, 255, 0.10);
 }
 QPushButton[kind="suggested"] {
-    background-color: %(accent)s;
-    color: %(accent_fg)s;
-    border: none;
+    background-color: %(accent_select)s;
+    color: #ffffff;
+    border: 1px solid %(accent_border)s;
+    font-weight: 500;
 }
 QPushButton[kind="suggested"]:hover {
-    background-color: %(accent_bright)s;
+    background-color: %(accent_hover)s;
 }
 QPushButton:disabled {
     color: rgba(232, 232, 232, 0.35);
 }
 QPushButton[kind="suggested"]:disabled {
     background-color: %(accent_select)s;
+    border-color: %(accent_border)s;
     color: rgba(255, 255, 255, 0.55);
 }
 QPushButton[kind="destructive"] {
@@ -387,13 +388,17 @@ QComboBox::down-arrow {
     height: 14px;
 }
 QComboBox QAbstractItemView {
-    background-color: #2b2b2b;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: transparent;
+    border: none;
     outline: 0;
 }
 QComboBoxPrivateContainer {
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    background-color: #2b2b2b;
+    background: transparent;
+    border: none;
+}
+QComboBoxPrivateScroller {
+    background: transparent;
+    border: none;
 }
 QSlider {
     min-height: 26px;
@@ -575,6 +580,8 @@ class Theme(QObject):
             "accent_fg": accent_fg,
             "accent_bright": _bright(self.accent),
             "accent_soft": _rgba(self.accent, 0.65),
+            "accent_border": _rgba(self.accent, 0.55),
+            "accent_hover": _rgba(self.accent, 0.38),
             "accent_faint": _rgba(self.accent, 0.18),
             "accent_soft_rgba": _rgba(self.accent, 0.22),
             "accent_select": _rgba(self.accent, 0.28),
