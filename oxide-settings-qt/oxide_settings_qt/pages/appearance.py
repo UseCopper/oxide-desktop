@@ -340,14 +340,19 @@ class AppearancePage(Page):
         )
 
     def _choose_wallpaper(self) -> None:
-        path, _selected = QFileDialog.getOpenFileName(
-            self.window(),
-            "Choose Wallpaper",
-            str(Path.home() / "Pictures"),
-            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
-        )
-        if not path:
+        dialog = QFileDialog(self.window(), "Choose Wallpaper")
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+        dialog.setNameFilter("Images (*.png *.jpg *.jpeg *.webp *.bmp)")
+        dialog.setDirectory(str(Path.home() / "Pictures"))
+        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+        dialog.resize(760, 520)
+        if not dialog.exec():
             return
+        selected = dialog.selectedFiles()
+        if not selected:
+            return
+        path = selected[0]
         mode = self._mode if self._mode else "fill"
         run_async(
             lambda: appearance.set_wallpaper(path, mode),

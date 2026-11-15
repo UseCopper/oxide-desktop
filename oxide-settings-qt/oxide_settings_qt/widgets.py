@@ -5,20 +5,24 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractItemView,
     QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListView,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QStyle,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -378,6 +382,61 @@ class SliderRow(Row):
             self._callback(self._value(index))
 
 
+class MenuDelegate(QStyledItemDelegate):
+    """Paint the hover plate in combo popups.
+
+    Qt's stylesheet item:hover selector does not reach the combo's private
+    popup list, so the row gets its highlight from the delegate instead.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.hovered = -1
+
+    def set_hovered(self, row: int) -> None:
+        if row == self.hovered:
+            return
+        self.hovered = row
+        parent = self.parent()
+        if isinstance(parent, QWidget):
+            parent.viewport().update()
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt API
+        selected = bool(option.state & QStyle.State_Selected)
+        if selected:
+            colour = option.palette.highlight().color()
+            colour.setAlpha(72)
+            painter.save()
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(colour)
+            painter.drawRoundedRect(option.rect.adjusted(2, 1, -2, -1), 5, 5)
+            painter.restore()
+        if (
+            index.row() == self.hovered
+            or option.state & QStyle.State_MouseOver
+        ) and not selected:
+            painter.save()
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 32))
+            painter.drawRoundedRect(option.rect.adjusted(2, 1, -2, -1), 5, 5)
+            painter.restore()
+        super().paint(painter, option, index)
+
+
+class MenuHoverFilter(QObject):
+    """Track the row under the pointer for a combo popup."""
+
+    def __init__(self, view: QWidget, delegate: MenuDelegate) -> None:
+        super().__init__(view)
+        self.view = view
+        self.delegate = delegate
+
+    def eventFilter(self, _obj: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API
+        if event.type() == QEvent.Type.Leave:
+            self.delegate.set_hovered(-1)
+        return False
+
+
 class DropdownRow(Row):
     def __init__(
         self,
@@ -388,6 +447,18 @@ class DropdownRow(Row):
         super().__init__(title, subtitle, icon_name)
         self.combo = QComboBox()
         self.combo.setMinimumWidth(150)
+        view = QListView()
+        view.setMouseTracking(True)
+        view.setUniformItemSizes(False)
+        view.setSelectionMode(QAbstractItemView.SingleSelection)
+        view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.combo.setView(view)
+        view.viewport().setMouseTracking(True)
+        delegate = MenuDelegate(view)
+        view.setItemDelegate(delegate)
+        view.entered.connect(lambda index: delegate.set_hovered(index.row()))
+        view.viewport().installEventFilter(MenuHoverFilter(view, delegate))
         # The popup's container is a private QFrame whose default palette is
         # the light system palette. The item view does not cover the few
         # pixels the container reserves for its scroll arrows, which showed

@@ -124,6 +124,37 @@ QListWidget::item:selected {
 QListWidget::item:hover:!selected {
     background-color: rgba(255, 255, 255, 0.07);
 }
+QFileDialog {
+    background-color: #1c1c1c;
+}
+QFileDialog QTreeView,
+QFileDialog QListView {
+    background-color: #242424;
+    alternate-background-color: #202020;
+    color: #e8e8e8;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 7px;
+    outline: 0;
+}
+QFileDialog QTreeView::item:selected,
+QFileDialog QListView::item:selected {
+    background-color: %(accent_select)s;
+    color: #ffffff;
+}
+QFileDialog QTreeView::item:hover,
+QFileDialog QListView::item:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+QFileDialog QHeaderView {
+    background-color: #2b2b2b;
+}
+QFileDialog QHeaderView::section {
+    background-color: #2b2b2b;
+    color: #e8e8e8;
+    border: none;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 5px;
+}
 QDateEdit, QTimeEdit, QSpinBox {
     background-color: #242424;
     border: 1px solid rgba(255, 255, 255, 0.10);
@@ -262,15 +293,14 @@ QComboBox QAbstractItemView {
     selection-color: #ffffff;
     outline: 0;
 }
-QComboBox QAbstractItemView::item {
-    min-height: 28px;
-    padding: 4px 8px;
-    border: none;
-}
 QComboBox QAbstractItemView::item:selected {
     background-color: %(accent_select)s;
     color: #ffffff;
     border: none;
+}
+QComboBox QAbstractItemView::item:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #ffffff;
 }
 QComboBoxPrivateContainer {
     border: 1px solid rgba(255, 255, 255, 0.12);
