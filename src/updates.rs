@@ -20,8 +20,13 @@ const PACKAGEKIT: &str = "org.freedesktop.PackageKit";
 const PACKAGEKIT_PATH: &str = "/org/freedesktop/PackageKit";
 const TRANSACTION: &str = "org.freedesktop.PackageKit.Transaction";
 
-/// `PkTransactionFlagEnum` members are bit positions in a bitfield.
-const FLAG_ONLY_TRUSTED: u64 = 1 << 2;
+/// No transaction flags: install normally.
+///
+/// The bit positions of `PkTransactionFlagEnum` differ between PackageKit
+/// releases (1.4.0 has `ONLY_TRUSTED` at 1 and `SIMULATE` at 2), so a fixed
+/// `1 << n` cannot mean the same thing everywhere. Zero leaves the backend
+/// with its normal install behaviour and no simulate or download-only bit.
+const TRANSACTION_FLAGS: u64 = 0;
 
 /// The first line the panel waits for: sudo let us through.
 const AUTHENTICATED: &str = "Authenticated";
@@ -127,7 +132,7 @@ pub fn run(package_ids: &[String]) -> i32 {
         &path,
         TRANSACTION,
         "InstallPackages",
-        Some(&(FLAG_ONLY_TRUSTED, package_ids.to_vec()).to_variant()),
+        Some(&(TRANSACTION_FLAGS, package_ids.to_vec()).to_variant()),
         None,
         gio::DBusCallFlags::NONE,
         -1,

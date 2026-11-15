@@ -157,9 +157,10 @@ TRANSACTION = "org.freedesktop.PackageKit.Transaction"
 # PkInfoEnum: the only member that means "this one is already here".
 INFO_INSTALLED = 1
 
-# PkTransactionFlagEnum indexes into a bitfield: the enum member is the bit
-# position, so only trusted packages is `1 << ONLY_TRUSTED`, not `1`.
-INSTALL_FLAGS = (1 << 2) | (1 << 7)  # only trusted, allow a downgrade
+# No transaction flags. The bit positions of PkTransactionFlagEnum differ
+# between PackageKit releases, so a fixed mask can mean "simulate" on one and
+# "only trusted" on another. Zero installs normally.
+INSTALL_FLAGS = 0
 
 # A GDBus connection only stays open while something holds it. The signal
 # subscription is held by the connection, so the search callback is what would
