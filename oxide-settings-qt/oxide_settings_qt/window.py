@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from PySide6.QtCore import (
+    QAbstractAnimation,
     QEasingCurve,
+    QModelIndex,
     QParallelAnimationGroup,
+    QPersistentModelIndex,
     QPoint,
     QPropertyAnimation,
     QSize,
     Qt,
+    QVariantAnimation,
 )
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
@@ -181,6 +185,20 @@ class SlidingStack(QWidget):
 class SidebarDelegate(QStyledItemDelegate):
     """Keep group headings inert and draw their rules beside the labels."""
 
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.hover_index = QPersistentModelIndex()
+        self.hover_progress = 0.0
+
+    def set_hover(self, index: QModelIndex, progress: float) -> None:
+        self.hover_index = (
+            QPersistentModelIndex(index) if index.isValid() else QPersistentModelIndex()
+        )
+        self.hover_progress = progress
+        parent = self.parent()
+        if isinstance(parent, QWidget):
+            parent.viewport().update()
+
     def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt API
         if not index.parent().isValid():
             rect = option.rect
@@ -207,12 +225,18 @@ class SidebarDelegate(QStyledItemDelegate):
                 )
             painter.restore()
             return
-        if option.state & QStyle.State_MouseOver and not (
-            option.state & QStyle.State_Selected
+        selected = option.state & QStyle.State_Selected
+        if (
+            not selected
+            and self.hover_index.isValid()
+            and index == self.hover_index
+            and self.hover_progress > 0.001
         ):
             painter.save()
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 18))
+            colour = QColor(255, 255, 255)
+            colour.setAlphaF(0.07 * self.hover_progress)
+            painter.setBrush(colour)
             painter.drawRoundedRect(option.rect.adjusted(0, 1, 0, -1), 8, 8)
             painter.restore()
         super().paint(painter, option, index)
@@ -220,6 +244,65 @@ class SidebarDelegate(QStyledItemDelegate):
 
 class SidebarTree(QTreeWidget):
     """A tree where only real pages respond to the pointer."""
+
+    HOVER_DURATION = 120
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+        self.delegate = SidebarDelegate(self)
+        self.setItemDelegate(self.delegate)
+        self._hover_index = QPersistentModelIndex()
+        self._hover_progress = 0.0
+        self._hover_target = 0.0
+        self._hover_animation = QVariantAnimation(self)
+        self._hover_animation.setDuration(self.HOVER_DURATION)
+        self._hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hover_animation.valueChanged.connect(self._hover_step)
+        self._hover_animation.finished.connect(self._hover_finished)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        index = self.indexAt(event.position().toPoint())
+        if not index.isValid() or not index.parent().isValid():
+            index = QModelIndex()
+        if index != self._hover_index:
+            if index.isValid():
+                self._hover_index = QPersistentModelIndex(index)
+                self._animate_hover(1.0)
+            else:
+                self._animate_hover(0.0)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._animate_hover(0.0)
+        super().leaveEvent(event)
+
+    def _animate_hover(self, target: float) -> None:
+        running = (
+            self._hover_animation.state() == QAbstractAnimation.State.Running
+        )
+        if running and abs(self._hover_target - target) < 0.001:
+            return
+        self._hover_target = target
+        if abs(self._hover_progress - target) < 0.001:
+            self._hover_animation.stop()
+            self._hover_step(target)
+            self._hover_finished()
+            return
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover_progress)
+        self._hover_animation.setEndValue(target)
+        self._hover_animation.start()
+
+    def _hover_step(self, value) -> None:
+        self._hover_progress = float(value)
+        self.delegate.set_hover(self._hover_index, self._hover_progress)
+
+    def _hover_finished(self) -> None:
+        if self._hover_progress <= 0.001:
+            self._hover_index = QPersistentModelIndex()
+            self.delegate.set_hover(self._hover_index, 0.0)
 
     def _on_heading(self, event) -> bool:
         index = self.indexAt(event.position().toPoint())
@@ -297,7 +380,6 @@ class SettingsWindow(QMainWindow):
         self.tree.setFocusPolicy(Qt.NoFocus)
         self.tree.setIconSize(QSize(18, 18))
         self.tree.setUniformRowHeights(False)
-        self.tree.setItemDelegate(SidebarDelegate(self.tree))
         side.addWidget(self.tree, 1)
         splitter.addWidget(sidebar)
 

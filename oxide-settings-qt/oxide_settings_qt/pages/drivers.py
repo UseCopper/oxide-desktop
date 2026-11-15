@@ -4,7 +4,6 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
-    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -36,7 +35,7 @@ class InstallProgress(QFrame):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
-        self.bar = QProgressBar()
+        self.bar = widgets.AnimatedProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
         self.bar.setTextVisible(False)
@@ -60,7 +59,7 @@ class InstallProgress(QFrame):
 
     def set_progress(self, value: int, text: str = "") -> None:
         value = max(0, min(100, value))
-        self.bar.setValue(value)
+        self.bar.set_smooth_value(value)
         self.status.setText(text or f"Installing updates… {value}%")
 
     def set_error(self, text: str) -> None:

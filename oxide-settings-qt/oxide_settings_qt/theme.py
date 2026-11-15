@@ -159,9 +159,6 @@ QListWidget::item:selected {
 QListWidget::item:hover:!selected {
     background-color: rgba(255, 255, 255, 0.07);
 }
-QWidget#ModalScrim {
-    background-color: rgba(0, 0, 0, 0.55);
-}
 QTreeView#FileView {
     background-color: #242424;
     alternate-background-color: #202020;
@@ -170,12 +167,13 @@ QTreeView#FileView {
     border-radius: 7px;
     outline: 0;
 }
-QTreeView#FileView::item:selected {
-    background-color: %(accent_select)s;
-    color: #ffffff;
+QTreeView#FileView::item {
+    padding: 5px 4px;
+    border-radius: 5px;
 }
-QTreeView#FileView::item:hover {
-    background-color: rgba(255, 255, 255, 0.12);
+QTreeView#FileView::item:selected {
+    background: transparent;
+    color: #ffffff;
 }
 QTreeView#FileView QHeaderView {
     background-color: #2b2b2b;
@@ -187,9 +185,72 @@ QTreeView#FileView QHeaderView::section {
     border-right: 1px solid rgba(255, 255, 255, 0.08);
     padding: 5px;
 }
-QLabel#FileDialogPath {
-    color: rgba(232, 232, 232, 0.65);
-    padding: 0 4px;
+QListWidget#FilePlaces {
+    background-color: transparent;
+    border: none;
+    outline: 0;
+}
+QListWidget#FilePlaces::item {
+    padding: 7px 8px;
+    border-radius: 7px;
+    color: #d8d8d8;
+}
+QListWidget#FilePlaces::item:selected {
+    background-color: %(accent_select)s;
+    color: #ffffff;
+}
+QListWidget#FilePlaces::item:hover:!selected {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+QScrollArea#CrumbScroll {
+    background: transparent;
+}
+QWidget#CrumbBar {
+    background: transparent;
+}
+QPushButton#Crumb {
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    padding: 3px 6px;
+    color: rgba(232, 232, 232, 0.72);
+}
+QPushButton#Crumb:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+}
+QLabel#CrumbCurrent {
+    color: #ececec;
+    font-weight: 600;
+    padding: 3px 2px;
+}
+QLabel#CrumbSeparator {
+    color: rgba(232, 232, 232, 0.30);
+    padding: 0 1px;
+}
+QLabel#FilePreview {
+    background-color: #1c1c1c;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    color: rgba(232, 232, 232, 0.40);
+}
+QLabel#FieldHint[error="true"] {
+    color: #ff8a80;
+}
+QMenu {
+    background-color: #2b2b2b;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 4px;
+}
+QMenu::item {
+    padding: 5px 20px 5px 10px;
+    border-radius: 5px;
+    color: #e8e8e8;
+}
+QMenu::item:selected {
+    background-color: %(accent_select)s;
+    color: #ffffff;
 }
 QDateEdit, QTimeEdit, QSpinBox {
     background-color: #242424;
@@ -241,9 +302,6 @@ QProgressBar::chunk {
 QFrame#Row {
     background: transparent;
     border-radius: 8px;
-}
-QFrame#Row[actionable="true"][hover="true"] {
-    background-color: rgba(255, 255, 255, 0.08);
 }
 QLabel#RowTitle {
     color: #ececec;

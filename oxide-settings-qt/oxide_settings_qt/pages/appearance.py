@@ -339,11 +339,18 @@ class AppearancePage(Page):
         )
 
     def _choose_wallpaper(self) -> None:
+        start = Path.home() / "Pictures"
+        current = self._current
+        if current is not None and current.wallpaper:
+            folder = Path(current.wallpaper).expanduser().parent
+            if folder.is_dir():
+                start = folder
         dialog = widgets.FileDialog(
             "Choose Wallpaper",
-            str(Path.home() / "Pictures"),
+            str(start),
             ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp"],
             self.window(),
+            preview=True,
         )
 
         def answered(response: str) -> None:

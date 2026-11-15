@@ -8,27 +8,39 @@ from typing import Any
 
 from PySide6.QtCore import (
     QDir,
+    QEasingCurve,
     QEvent,
+    QModelIndex,
     QObject,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
     QSize,
     Qt,
     QTimer,
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QIcon, QImageReader, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
     QApplication,
     QComboBox,
+    QFileIconProvider,
     QFileSystemModel,
     QFrame,
-    QGridLayout,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QListView,
+    QMenu,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -43,6 +55,28 @@ from PySide6.QtWidgets import (
 from . import icons
 
 
+def fade_in(widget: QWidget, duration: int = 160) -> None:
+    """Fade a widget in and drop the effect when the animation ends.
+
+    Leaving a QGraphicsOpacityEffect in place would keep compositing the
+    widget long after the animation is over.
+    """
+    previous = getattr(widget, "_fade_animation", None)
+    if previous is not None:
+        previous.stop()
+    effect = QGraphicsOpacityEffect(widget)
+    effect.setOpacity(0.0)
+    widget.setGraphicsEffect(effect)
+    animation = QPropertyAnimation(effect, b"opacity", widget)
+    animation.setDuration(duration)
+    animation.setStartValue(0.0)
+    animation.setEndValue(1.0)
+    animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+    animation.finished.connect(lambda: widget.setGraphicsEffect(None))
+    widget._fade_animation = animation
+    animation.start()
+
+
 class Row(QFrame):
     """A settings row: title, optional subtitle, and a suffix control."""
 
@@ -55,8 +89,12 @@ class Row(QFrame):
         super().__init__()
         self.setObjectName("Row")
         self.setProperty("actionable", False)
-        self.setProperty("hover", False)
         self._action: Callable[[], None] | None = None
+        self._hover = 0.0
+        self._hover_animation = QVariantAnimation(self)
+        self._hover_animation.setDuration(110)
+        self._hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hover_animation.valueChanged.connect(self._set_hover)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -134,17 +172,37 @@ class Row(QFrame):
         self.style().polish(self)
         self.update()
 
+    def _set_hover(self, value: Any) -> None:
+        self._hover = float(value)
+        self.update()
+
+    def _animate_hover(self, target: float) -> None:
+        if self._action is None:
+            return
+        self._hover_animation.stop()
+        self._hover_animation.setStartValue(self._hover)
+        self._hover_animation.setEndValue(target)
+        self._hover_animation.start()
+
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
-        if self._action is not None:
-            self.setProperty("hover", True)
-            self._repolish()
+        self._animate_hover(1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
-        if self.property("hover"):
-            self.setProperty("hover", False)
-            self._repolish()
+        self._animate_hover(0.0)
         super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._action is not None and self._hover > 0.001:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            plate = QColor(255, 255, 255)
+            plate.setAlphaF(0.08 * self._hover)
+            painter.setBrush(plate)
+            painter.drawRoundedRect(self.rect().adjusted(0, 1, 0, -1), 8, 8)
+            painter.end()
+        super().paintEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
         if event.button() == Qt.LeftButton and self._action is not None:
@@ -252,6 +310,25 @@ class Slider(QSlider):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+
+class AnimatedProgressBar(QProgressBar):
+    """A progress bar whose value slides instead of jumping."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._animation = QVariantAnimation(self)
+        self._animation.setDuration(280)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._animation.valueChanged.connect(
+            lambda value: super(AnimatedProgressBar, self).setValue(int(value))
+        )
+
+    def set_smooth_value(self, value: int) -> None:
+        self._animation.stop()
+        self._animation.setStartValue(self.value())
+        self._animation.setEndValue(value)
+        self._animation.start()
 
 
 class Radio(QAbstractButton):
@@ -579,6 +656,12 @@ class Notice(QFrame):
         text.addWidget(self.body_label)
         layout.addLayout(text, 1)
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        if not getattr(self, "_faded", False):
+            self._faded = True
+            fade_in(self, 190)
+
 
 class EmptyState(QWidget):
     def __init__(self, title: str, icon_name: str = "info", body: str = "") -> None:
@@ -711,6 +794,12 @@ class CollapsibleGroup(QWidget):
         if expanded:
             self._fill()
 
+        self._height_animation = QVariantAnimation(self)
+        self._height_animation.setDuration(190)
+        self._height_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._height_animation.valueChanged.connect(self._set_card_height)
+        self._height_animation.finished.connect(self._height_finished)
+
     def _arrow_pixmap(self):
         name = "expand_more" if self._expanded else "chevron_right"
         return icons.icon(name, 16).pixmap(16, 16)
@@ -727,7 +816,31 @@ class CollapsibleGroup(QWidget):
         if self._expanded:
             self._fill()
         self.arrow.setPixmap(self._arrow_pixmap())
-        self.card.setVisible(self._expanded)
+
+        card = self.card
+        self._height_animation.stop()
+        if self._expanded:
+            card.setVisible(True)
+            card.setMaximumHeight(0)
+            self.layout().activate()
+            start = 0
+            end = card.sizeHint().height()
+        else:
+            start = card.height()
+            end = 0
+        self._height_animation.setStartValue(start)
+        self._height_animation.setEndValue(end)
+        self._height_animation.start()
+
+    def _set_card_height(self, value) -> None:
+        self.card.setMaximumHeight(int(value))
+
+    def _height_finished(self) -> None:
+        if self._expanded:
+            self.card.setMaximumHeight(16777215)
+        else:
+            self.card.setVisible(False)
+            self.card.setMaximumHeight(16777215)
 
     def add(self, widget: QWidget) -> None:
         if self.rows.count() > 0:
@@ -745,13 +858,17 @@ class ModalHost(QWidget):
 
     Dialogs are cards inside the settings window instead of separate
     top-level windows, so they cannot leave the window or show up as
-    another window in the shell.
+    another window in the shell. The scrim fades in while the card grows
+    from just under its final size.
     """
+
+    MARGIN = 28
+    OPEN_DURATION = 190
+    CLOSE_DURATION = 130
 
     def __init__(self, window: QWidget, dialog: Dialog) -> None:
         super().__init__(window)
         self.setObjectName("ModalScrim")
-        self.setAttribute(Qt.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.StrongFocus)
         self._dialog = dialog
         self._previous_focus = QApplication.focusWidget()
@@ -759,31 +876,88 @@ class ModalHost(QWidget):
         self._central_enabled = (
             self._central.isEnabled() if self._central is not None else False
         )
+        self._closing = False
+        self._animation: QParallelAnimationGroup | None = None
+        self._effect: QGraphicsOpacityEffect | None = None
         window.installEventFilter(self)
 
-        layout = QGridLayout(self)
-        layout.setContentsMargins(28, 28, 28, 28)
-        layout.addWidget(dialog, 0, 0, Qt.AlignCenter)
+        dialog.setParent(self)
         self.setGeometry(window.rect())
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API
         window = self.parentWidget()
         if obj is window and event.type() == QEvent.Type.Resize:
             self.setGeometry(window.rect())
-            self._fit()
+            if not self._closing:
+                self._stop_animation()
+                self._detach_effect()
+                self._dialog.setGeometry(self._target_rect())
         return False
 
-    def _fit(self) -> None:
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        # A stylesheet background is not included in the graphics effect's
+        # source, so the scrim is painted by hand and fades with the card.
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 140))
+        painter.end()
+        super().paintEvent(event)
+
+    # ----------------------------------------------------------- placement
+
+    def _fit(self) -> QSize:
         """Keep the card inside the window, scrolling its body if needed."""
-        available = self.parentWidget().rect().adjusted(28, 28, -28, -28).size()
-        if available.width() < 1 or available.height() < 1:
-            return
+        available = self.rect().adjusted(
+            self.MARGIN, self.MARGIN, -self.MARGIN, -self.MARGIN
+        )
         dialog = self._dialog
-        dialog.setMaximumSize(available)
+        dialog.setMaximumSize(available.size())
         if dialog.minimumWidth() > available.width():
             dialog.setMinimumWidth(available.width())
         if dialog.minimumHeight() > available.height():
             dialog.setMinimumHeight(available.height())
+        return available.size()
+
+    def _target_rect(self) -> QRect:
+        available_size = self._fit()
+        dialog = self._dialog
+        size = dialog.sizeHint().expandedTo(dialog.minimumSize())
+        size = size.boundedTo(available_size)
+        area = self.rect().adjusted(
+            self.MARGIN, self.MARGIN, -self.MARGIN, -self.MARGIN
+        )
+        x = area.x() + (area.width() - size.width()) // 2
+        y = area.y() + (area.height() - size.height()) // 2
+        return QRect(QPoint(x, y), size)
+
+    @staticmethod
+    def _scaled(rect: QRect, factor: float) -> QRect:
+        width = max(1, round(rect.width() * factor))
+        height = max(1, round(rect.height() * factor))
+        center = rect.center()
+        return QRect(
+            center.x() - width // 2, center.y() - height // 2, width, height
+        )
+
+    # ----------------------------------------------------------- animation
+
+    def _stop_animation(self) -> None:
+        if self._animation is not None:
+            self._animation.stop()
+            self._animation.deleteLater()
+            self._animation = None
+
+    def _attach_effect(self, opacity: float) -> QGraphicsOpacityEffect:
+        self._detach_effect()
+        effect = QGraphicsOpacityEffect(self)
+        effect.setOpacity(opacity)
+        self.setGraphicsEffect(effect)
+        self._effect = effect
+        return effect
+
+    def _detach_effect(self) -> None:
+        if self._effect is not None:
+            self.setGraphicsEffect(None)
+            self._effect = None
 
     def open(self) -> None:
         # Disabling the window contents keeps focus, Tab, and stray keys
@@ -792,15 +966,68 @@ class ModalHost(QWidget):
         # disables itself during a long operation.
         if self._central is not None and self._central_enabled:
             self._central.setEnabled(False)
+        self.setGeometry(self.parentWidget().rect())
+        target = self._target_rect()
+        start = self._scaled(target, 0.96)
+        self._dialog.setGeometry(start)
         self.show()
         self.raise_()
-        self._fit()
         self._dialog.show()
         self._dialog.focus_first()
 
+        effect = self._attach_effect(0.0)
+        group = QParallelAnimationGroup(self)
+        fade = QPropertyAnimation(effect, b"opacity", group)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        grow = QPropertyAnimation(self._dialog, b"geometry", group)
+        grow.setStartValue(start)
+        grow.setEndValue(target)
+        for animation in (fade, grow):
+            animation.setDuration(self.OPEN_DURATION)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(fade)
+        group.addAnimation(grow)
+        group.finished.connect(lambda: self._settle(target))
+        self._animation = group
+        group.start()
+
     def dismiss(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._stop_animation()
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        target = self._dialog.geometry()
+        end = self._scaled(target, 0.97)
+        effect = self._attach_effect(1.0)
+        group = QParallelAnimationGroup(self)
+        fade = QPropertyAnimation(effect, b"opacity", group)
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+        shrink = QPropertyAnimation(self._dialog, b"geometry", group)
+        shrink.setStartValue(target)
+        shrink.setEndValue(end)
+        for animation in (fade, shrink):
+            animation.setDuration(self.CLOSE_DURATION)
+            animation.setEasingCurve(QEasingCurve.Type.InCubic)
+        group.addAnimation(fade)
+        group.addAnimation(shrink)
+        group.finished.connect(self._finish_dismiss)
+        self._animation = group
+        group.start()
+
+    def _settle(self, target: QRect) -> None:
+        self._dialog.setGeometry(target)
+        self._stop_animation()
+        self._detach_effect()
+
+    def _finish_dismiss(self) -> None:
+        self._stop_animation()
+        self._detach_effect()
         self._dialog.hide()
         self.hide()
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
         if self._central is not None and self._central_enabled:
             self._central.setEnabled(True)
         previous = self._previous_focus
@@ -989,8 +1216,42 @@ class Dialog(QFrame):
         super().keyPressEvent(event)
 
 
+class FileRowDelegate(QStyledItemDelegate):
+    """Paint the file list's selection as one continuous row plate."""
+
+    def __init__(self, view: QTreeView) -> None:
+        super().__init__(view)
+        self.view = view
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802 - Qt API
+        if index.column() == 0 and option.state & QStyle.State_Selected:
+            rect = QRect(
+                2,
+                option.rect.y() + 1,
+                self.view.viewport().width() - 4,
+                option.rect.height() - 2,
+            )
+            colour = option.palette.highlight().color()
+            colour.setAlpha(80)
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(colour)
+            painter.drawRoundedRect(rect, 6, 6)
+            painter.restore()
+        super().paint(painter, option, index)
+
+
 class FileDialog(Dialog):
     """Choose an existing file inside the settings window."""
+
+    PLACES = (
+        ("Home", "user-home", lambda: Path.home()),
+        ("Pictures", "folder-pictures", lambda: Path.home() / "Pictures"),
+        ("Documents", "folder-documents", lambda: Path.home() / "Documents"),
+        ("Downloads", "folder-download", lambda: Path.home() / "Downloads"),
+        ("Desktop", "user-desktop", lambda: Path.home() / "Desktop"),
+    )
 
     def __init__(
         self,
@@ -998,32 +1259,56 @@ class FileDialog(Dialog):
         directory: str,
         patterns: list[str],
         parent: QWidget | None = None,
+        *,
+        preview: bool = False,
     ) -> None:
         super().__init__(title, "", parent)
         self.close_on_response = False
-        self.setMinimumSize(720, 500)
+        self._preview_enabled = preview
         self._selected = ""
         start = Path(directory).expanduser()
         self._directory = start if start.is_dir() else Path.home()
+        self.setMinimumSize(820 if preview else 720, 520)
 
         body = QWidget()
-        layout = QVBoxLayout(body)
+        layout = QHBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(14)
 
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
-        home = QPushButton("Home")
-        home.setProperty("flat", True)
+        self.places = QListWidget()
+        self.places.setObjectName("FilePlaces")
+        self.places.setFixedWidth(154)
+        self.places.setFocusPolicy(Qt.NoFocus)
+        self.places.itemClicked.connect(self._place_clicked)
+        layout.addWidget(self.places)
+
+        center = QVBoxLayout()
+        center.setSpacing(10)
+        layout.addLayout(center, 1)
+
+        navigation = QHBoxLayout()
+        navigation.setSpacing(6)
         up = QPushButton("Up")
         up.setProperty("flat", True)
-        self.path = QLabel()
-        self.path.setObjectName("FileDialogPath")
-        self.path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        bar.addWidget(home)
-        bar.addWidget(up)
-        bar.addWidget(self.path, 1)
-        layout.addLayout(bar)
+        up.setToolTip("Go to the parent folder")
+        up.clicked.connect(self._go_up)
+        navigation.addWidget(up)
+
+        crumbs = QScrollArea()
+        crumbs.setObjectName("CrumbScroll")
+        crumbs.setWidgetResizable(True)
+        crumbs.setFixedHeight(30)
+        crumbs.setFocusPolicy(Qt.NoFocus)
+        crumbs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        crumbs.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QWidget()
+        holder.setObjectName("CrumbBar")
+        self._crumbs = QHBoxLayout(holder)
+        self._crumbs.setContentsMargins(0, 0, 0, 0)
+        self._crumbs.setSpacing(1)
+        crumbs.setWidget(holder)
+        navigation.addWidget(crumbs, 1)
+        center.addLayout(navigation)
 
         self.model = QFileSystemModel(self)
         self.model.setFilter(
@@ -1037,51 +1322,164 @@ class FileDialog(Dialog):
         self.view.setModel(self.model)
         self.view.setRootIsDecorated(False)
         self.view.setItemsExpandable(False)
+        self.view.setUniformRowHeights(True)
         self.view.setAlternatingRowColors(True)
+        self.view.setIconSize(QSize(18, 18))
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.view.setSelectionMode(QAbstractItemView.SingleSelection)
         self.view.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.view.setSortingEnabled(True)
         self.view.sortByColumn(0, Qt.AscendingOrder)
+        self.view.setItemDelegate(FileRowDelegate(self.view))
         header = self.view.header()
-        header.setStretchLastSection(True)
-        self.view.setColumnWidth(0, 320)
-        self.view.setColumnWidth(1, 90)
-        self.view.setColumnWidth(2, 90)
-        layout.addWidget(self.view, 1)
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        center.addWidget(self.view, 1)
 
+        name_box = QVBoxLayout()
+        name_box.setSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(QLabel("File name:"))
         self.name = QLineEdit()
         self.name.setPlaceholderText("Choose a file")
+        self.name.setClearButtonEnabled(True)
         row.addWidget(self.name, 1)
-        layout.addLayout(row)
+        name_box.addLayout(row)
+        self.hint = QLabel("")
+        self.hint.setObjectName("FieldHint")
+        self.hint.setWordWrap(True)
+        self.hint.setVisible(False)
+        name_box.addWidget(self.hint)
+        center.addLayout(name_box)
+
+        self.preview: QLabel | None = None
+        self.preview_info: QLabel | None = None
+        if preview:
+            panel = QVBoxLayout()
+            panel.setSpacing(8)
+            self.preview = QLabel("No image selected")
+            self.preview.setObjectName("FilePreview")
+            self.preview.setFixedSize(180, 122)
+            self.preview.setAlignment(Qt.AlignCenter)
+            panel.addWidget(self.preview)
+            self.preview_info = QLabel("")
+            self.preview_info.setObjectName("FieldHint")
+            self.preview_info.setWordWrap(True)
+            panel.addWidget(self.preview_info)
+            panel.addStretch(1)
+            layout.addLayout(panel)
+
         self.add(body)
 
         self.add_response("cancel", "Cancel")
-        self.add_response("open", "Open", "suggested")
+        self.open_button = self.add_response("open", "Open", "suggested")
         self.set_default_response("open")
 
-        home.clicked.connect(lambda: self._set_root(Path.home()))
-        up.clicked.connect(self._go_up)
         self.view.activated.connect(self._activate)
         self.view.selectionModel().currentChanged.connect(self._current_changed)
         self.name.returnPressed.connect(self._open_selected)
+        self.name.textChanged.connect(self._name_changed)
         self.response.connect(self._answered)
+        self._fill_places()
         self._set_root(self._directory)
+
+    # --------------------------------------------------------------- places
+
+    def _fill_places(self) -> None:
+        folder = QFileIconProvider().icon(QFileIconProvider.IconType.Folder)
+        for label, theme_name, resolve in self.PLACES:
+            path = resolve()
+            if not path.is_dir():
+                continue
+            icon = QIcon.fromTheme(theme_name)
+            if icon.isNull():
+                icon = folder
+            item = QListWidgetItem(icon, label)
+            item.setData(Qt.UserRole, str(path))
+            self.places.addItem(item)
+
+    def _place_clicked(self, item: QListWidgetItem) -> None:
+        self._set_root(Path(item.data(Qt.UserRole)))
+
+    # ----------------------------------------------------------- breadcrumbs
+
+    def _rebuild_crumbs(self) -> None:
+        while self._crumbs.count():
+            item = self._crumbs.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        current = Path(self._directory.anchor or "/")
+        segments = [(current, "/" if str(current) == "/" else current.name)]
+        for part in self._directory.parts[1:]:
+            current = current / part
+            segments.append((current, part))
+
+        if len(segments) > 5:
+            hidden = segments[:-4]
+            overflow = QPushButton("…")
+            overflow.setObjectName("Crumb")
+            overflow.setProperty("flat", True)
+            overflow.setToolTip("Show parent folders")
+            overflow.setMenu(self._crumb_menu(hidden, overflow))
+            self._crumbs.addWidget(overflow)
+            segments = segments[-4:]
+
+        for path, name in segments:
+            if self._crumbs.count() > 0:
+                separator = QLabel("›")
+                separator.setObjectName("CrumbSeparator")
+                self._crumbs.addWidget(separator)
+            if path == self._directory:
+                crumb = QLabel(name)
+                crumb.setObjectName("CrumbCurrent")
+            else:
+                crumb = QPushButton(name)
+                crumb.setObjectName("Crumb")
+                crumb.setProperty("flat", True)
+                crumb.clicked.connect(
+                    lambda _checked=False, target=path: self._set_root(target)
+                )
+            self._crumbs.addWidget(crumb)
+        self._crumbs.addStretch(1)
+
+    def _crumb_menu(
+        self, segments: list[tuple[Path, str]], parent: QWidget
+    ) -> QMenu:
+        menu = QMenu(parent)
+        for path, name in segments:
+            action = menu.addAction(name if name != "/" else "/")
+            action.triggered.connect(
+                lambda _checked=False, target=path: self._set_root(target)
+            )
+        return menu
+
+    # ---------------------------------------------------------------- files
 
     def _set_root(self, path: Path) -> None:
         self._directory = Path(path)
         self.model.setRootPath(str(self._directory))
         self.view.setRootIndex(self.model.index(str(self._directory)))
-        self.path.setText(str(self._directory))
-        self.path.setToolTip(str(self._directory))
         self.view.clearSelection()
+        self.view.setCurrentIndex(QModelIndex())
         self.name.clear()
+        self._hide_hint()
+        self._rebuild_crumbs()
+        self._sync_places()
+        self._clear_preview()
+        self._update_open_state()
 
-    def focus_first(self) -> None:
-        self.view.setFocus(Qt.OtherFocusReason)
+    def _sync_places(self) -> None:
+        self.places.clearSelection()
+        for row in range(self.places.count()):
+            item = self.places.item(row)
+            if Path(item.data(Qt.UserRole)) == self._directory:
+                self.places.setCurrentItem(item)
+                return
 
     def _go_up(self) -> None:
         parent = self._directory.parent
@@ -1099,8 +1497,27 @@ class FileDialog(Dialog):
         self.accept()
 
     def _current_changed(self, current, _previous) -> None:
-        if current.isValid() and not self.model.isDir(current):
-            self.name.setText(self.model.fileName(current))
+        if not current.isValid():
+            self._clear_preview()
+            return
+        if self.model.isDir(current):
+            self._clear_preview()
+            self._hide_hint()
+            self._update_open_state()
+            return
+        self.name.setText(self.model.fileName(current))
+        self._show_preview(Path(self.model.filePath(current)))
+        self._hide_hint()
+        self._update_open_state()
+
+    def _name_changed(self, _text: str) -> None:
+        self._hide_hint()
+        self._update_open_state()
+
+    def _update_open_state(self) -> None:
+        selected = self.view.selectionModel().selectedRows()
+        has_file = any(not self.model.isDir(index) for index in selected)
+        self.open_button.setEnabled(bool(has_file or self.name.text().strip()))
 
     def _open_selected(self) -> None:
         text = self.name.text().strip()
@@ -1115,6 +1532,57 @@ class FileDialog(Dialog):
         if candidate.is_file():
             self._selected = str(candidate)
             self.accept()
+            return
+        self._show_hint("There is no file with that name in this folder.", True)
+
+    # -------------------------------------------------------------- preview
+
+    def _show_preview(self, path: Path) -> None:
+        if not self._preview_enabled or self.preview is None:
+            return
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+        size = reader.size()
+        if not size.isValid():
+            self._clear_preview()
+            return
+        reader.setScaledSize(
+            size.scaled(self.preview.size() - QSize(12, 12), Qt.KeepAspectRatio)
+        )
+        image = reader.read()
+        if image.isNull():
+            self._clear_preview()
+            return
+        self.preview.setText("")
+        self.preview.setPixmap(QPixmap.fromImage(image))
+        fade_in(self.preview, 150)
+        if self.preview_info is not None:
+            try:
+                size_text = _file_size(path.stat().st_size)
+            except OSError:
+                size_text = ""
+            dimensions = f"{size.width()} × {size.height()}"
+            details = " · ".join(part for part in (dimensions, size_text) if part)
+            self.preview_info.setText(f"{path.name}\n{details}")
+
+    def _clear_preview(self) -> None:
+        if self.preview is not None:
+            self.preview.setPixmap(QPixmap())
+            self.preview.setText("No image selected")
+        if self.preview_info is not None:
+            self.preview_info.setText("")
+
+    # --------------------------------------------------------------- hints
+
+    def _show_hint(self, text: str, error: bool = False) -> None:
+        self.hint.setText(text)
+        self.hint.setProperty("error", error)
+        self.hint.style().unpolish(self.hint)
+        self.hint.style().polish(self.hint)
+        self.hint.setVisible(True)
+
+    def _hide_hint(self) -> None:
+        self.hint.setVisible(False)
 
     def _answered(self, response: str) -> None:
         if response == "cancel":
@@ -1122,8 +1590,32 @@ class FileDialog(Dialog):
         else:
             self._open_selected()
 
+    def focus_first(self) -> None:
+        self.view.setFocus(Qt.OtherFocusReason)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        if self.preview is None:
+            return
+        roomy = self.width() >= 760
+        self.preview.setVisible(roomy)
+        if self.preview_info is not None:
+            self.preview_info.setVisible(roomy)
+
     def selected_file(self) -> str:
         return self._selected
+
+
+def _file_size(size: int) -> str:
+    units = ("B", "KB", "MB", "GB", "TB")
+    value = float(size)
+    for unit in units:
+        if value < 1024 or unit == units[-1]:
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{size} B"
 
 
 class FormSection(QWidget):
