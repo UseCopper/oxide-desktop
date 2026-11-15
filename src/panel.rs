@@ -3505,6 +3505,10 @@ enum Confirm {
 
 /// A message from the update command running beside the dialog.
 enum UpdateMsg {
+    /// Sudo accepted the password; the password popup is done.
+    Authenticated,
+    /// The password was not accepted, or sudo could not be started.
+    AuthFailed(String),
     Status(String),
     Progress(f64, String),
     Finished(bool, String),
@@ -3999,6 +4003,13 @@ fn build_dialog(app: &Application, monitor: &gdk::Monitor, stream: Channel) -> R
         stream,
     });
 
+    // Return in the password entry answers the question, like the
+    // Authenticate button.
+    let submitted = dialog.clone();
+    dialog
+        .password
+        .connect_activate(move |_| dialog_confirm(&submitted));
+
     let dismissed = dialog.clone();
     let shield_click = gtk4::GestureClick::new();
     shield_click.connect_pressed(glib::clone!(
@@ -4186,21 +4197,29 @@ fn dialog_update_start(dialog: &Rc<Dialog>) {
     }
     let packages = dialog.packages.borrow().clone();
     dialog.updating.set(true);
-    dialog.confirm.set_label("Install");
     dialog.confirm.set_sensitive(false);
     dialog.password.set_sensitive(false);
     dialog.cancel.set_sensitive(false);
-    dialog.status.set_text("Starting the update…");
+    dialog.status.set_text("Checking password…");
     dialog.progress.set_fraction(0.0);
-    dialog.progress.set_visible(true);
+    dialog.progress.set_visible(false);
     dialog_resize(dialog, DialogState::Asking);
 
     let (tx, rx) = mpsc::channel::<UpdateMsg>();
     std::thread::spawn(move || {
+        // The helper runs as root and installs the packages through
+        // PackageKit. Doing the privileged part here, in one process, is
+        // also what makes "the password was accepted" observable: the helper
+        // prints its marker only once sudo has started it.
+        let exe = std::env::current_exe()
+            .unwrap_or_else(|_| std::path::PathBuf::from("oxide-desktop"));
         let mut command = Command::new("sudo");
-        command.args(["-S", "-p", "", "pkcon", "-p", "update", "-y"]);
-        if !packages.is_empty() {
-            command.args(&packages);
+        command
+            .args(["-S", "-p", ""])
+            .arg(&exe)
+            .arg("--install-updates");
+        for package in &packages {
+            command.arg(package);
         }
         command
             .stdin(Stdio::piped())
@@ -4209,10 +4228,9 @@ fn dialog_update_start(dialog: &Rc<Dialog>) {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
-                let _ = tx.send(UpdateMsg::Finished(
-                    false,
-                    format!("Could not start the update: {err}"),
-                ));
+                let _ = tx.send(UpdateMsg::AuthFailed(format!(
+                    "Could not start the password check: {err}"
+                )));
                 return;
             }
         };
@@ -4227,6 +4245,7 @@ fn dialog_update_start(dialog: &Rc<Dialog>) {
                 text
             })
         });
+        let mut authenticated = false;
         let mut last = String::from("Installing updates…");
         if let Some(stdout) = child.stdout.take() {
             for line in BufReader::new(stdout).lines().flatten() {
@@ -4234,7 +4253,10 @@ fn dialog_update_start(dialog: &Rc<Dialog>) {
                 if line.is_empty() {
                     continue;
                 }
-                if let Some(value) = line.strip_prefix("Status:") {
+                if line == "Authenticated" {
+                    authenticated = true;
+                    let _ = tx.send(UpdateMsg::Authenticated);
+                } else if let Some(value) = line.strip_prefix("Status:") {
                     last = value.trim().to_string();
                     let _ = tx.send(UpdateMsg::Status(last.clone()));
                 } else if let Some(value) = line.strip_prefix("Percentage:") {
@@ -4252,6 +4274,15 @@ fn dialog_update_start(dialog: &Rc<Dialog>) {
         let stderr = stderr
             .and_then(|handle| handle.join().ok())
             .unwrap_or_default();
+        if !authenticated {
+            let message = if stderr.trim().is_empty() {
+                "The password was not accepted.".to_string()
+            } else {
+                stderr.trim().to_string()
+            };
+            let _ = tx.send(UpdateMsg::AuthFailed(message));
+            return;
+        }
         let ok = status.map(|status| status.success()).unwrap_or(false);
         let message = if ok {
             "Updates installed".to_string()
@@ -4270,6 +4301,27 @@ fn dialog_update_start(dialog: &Rc<Dialog>) {
         };
         while let Ok(message) = rx.try_recv() {
             match message {
+                UpdateMsg::Authenticated => {
+                    // The password is good. The popup has done its job: it
+                    // fades out with the dim, and the settings page shows the
+                    // install progress from here.
+                    dialog.status.set_text("Installing updates…");
+                    dialog.state.set(DialogState::None);
+                    dialog_close(&dialog);
+                    dialog.stream.send("update-status\t0\tInstalling updates…");
+                }
+                UpdateMsg::AuthFailed(text) => {
+                    dialog.updating.set(false);
+                    dialog.confirm.set_sensitive(true);
+                    dialog.cancel.set_sensitive(true);
+                    dialog.password.set_sensitive(true);
+                    dialog.password.set_text("");
+                    dialog.password.grab_focus();
+                    dialog.status.set_text(&text);
+                    dialog
+                        .stream
+                        .send("update-status\t0\tWaiting for authentication");
+                }
                 UpdateMsg::Status(text) => {
                     dialog.status.set_text(&text);
                     dialog.progress.pulse();
@@ -4577,7 +4629,7 @@ fn dialog_show(dialog: &Rc<Dialog>, state: DialogState) {
     let (question, answer) = match (state, action) {
         (DialogState::Asking, Some(Confirm::Logout)) => ("Log out now?", "Log out"),
         (DialogState::Asking, Some(Confirm::Shutdown)) => ("Shut down now?", "Shut down"),
-        (DialogState::Asking, Some(Confirm::Update)) => ("Authentication needed", "Install"),
+        (DialogState::Asking, Some(Confirm::Update)) => ("Authentication needed", "Authenticate"),
         (DialogState::Closing, Some(Confirm::Logout)) => ("Logging out", "Log out anyway"),
         (DialogState::Closing, Some(Confirm::Shutdown)) => ("Shutting down", "Shut down anyway"),
         _ => ("", ""),

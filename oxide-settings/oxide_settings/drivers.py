@@ -109,7 +109,12 @@ OXIDE_PATH = "/org/oxide/Desktop"
 OXIDE_INTERFACE = "org.oxide.Desktop"
 
 
-def start_update(packages: list[str]) -> None:
+def start_update(package_ids: list[str]) -> None:
+    """Ask the panel to install the given PackageKit package IDs.
+
+    The IDs are the available-update IDs from `GetUpdates`; the panel hands
+    them to PackageKit, which installs exactly those versions.
+    """
     reply = dbus.call(
         dbus.bus(system=False),
         OXIDE,
@@ -117,7 +122,7 @@ def start_update(packages: list[str]) -> None:
         OXIDE_INTERFACE,
         "StartUpdate",
         "(as)",
-        (list(packages),),
+        (list(package_ids),),
         "(b)",
     )
     if not reply.unpack()[0]:
@@ -152,9 +157,9 @@ TRANSACTION = "org.freedesktop.PackageKit.Transaction"
 # PkInfoEnum: the only member that means "this one is already here".
 INFO_INSTALLED = 1
 
-# PkTransactionFlagEnum: only trusted packages, and allow a downgrade because
-# the versions menu offers older ones on purpose.
-INSTALL_FLAGS = 1 | 8
+# PkTransactionFlagEnum indexes into a bitfield: the enum member is the bit
+# position, so only trusted packages is `1 << ONLY_TRUSTED`, not `1`.
+INSTALL_FLAGS = (1 << 2) | (1 << 7)  # only trusted, allow a downgrade
 
 # A GDBus connection only stays open while something holds it. The signal
 # subscription is held by the connection, so the search callback is what would
@@ -509,7 +514,7 @@ def available_updates(done, failed) -> None:
     loop.
     """
     try:
-        Gio, _GLib = _gi()
+        Gio, GLib = _gi()
         connection = dbus.bus(system=True)
         path = dbus.call(
             connection,
@@ -571,22 +576,33 @@ def available_updates(done, failed) -> None:
             None,
         )
         _PENDING[subscription] = (connection, path)
-        dbus.call(
-            connection,
-            PACKAGEKIT,
-            path,
-            TRANSACTION,
-            "GetUpdates",
-            "(t)",
-            (0,),
-            None,
-            timeout=10000,
-        )
-    except dbus.DBusError as err:
-        if subscription:
+    except Exception as err:  # noqa: BLE001 - reported to the page
+        failed(err)
+        return
+
+    def started(_connection, result, _user_data=None):
+        try:
+            _connection.call_finish(result)
+        except GLib.Error as err:
             _PENDING.pop(subscription, None)
             connection.signal_unsubscribe(subscription)
-        failed(err)
+            failed(dbus.DBusError(err.message))
+
+    # The call is asynchronous, like the signals: completing it on the main
+    # loop would freeze the window while PackageKit resolved the updates.
+    connection.call(
+        PACKAGEKIT,
+        path,
+        TRANSACTION,
+        "GetUpdates",
+        GLib.Variant("(t)", (0,)),
+        None,
+        Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
+        10000,
+        None,
+        started,
+        None,
+    )
 
 
 def search_driver_packages(vendor: str, done, failed) -> None:

@@ -38,6 +38,7 @@ class InstallProgress(QFrame):
         self.bar = widgets.AnimatedProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
+        self._highest = 0
         self.bar.setTextVisible(False)
         layout.addWidget(self.bar)
 
@@ -58,9 +59,12 @@ class InstallProgress(QFrame):
         self.status.setText(text)
 
     def set_progress(self, value: int, text: str = "") -> None:
+        # PackageKit's percentage restarts for each phase; a bar that moves
+        # back to 15% after reaching 100% looks like a failure.
         value = max(0, min(100, value))
-        self.bar.set_smooth_value(value)
-        self.status.setText(text or f"Installing updates… {value}%")
+        self._highest = max(self._highest, value)
+        self.bar.set_smooth_value(self._highest)
+        self.status.setText(text or f"Installing updates… {self._highest}%")
 
     def set_error(self, text: str) -> None:
         self.error.setText(text)
@@ -90,10 +94,11 @@ class DriversPage(Page):
         )
         self._report: list[drivers.GpuDriver] = []
         self._all_ids: tuple[str, ...] = ()
-        self._all_packages: tuple[str, ...] = ()
         self._update_count = 0
         self._checking = False
         self._installing = False
+        self._loaded_once = False
+        self._check_scheduled = False
         self._progress_widget: InstallProgress | None = None
         self._poll_timer: QTimer | None = None
 
@@ -115,11 +120,26 @@ class DriversPage(Page):
         self.add(self.cards)
 
     def on_shown(self) -> None:
+        # Checking on every visit made the page stutter: the slide, the
+        # PackageKit transaction, and the rebuild all landed together. The
+        # first check waits for the slide to finish, and later visits show
+        # the result that is already there until Refresh is clicked.
+        if self._loaded_once or self._check_scheduled:
+            return
+        self._check_scheduled = True
+        QTimer.singleShot(320, self._first_check)
+
+    def _first_check(self) -> None:
+        self._check_scheduled = False
+        if self._loaded_once or not self.isVisible():
+            return
+        self._loaded_once = True
         self.reload()
 
     def reload(self) -> None:
         if self._checking or self._installing:
             return
+        self._loaded_once = True
         self._checking = True
         self.refresh.setEnabled(False)
         self.update_all.setText("Update All")
@@ -171,15 +191,6 @@ class DriversPage(Page):
         )
         self._all_ids = groups.all_ids
         self._update_count = groups.count
-        all_packages: list[drivers.UpdatePackage] = []
-        for _gpu, items in groups.gpus:
-            all_packages.extend(items)
-        for _section, items in groups.drivers:
-            all_packages.extend(items)
-        all_packages.extend(groups.packages)
-        self._all_packages = tuple(
-            dict.fromkeys(package.name for package in all_packages)
-        )
         self._render(groups)
         if groups.count:
             self.update_all.setText(f"Update All ({groups.count})")
@@ -315,12 +326,12 @@ class DriversPage(Page):
         details.append("loaded" if item.loaded else "not loaded")
         row = widgets.Row(item.gpu.display_name, " · ".join(details), "gpu")
         if updates:
-            names = tuple(package.name for package in updates)
+            ids = tuple(package.package_id for package in updates)
             button = QPushButton("Update")
             button.setProperty("flat", True)
             button.clicked.connect(
-                lambda _checked=False, names=names, name=item.gpu.display_name: self._confirm_packages(
-                    names, name
+                lambda _checked=False, ids=ids, name=item.gpu.display_name: self._confirm_packages(
+                    ids, name
                 )
             )
             row.add_suffix(button)
@@ -353,14 +364,14 @@ class DriversPage(Page):
         return widgets.Row(package.name, " · ".join(details))
 
     def _confirm_all(self) -> None:
-        if not self._all_packages or self._installing:
+        if not self._all_ids or self._installing:
             return
-        self._confirm_packages(self._all_packages, "all updates")
+        self._confirm_packages(self._all_ids, "all updates")
 
-    def _confirm_packages(self, packages: tuple[str, ...], label: str) -> None:
-        if not packages or self._installing:
+    def _confirm_packages(self, package_ids: tuple[str, ...], label: str) -> None:
+        if not package_ids or self._installing:
             return
-        count = len(packages)
+        count = len(package_ids)
         dialog = widgets.Dialog(
             f"Install {label}?",
             f"{count} update{'s' if count != 1 else ''} will be installed. "
@@ -374,12 +385,12 @@ class DriversPage(Page):
 
         def answered(response: str) -> None:
             if response == "install":
-                self._install(packages)
+                self._install(package_ids)
 
         dialog.response.connect(answered)
         dialog.present()
 
-    def _install(self, packages: tuple[str, ...]) -> None:
+    def _install(self, package_ids: tuple[str, ...]) -> None:
         self._installing = True
         self.refresh.setEnabled(False)
         self.update_all.setText("Installing…")
@@ -388,7 +399,7 @@ class DriversPage(Page):
         self._progress_widget = InstallProgress()
         self.cards_layout.addWidget(self._progress_widget)
         try:
-            drivers.start_update(list(packages))
+            drivers.start_update(list(package_ids))
         except Exception as err:  # noqa: BLE001 - shown on the installing screen
             self._install_failed(err)
             return
