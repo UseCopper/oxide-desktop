@@ -103,7 +103,6 @@ class Row(QFrame):
             self._action = action
         self.setProperty("actionable", True)
         self.setAttribute(Qt.WA_Hover, True)
-        self.setCursor(Qt.PointingHandCursor)
         self._repolish()
 
     def set_title(self, title: str) -> None:
@@ -145,7 +144,6 @@ class Switch(QAbstractButton):
         super().__init__(parent)
         self.setCheckable(True)
         self.setFixedSize(42, 24)
-        self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
         self._offset = 0.0
         self._animation = QVariantAnimation(self)
@@ -194,7 +192,6 @@ class Slider(QSlider):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(Qt.Horizontal, parent)
         self.setRange(0, 100)
-        self.setCursor(Qt.PointingHandCursor)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(160)
@@ -252,7 +249,6 @@ class Radio(QAbstractButton):
         super().__init__(parent)
         self.setCheckable(True)
         self.setFixedSize(22, 22)
-        self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
@@ -553,7 +549,6 @@ class ClickableLabel(QLabel):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setCursor(Qt.PointingHandCursor)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
         if event.button() == Qt.LeftButton:
@@ -716,7 +711,6 @@ class Dialog(QDialog):
         appearance: str | None = None,
     ) -> QPushButton:
         button = QPushButton(label)
-        button.setCursor(Qt.PointingHandCursor)
         if appearance == "suggested":
             button.setProperty("kind", "suggested")
         elif appearance == "destructive":

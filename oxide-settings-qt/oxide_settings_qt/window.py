@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import (
+    QEasingCurve,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+    QSize,
+    Qt,
+)
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QSplitter,
-    QStackedWidget,
     QStyle,
     QStyledItemDelegate,
     QTreeWidget,
@@ -37,6 +44,138 @@ from .pages import (
     UsersPage,
     WifiPage,
 )
+
+
+class SlidingStack(QWidget):
+    """A page host that scrolls the old view out and the new one in.
+
+    The direction follows the sidebar: moving to a category further down the
+    list carries the content up, and moving back carries it down.
+    """
+
+    DURATION = 260
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pages: list[QWidget] = []
+        self._current = -1
+        self._animation: QParallelAnimationGroup | None = None
+        self._old: QWidget | None = None
+        self._new: QWidget | None = None
+        self._overlay: QLabel | None = None
+
+    def addWidget(self, page: QWidget) -> int:
+        page.setParent(self)
+        page.setGeometry(self.rect())
+        page.hide()
+        self._pages.append(page)
+        if self._current < 0:
+            self._current = 0
+            page.show()
+        return len(self._pages) - 1
+
+    def currentIndex(self) -> int:
+        return self._current
+
+    def setCurrentIndex(self, index: int) -> None:
+        if index < 0 or index >= len(self._pages):
+            return
+        if index == self._current and self._animation is None:
+            self._pages[index].show()
+            return
+        if self._animation is not None:
+            self._finish_animation()
+        old_index = self._current
+        if old_index < 0:
+            self._current = index
+            self._pages[index].setGeometry(self.rect())
+            self._pages[index].show()
+            return
+
+        old = self._pages[old_index]
+        new = self._pages[index]
+        self._current = index
+        if old is new:
+            old.setGeometry(self.rect())
+            old.show()
+            return
+
+        height = self.height()
+        if height <= 0:
+            old.hide()
+            new.setGeometry(self.rect())
+            new.show()
+            return
+
+        # A snapshot of the outgoing page is what slides away. The live page
+        # stays underneath it, so a scroll position or a focused control does
+        # not have to be rebuilt for the animation.
+        overlay = QLabel(self)
+        overlay.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        overlay.setPixmap(old.grab())
+        overlay.setGeometry(self.rect())
+        overlay.raise_()
+        overlay.show()
+        self._overlay = overlay
+        self._old = old
+        self._new = new
+        old.hide()
+
+        new.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        moving_up = index > old_index
+        old_end = QPoint(0, -height if moving_up else height)
+        new_start = QPoint(0, height if moving_up else -height)
+        new.setGeometry(0, new_start.y(), self.width(), height)
+        new.show()
+        new.raise_()
+        overlay.raise_()
+
+        group = QParallelAnimationGroup(self)
+        old_animation = QPropertyAnimation(overlay, b"pos", group)
+        old_animation.setStartValue(QPoint(0, 0))
+        old_animation.setEndValue(old_end)
+        new_animation = QPropertyAnimation(new, b"pos", group)
+        new_animation.setStartValue(new_start)
+        new_animation.setEndValue(QPoint(0, 0))
+        for animation in (old_animation, new_animation):
+            animation.setDuration(self.DURATION)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(old_animation)
+        group.addAnimation(new_animation)
+        group.finished.connect(self._finish_animation)
+        self._animation = group
+        group.start()
+
+    def _finish_animation(self) -> None:
+        group = self._animation
+        self._animation = None
+        if group is not None:
+            group.stop()
+            group.deleteLater()
+        if self._overlay is not None:
+            self._overlay.hide()
+            self._overlay.deleteLater()
+            self._overlay = None
+        if self._old is not None:
+            self._old.hide()
+            self._old = None
+        if self._new is not None:
+            self._new.setAttribute(Qt.WA_TransparentForMouseEvents, False)
+            self._new.setGeometry(self.rect())
+            self._new.show()
+            self._new.raise_()
+            self._new = None
+        for index, page in enumerate(self._pages):
+            if index != self._current:
+                page.hide()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        if self._animation is not None:
+            self._finish_animation()
+        for index, page in enumerate(self._pages):
+            page.setGeometry(self.rect())
+            page.setVisible(index == self._current)
 
 
 class SidebarDelegate(QStyledItemDelegate):
@@ -162,7 +301,8 @@ class SettingsWindow(QMainWindow):
         side.addWidget(self.tree, 1)
         splitter.addWidget(sidebar)
 
-        self.stack = QStackedWidget()
+        self.stack = SlidingStack()
+        self.stack.setObjectName("Stack")
         splitter.addWidget(self.stack)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -208,8 +348,10 @@ class SettingsWindow(QMainWindow):
         index = current.data(0, Qt.UserRole)
         if not isinstance(index, int):
             return
-        self.stack.setCurrentIndex(index)
+        # Load the page before the slide starts: the animation must not wait
+        # on a page's file/DBus reads.
         self.pages[index].on_shown()
+        self.stack.setCurrentIndex(index)
 
     def _filter(self, text: str) -> None:
         for i in range(self.tree.topLevelItemCount()):

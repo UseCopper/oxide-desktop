@@ -97,7 +97,6 @@ class ColorSwatch(QAbstractButton):
             self.color = QColor("#d8d8d8")
         self.setCheckable(True)
         self.setFixedSize(34, 26)
-        self.setCursor(Qt.PointingHandCursor)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
@@ -202,7 +201,6 @@ class AppearancePage(Page):
         accent_group = widgets.Group("")
         self.accent_row = widgets.Row("Accent Color")
         self.accent_button = QPushButton()
-        self.accent_button.setCursor(Qt.PointingHandCursor)
         self.accent_button.clicked.connect(self._choose_accent)
         self.accent_row.add_suffix(self.accent_button)
         self.accent_row.set_action(self.accent_button)
@@ -245,7 +243,6 @@ class AppearancePage(Page):
             button = QPushButton(label)
             button.setCheckable(True)
             button.setProperty("scaling", True)
-            button.setCursor(Qt.PointingHandCursor)
             button.clicked.connect(
                 lambda _checked=False, value=mode: self._mode_chosen(value)
             )

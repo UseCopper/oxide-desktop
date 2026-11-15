@@ -53,7 +53,7 @@ TEMPLATE = """
 QWidget {
     color: #e8e8e8;
 }
-QMainWindow, QWidget#Main, QDialog {
+QMainWindow, QWidget#Main, QWidget#Stack, QDialog {
     background-color: #1c1c1c;
 }
 QLabel, QCheckBox, QRadioButton, QSlider {
