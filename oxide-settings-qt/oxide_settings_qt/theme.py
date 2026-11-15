@@ -45,6 +45,41 @@ def _bright(value: str) -> str:
     return color.lighter(118).name()
 
 
+def _dark_palette(accent: str, accent_fg: str) -> QPalette:
+    """A dark palette for the parts Qt paints without the stylesheet.
+
+    Widgets such as QCalendarWidget draw their headers from palette roles,
+    and the platform palette is light, which showed as white bands inside
+    the dark window.
+    """
+    palette = QPalette()
+    window = QColor("#1c1c1c")
+    base = QColor("#242424")
+    text = QColor("#e8e8e8")
+    palette.setColor(QPalette.ColorRole.Window, window)
+    palette.setColor(QPalette.ColorRole.WindowText, text)
+    palette.setColor(QPalette.ColorRole.Base, base)
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#202020"))
+    palette.setColor(QPalette.ColorRole.Text, text)
+    palette.setColor(QPalette.ColorRole.Button, QColor("#2b2b2b"))
+    palette.setColor(QPalette.ColorRole.ButtonText, text)
+    palette.setColor(QPalette.ColorRole.BrightText, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#2b2b2b"))
+    palette.setColor(QPalette.ColorRole.ToolTipText, text)
+    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(232, 232, 232, 115))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(accent))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(accent_fg))
+    for role in (
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.ButtonText,
+    ):
+        palette.setColor(
+            QPalette.ColorGroup.Disabled, role, QColor(232, 232, 232, 90)
+        )
+    return palette
+
+
 TEMPLATE = """
 * {
     font-family: "Cantarell", "Inter", "Noto Sans", sans-serif;
@@ -124,11 +159,10 @@ QListWidget::item:selected {
 QListWidget::item:hover:!selected {
     background-color: rgba(255, 255, 255, 0.07);
 }
-QFileDialog {
-    background-color: #1c1c1c;
+QWidget#ModalScrim {
+    background-color: rgba(0, 0, 0, 0.55);
 }
-QFileDialog QTreeView,
-QFileDialog QListView {
+QTreeView#FileView {
     background-color: #242424;
     alternate-background-color: #202020;
     color: #e8e8e8;
@@ -136,24 +170,26 @@ QFileDialog QListView {
     border-radius: 7px;
     outline: 0;
 }
-QFileDialog QTreeView::item:selected,
-QFileDialog QListView::item:selected {
+QTreeView#FileView::item:selected {
     background-color: %(accent_select)s;
     color: #ffffff;
 }
-QFileDialog QTreeView::item:hover,
-QFileDialog QListView::item:hover {
+QTreeView#FileView::item:hover {
     background-color: rgba(255, 255, 255, 0.12);
 }
-QFileDialog QHeaderView {
+QTreeView#FileView QHeaderView {
     background-color: #2b2b2b;
 }
-QFileDialog QHeaderView::section {
+QTreeView#FileView QHeaderView::section {
     background-color: #2b2b2b;
     color: #e8e8e8;
     border: none;
     border-right: 1px solid rgba(255, 255, 255, 0.08);
     padding: 5px;
+}
+QLabel#FileDialogPath {
+    color: rgba(232, 232, 232, 0.65);
+    padding: 0 4px;
 }
 QDateEdit, QTimeEdit, QSpinBox {
     background-color: #242424;
@@ -163,6 +199,12 @@ QDateEdit, QTimeEdit, QSpinBox {
 }
 QCalendarWidget QWidget {
     background-color: #242424;
+}
+QCalendarWidget QHeaderView::section {
+    background-color: #242424;
+    color: #d8d8d8;
+    border: none;
+    padding: 3px;
 }
 QCalendarWidget QAbstractItemView:enabled {
     background-color: #242424;
@@ -409,6 +451,11 @@ QFrame#DialogPlate {
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
 }
+QLabel#DialogTitle {
+    color: #f2f2f2;
+    font-size: 13pt;
+    font-weight: 600;
+}
 QScrollArea#DialogScroll,
 QScrollArea#DialogScroll > QWidget,
 QScrollArea#DialogScroll > QWidget > QWidget,
@@ -482,8 +529,5 @@ class Theme(QObject):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(self.stylesheet)
-            palette = app.palette()
-            palette.setColor(QPalette.Highlight, QColor(self.accent))
-            palette.setColor(QPalette.HighlightedText, QColor(accent_fg))
-            app.setPalette(palette)
+            app.setPalette(_dark_palette(self.accent, accent_fg))
         self.changed.emit(self.accent)

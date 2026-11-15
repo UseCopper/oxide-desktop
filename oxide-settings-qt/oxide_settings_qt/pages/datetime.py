@@ -127,6 +127,9 @@ class DateTimePage(Page):
         dialog.setMinimumSize(420, 540)
 
         calendar = QCalendarWidget()
+        calendar.setVerticalHeaderFormat(
+            QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
+        )
         calendar.setSelectedDate(now.date())
         dialog.add(calendar)
 

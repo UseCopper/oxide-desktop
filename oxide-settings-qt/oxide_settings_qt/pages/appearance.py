@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QButtonGroup,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -340,25 +339,28 @@ class AppearancePage(Page):
         )
 
     def _choose_wallpaper(self) -> None:
-        dialog = QFileDialog(self.window(), "Choose Wallpaper")
-        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
-        dialog.setNameFilter("Images (*.png *.jpg *.jpeg *.webp *.bmp)")
-        dialog.setDirectory(str(Path.home() / "Pictures"))
-        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
-        dialog.resize(760, 520)
-        if not dialog.exec():
-            return
-        selected = dialog.selectedFiles()
-        if not selected:
-            return
-        path = selected[0]
-        mode = self._mode if self._mode else "fill"
-        run_async(
-            lambda: appearance.set_wallpaper(path, mode),
-            lambda _result: self.reload(),
-            self.show_error,
+        dialog = widgets.FileDialog(
+            "Choose Wallpaper",
+            str(Path.home() / "Pictures"),
+            ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp"],
+            self.window(),
         )
+
+        def answered(response: str) -> None:
+            if response != "open":
+                return
+            path = dialog.selected_file()
+            if not path:
+                return
+            mode = self._mode if self._mode else "fill"
+            run_async(
+                lambda: appearance.set_wallpaper(path, mode),
+                lambda _result: self.reload(),
+                self.show_error,
+            )
+
+        dialog.response.connect(answered)
+        dialog.present()
 
     @staticmethod
     def _read_panel_position() -> str:

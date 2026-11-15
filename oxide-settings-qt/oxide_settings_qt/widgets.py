@@ -3,16 +3,28 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import (
+    QDir,
+    QEvent,
+    QObject,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
+    QApplication,
     QComboBox,
-    QDialog,
+    QFileSystemModel,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -23,6 +35,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QStyle,
     QStyledItemDelegate,
+    QTreeView,
     QVBoxLayout,
     QWidget,
 )
@@ -727,8 +740,76 @@ class CollapsibleGroup(QWidget):
         return self._expanded
 
 
-class Dialog(QDialog):
-    """A modal question with named responses and an optional body."""
+class ModalHost(QWidget):
+    """A scrim over the settings window that centers one dialog.
+
+    Dialogs are cards inside the settings window instead of separate
+    top-level windows, so they cannot leave the window or show up as
+    another window in the shell.
+    """
+
+    def __init__(self, window: QWidget, dialog: Dialog) -> None:
+        super().__init__(window)
+        self.setObjectName("ModalScrim")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._dialog = dialog
+        self._previous_focus = QApplication.focusWidget()
+        self._central = getattr(window, "centralWidget", lambda: None)()
+        self._central_enabled = (
+            self._central.isEnabled() if self._central is not None else False
+        )
+        window.installEventFilter(self)
+
+        layout = QGridLayout(self)
+        layout.setContentsMargins(28, 28, 28, 28)
+        layout.addWidget(dialog, 0, 0, Qt.AlignCenter)
+        self.setGeometry(window.rect())
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API
+        window = self.parentWidget()
+        if obj is window and event.type() == QEvent.Type.Resize:
+            self.setGeometry(window.rect())
+            self._fit()
+        return False
+
+    def _fit(self) -> None:
+        """Keep the card inside the window, scrolling its body if needed."""
+        available = self.parentWidget().rect().adjusted(28, 28, -28, -28).size()
+        if available.width() < 1 or available.height() < 1:
+            return
+        dialog = self._dialog
+        dialog.setMaximumSize(available)
+        if dialog.minimumWidth() > available.width():
+            dialog.setMinimumWidth(available.width())
+        if dialog.minimumHeight() > available.height():
+            dialog.setMinimumHeight(available.height())
+
+    def open(self) -> None:
+        # Disabling the window contents keeps focus, Tab, and stray keys
+        # away from the page while the card is up. The scrim already covers
+        # the mouse; this covers the keyboard too, even when the card
+        # disables itself during a long operation.
+        if self._central is not None and self._central_enabled:
+            self._central.setEnabled(False)
+        self.show()
+        self.raise_()
+        self._fit()
+        self._dialog.show()
+        self._dialog.focus_first()
+
+    def dismiss(self) -> None:
+        self._dialog.hide()
+        self.hide()
+        if self._central is not None and self._central_enabled:
+            self._central.setEnabled(True)
+        previous = self._previous_focus
+        if previous is not None and previous.isVisible():
+            previous.setFocus()
+
+
+class Dialog(QFrame):
+    """A modal card with named responses and an optional body."""
 
     response = Signal(str)
 
@@ -738,21 +819,19 @@ class Dialog(QDialog):
         description: str = "",
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setModal(True)
+        super().__init__()
+        self.setObjectName("DialogPlate")
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumWidth(460)
         self.close_on_response = True
         self._responses: dict[str, QPushButton] = {}
+        self._default_response = ""
+        self._window = parent.window() if parent is not None else None
+        self._host: ModalHost | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        plate = QFrame()
-        plate.setObjectName("DialogPlate")
-        outer.addWidget(plate)
-        plate_layout = QVBoxLayout(plate)
-        plate_layout.setContentsMargins(0, 0, 0, 0)
-        plate_layout.setSpacing(0)
+        outer.setSpacing(0)
 
         # As in the GTK app, the body scrolls when a dialog (the account
         # editor, most of all) is taller than the window. Without this the
@@ -760,16 +839,24 @@ class Dialog(QDialog):
         self.scroll = QScrollArea()
         self.scroll.setObjectName("DialogScroll")
         self.scroll.setWidgetResizable(True)
+        self.scroll.setFocusPolicy(Qt.NoFocus)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        plate_layout.addWidget(self.scroll, 1)
+        outer.addWidget(self.scroll, 1)
 
         body = QWidget()
         body.setObjectName("DialogContent")
         content = QVBoxLayout(body)
-        content.setContentsMargins(24, 22, 24, 18)
-        content.setSpacing(18)
+        content.setContentsMargins(24, 20, 24, 18)
+        content.setSpacing(10)
+
+        # A top-level dialog carried its title in the window decoration.
+        # The card has to show it itself now.
+        heading = QLabel(title)
+        heading.setObjectName("DialogTitle")
+        heading.setWordWrap(True)
+        content.addWidget(heading)
 
         if description:
             label = QLabel(description)
@@ -779,14 +866,16 @@ class Dialog(QDialog):
 
         self.content = QVBoxLayout()
         self.content.setSpacing(18)
+        content.addSpacing(4)
         content.addLayout(self.content)
+        content.addStretch(1)
         self.scroll.setWidget(body)
 
         self.footer = QHBoxLayout()
         self.footer.setContentsMargins(24, 10, 24, 18)
         self.footer.setSpacing(8)
         self.footer.addStretch(1)
-        plate_layout.addLayout(self.footer)
+        outer.addLayout(self.footer)
 
     def add(self, widget: QWidget) -> None:
         self.content.addWidget(widget)
@@ -808,6 +897,7 @@ class Dialog(QDialog):
         return button
 
     def set_default_response(self, response_id: str) -> None:
+        self._default_response = response_id
         button = self._responses.get(response_id)
         if button is not None:
             button.setDefault(True)
@@ -817,25 +907,223 @@ class Dialog(QDialog):
         if self.close_on_response:
             self.accept()
 
+    def accept(self) -> None:
+        self._dismiss()
+
+    def reject(self) -> None:
+        self._dismiss()
+
+    def _dismiss(self) -> None:
+        if self._host is not None and self._host.isVisible():
+            self._host.dismiss()
+
     def present(self) -> None:
+        window = self._window
+        if window is None:
+            window = QApplication.activeWindow()
+        if window is None:
+            window = self
+        self._window = window
+        if self._host is not None and self._host.isVisible():
+            return
         self.adjustSize()
-        self._center()
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self._host = ModalHost(window, self)
+        self._host.open()
 
-    def _center(self) -> None:
-        parent = self.parentWidget()
-        if parent is not None:
-            geometry = parent.frameGeometry()
-            self.move(
-                geometry.center().x() - self.width() // 2,
-                geometry.center().y() - self.height() // 2,
+    def focus_first(self) -> None:
+        widget = self.nextInFocusChain()
+        for _ in range(256):
+            if widget is self:
+                break
+            if (
+                self.isAncestorOf(widget)
+                and widget.isVisibleTo(self)
+                and widget.isEnabled()
+                and widget.focusPolicy() != Qt.NoFocus
+            ):
+                widget.setFocus(Qt.OtherFocusReason)
+                return
+            widget = widget.nextInFocusChain()
+        self.setFocus(Qt.OtherFocusReason)
+
+    def focusNextPrevChild(self, next: bool) -> bool:  # noqa: N802 - Qt API
+        """Keep Tab and Backtab inside the card.
+
+        The focus chain still contains the window underneath; walking it
+        and skipping everything outside the dialog keeps focus here.
+        """
+        start = QApplication.focusWidget()
+        if start is None or not self.isAncestorOf(start):
+            start = self
+        widget = start
+        for _ in range(256):
+            widget = (
+                widget.nextInFocusChain()
+                if next
+                else widget.previousInFocusChain()
             )
+            if widget is self or not self.isAncestorOf(widget):
+                continue
+            if (
+                widget.isVisibleTo(self)
+                and widget.isEnabled()
+                and widget.focusPolicy() != Qt.NoFocus
+            ):
+                widget.setFocus(
+                    Qt.TabFocusReason if next else Qt.BacktabFocusReason
+                )
+                return True
+        return False
 
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
-        super().showEvent(event)
-        self._center()
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.key() == Qt.Key_Escape:
+            self.reject()
+            event.accept()
+            return
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            button = self._responses.get(self._default_response)
+            if button is not None and button.isVisible() and button.isEnabled():
+                button.click()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+
+class FileDialog(Dialog):
+    """Choose an existing file inside the settings window."""
+
+    def __init__(
+        self,
+        title: str,
+        directory: str,
+        patterns: list[str],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(title, "", parent)
+        self.close_on_response = False
+        self.setMinimumSize(720, 500)
+        self._selected = ""
+        start = Path(directory).expanduser()
+        self._directory = start if start.is_dir() else Path.home()
+
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        home = QPushButton("Home")
+        home.setProperty("flat", True)
+        up = QPushButton("Up")
+        up.setProperty("flat", True)
+        self.path = QLabel()
+        self.path.setObjectName("FileDialogPath")
+        self.path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        bar.addWidget(home)
+        bar.addWidget(up)
+        bar.addWidget(self.path, 1)
+        layout.addLayout(bar)
+
+        self.model = QFileSystemModel(self)
+        self.model.setFilter(
+            QDir.Filter.AllDirs | QDir.Filter.Files | QDir.Filter.NoDotAndDotDot
+        )
+        self.model.setNameFilters(patterns)
+        self.model.setNameFilterDisables(False)
+
+        self.view = QTreeView()
+        self.view.setObjectName("FileView")
+        self.view.setModel(self.model)
+        self.view.setRootIsDecorated(False)
+        self.view.setItemsExpandable(False)
+        self.view.setAlternatingRowColors(True)
+        self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.view.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.view.setSortingEnabled(True)
+        self.view.sortByColumn(0, Qt.AscendingOrder)
+        header = self.view.header()
+        header.setStretchLastSection(True)
+        self.view.setColumnWidth(0, 320)
+        self.view.setColumnWidth(1, 90)
+        self.view.setColumnWidth(2, 90)
+        layout.addWidget(self.view, 1)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(QLabel("File name:"))
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Choose a file")
+        row.addWidget(self.name, 1)
+        layout.addLayout(row)
+        self.add(body)
+
+        self.add_response("cancel", "Cancel")
+        self.add_response("open", "Open", "suggested")
+        self.set_default_response("open")
+
+        home.clicked.connect(lambda: self._set_root(Path.home()))
+        up.clicked.connect(self._go_up)
+        self.view.activated.connect(self._activate)
+        self.view.selectionModel().currentChanged.connect(self._current_changed)
+        self.name.returnPressed.connect(self._open_selected)
+        self.response.connect(self._answered)
+        self._set_root(self._directory)
+
+    def _set_root(self, path: Path) -> None:
+        self._directory = Path(path)
+        self.model.setRootPath(str(self._directory))
+        self.view.setRootIndex(self.model.index(str(self._directory)))
+        self.path.setText(str(self._directory))
+        self.path.setToolTip(str(self._directory))
+        self.view.clearSelection()
+        self.name.clear()
+
+    def focus_first(self) -> None:
+        self.view.setFocus(Qt.OtherFocusReason)
+
+    def _go_up(self) -> None:
+        parent = self._directory.parent
+        if parent != self._directory:
+            self._set_root(parent)
+
+    def _activate(self, index) -> None:  # noqa: N802 - Qt API
+        if not index.isValid():
+            return
+        path = Path(self.model.filePath(index))
+        if self.model.isDir(index):
+            self._set_root(path)
+            return
+        self._selected = str(path)
+        self.accept()
+
+    def _current_changed(self, current, _previous) -> None:
+        if current.isValid() and not self.model.isDir(current):
+            self.name.setText(self.model.fileName(current))
+
+    def _open_selected(self) -> None:
+        text = self.name.text().strip()
+        if not text:
+            return
+        candidate = Path(text).expanduser()
+        if not candidate.is_absolute():
+            candidate = self._directory / candidate
+        if candidate.is_dir():
+            self._set_root(candidate)
+            return
+        if candidate.is_file():
+            self._selected = str(candidate)
+            self.accept()
+
+    def _answered(self, response: str) -> None:
+        if response == "cancel":
+            self.reject()
+        else:
+            self._open_selected()
+
+    def selected_file(self) -> str:
+        return self._selected
 
 
 class FormSection(QWidget):
