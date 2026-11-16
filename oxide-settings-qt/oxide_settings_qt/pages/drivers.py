@@ -233,7 +233,7 @@ class DriversPage(Page):
             self._notice(
                 "Everything is up to date",
                 "No package or driver updates are available.",
-                "info",
+                "check",
             )
 
         if groups.gpus:

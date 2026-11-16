@@ -699,6 +699,9 @@ class Group(QWidget):
         layout.setSpacing(8)
         self.title_label = QLabel(title)
         self.title_label.setObjectName("GroupTitle")
+        # An empty heading is still a line of font height plus spacing, which
+        # is what put a dead band between cards that have no group title.
+        self.title_label.setVisible(bool(title))
         layout.addWidget(self.title_label)
         self.card = QFrame()
         self.card.setObjectName("GroupCard")
@@ -744,6 +747,24 @@ class ClickableLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
+class ClickableHeader(QWidget):
+    """A quiet strip that toggles its section when it is clicked.
+
+    The press, not the release, is what toggles: a double click is delivered
+    as a second press event with a different type, so a quick double click
+    opens and closes once instead of twice.
+    """
+
+    clicked = Signal()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 class CollapsibleGroup(QWidget):
     """A section whose card is built the first time it is opened."""
 
@@ -764,14 +785,15 @@ class CollapsibleGroup(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        header = QHBoxLayout()
+        header_widget = ClickableHeader()
+        header = QHBoxLayout(header_widget)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
-        self.arrow = ClickableLabel()
+        self.arrow = QLabel()
         self.arrow.setFixedSize(18, 18)
         self.arrow.setAlignment(Qt.AlignCenter)
         self.arrow.setPixmap(self._arrow_pixmap())
-        self.arrow.clicked.connect(self._toggle)
+        self.arrow.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         header.addWidget(self.arrow, 0, Qt.AlignVCenter)
 
         label = QLabel(title)
@@ -785,7 +807,8 @@ class CollapsibleGroup(QWidget):
         line = QFrame()
         line.setObjectName("HeaderSeparator")
         header.addWidget(line, 1, Qt.AlignVCenter)
-        layout.addLayout(header)
+        header_widget.clicked.connect(self._toggle)
+        layout.addWidget(header_widget)
 
         self.card = QFrame()
         self.card.setObjectName("GroupCard")
