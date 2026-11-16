@@ -180,7 +180,7 @@ fn serve(
 
 fn handle(
     state: &Arc<Mutex<Appearance>>,
-    _displays: &Arc<Mutex<String>>,
+    displays: &Arc<Mutex<String>>,
     sender: &Sender<Change>,
     method: &str,
     parameters: glib::Variant,
@@ -218,6 +218,40 @@ fn handle(
             let accepted = match parameters.get::<(String, String)>() {
                 Some((key, value)) if settings::input_value_is_valid(&key, &value) => {
                     let _ = sender.send(Change::Input { key, value });
+                    true
+                }
+                _ => false,
+            };
+            invocation.return_value(Some(&(accepted,).to_variant()));
+        }
+        "ChangePowerSetting" => {
+            let accepted = match parameters.get::<(String, String)>() {
+                Some((key, value)) if settings::power_value_is_valid(&key, &value) => {
+                    let _ = sender.send(Change::Power { key, value });
+                    true
+                }
+                _ => false,
+            };
+            invocation.return_value(Some(&(accepted,).to_variant()));
+        }
+        "GetDisplays" => {
+            let text = displays.lock().map(|text| text.clone()).unwrap_or_default();
+            invocation.return_value(Some(&(text,).to_variant()));
+        }
+        "ChangeDisplayMode" => {
+            let accepted = match parameters.get::<(String, String)>() {
+                Some((output, mode)) => {
+                    let _ = sender.send(Change::DisplayMode { output, mode });
+                    true
+                }
+                _ => false,
+            };
+            invocation.return_value(Some(&(accepted,).to_variant()));
+        }
+        "ChangePrimaryDisplay" => {
+            let accepted = match parameters.get::<(String,)>() {
+                Some((output,)) => {
+                    let _ = sender.send(Change::DisplayPrimary { output });
                     true
                 }
                 _ => false,
