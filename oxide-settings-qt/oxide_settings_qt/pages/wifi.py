@@ -27,6 +27,10 @@ def security_label(security: str) -> str:
 
 
 class WifiPage(Page):
+    @classmethod
+    def available(cls) -> bool:
+        return network.wifi_available()
+
     def __init__(self) -> None:
         super().__init__(
             "Wi-Fi",
@@ -121,9 +125,10 @@ class WifiPage(Page):
         for found in networks:
             row = widgets.Row(
                 found.ssid,
-                f"{found.strength}% · {security_label(found.security)}",
+                f"{security_label(found.security)}",
                 "wifi",
             )
+            row.add_suffix(widgets.SignalMeter(found.strength))
             if found.active:
                 row.add_suffix(widgets.Badge("Connected", "accent"))
                 button = self._button("Disconnect", lambda f=found: self._disconnect(f))
@@ -240,9 +245,34 @@ class WifiPage(Page):
     def _join(self, found: network.WifiNetwork, password: str | None) -> None:
         run_async(
             lambda: network.connect_wifi(found.ssid, password),
-            lambda _active: self.reload(),
+            self._joined,
             self._join_failed,
         )
+
+    def _joined(self, found: network.WifiNetwork) -> None:
+        # NetworkManager accepts the join and reports a rejected secret as a
+        # failed device a moment later, so the answer is watched for: a wrong
+        # password would otherwise look like a successful join.
+        deadline = time.monotonic() + 4
+
+        def check() -> None:
+            try:
+                networks = network.wifi_networks()
+            except Exception:  # noqa: BLE001 - the state comes with the next scan
+                networks = []
+            if any(net.ssid == found.ssid and net.active for net in networks):
+                self.reload()
+                return
+            if time.monotonic() >= deadline:
+                self._join_failed(
+                    RuntimeError(
+                        "The password was not accepted, or the network refused the join."
+                    )
+                )
+                return
+            QTimer.singleShot(500, check)
+
+        check()
 
     def _join_failed(self, err: BaseException) -> None:
         self.show_error(err)

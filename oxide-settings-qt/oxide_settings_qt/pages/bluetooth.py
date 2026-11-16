@@ -13,6 +13,10 @@ REFRESH_INTERVAL = 3000
 
 
 class BluetoothPage(Page):
+    @classmethod
+    def available(cls) -> bool:
+        return bluetooth.available()
+
     def __init__(self) -> None:
         super().__init__(
             "Bluetooth",
@@ -20,6 +24,7 @@ class BluetoothPage(Page):
             keywords=("bluetooth", "wireless", "device", "pair", "headset", "mouse"),
         )
         self._busy = False
+        self._action_text = ""
         self.adapter_group = widgets.Group("Adapter")
         self.add(self.adapter_group)
         self.device_group = widgets.Group("Devices")
@@ -89,6 +94,8 @@ class BluetoothPage(Page):
 
     def _render_devices(self, devices) -> None:
         self.device_group.clear()
+        if self._action_text:
+            self.device_group.add(widgets.Notice(self._action_text, "", "info"))
         if not devices:
             self.device_group.add(widgets.EmptyState("No devices", "bluetooth"))
             return
@@ -108,23 +115,43 @@ class BluetoothPage(Page):
             row = widgets.Row(device.name, subtitle, device.icon or "bluetooth")
             if device.connected:
                 row.add_suffix(widgets.Badge("Connected", "accent"))
-                button = self._button("Disconnect", lambda d=device: bluetooth.disconnect(d.path))
+                button = self._button(
+                    "Disconnect",
+                    lambda d=device: self._act("Disconnecting…", lambda: bluetooth.disconnect(d.path)),
+                )
             elif device.paired:
                 row.add_suffix(widgets.Badge("Paired", "accent"))
-                button = self._button("Connect", lambda d=device: bluetooth.connect(d.path))
+                button = self._button(
+                    "Connect",
+                    lambda d=device: self._act("Connecting…", lambda: bluetooth.connect(d.path)),
+                )
+                remove = self._button(
+                    "Remove",
+                    lambda d=device: self._act(
+                        "Removing…", lambda: bluetooth.remove(d.adapter, d.path)
+                    ),
+                    destructive=True,
+                )
+                row.add_suffix(remove)
             else:
-                button = self._button("Pair", lambda d=device: bluetooth.pair(d.path))
+                button = self._button(
+                    "Pair",
+                    lambda d=device: self._act(f"Pairing with {d.name}…", lambda: bluetooth.pair(d.path)),
+                )
             row.add_suffix(button)
             row.set_action(button)
             self.device_group.add(row)
 
-    def _button(self, label: str, action) -> QPushButton:
+    def _button(self, label: str, action, destructive: bool = False) -> QPushButton:
         button = QPushButton(label)
         button.setProperty("flat", True)
-        button.clicked.connect(lambda: self._run(action))
+        if destructive:
+            button.setProperty("kind", "destructive")
+        button.clicked.connect(lambda: action())
         return button
 
-    def _run(self, action) -> None:
+    def _act(self, note: str, action) -> None:
+        self._action_text = note
         run_async(action, lambda _result: self.reload(), self._action_failed)
 
     def _action_failed(self, err: BaseException) -> None:

@@ -20,6 +20,10 @@ from .base import Page
 
 
 class PrintersPage(Page):
+    @classmethod
+    def available(cls) -> bool:
+        return printers.available()
+
     def __init__(self) -> None:
         super().__init__(
             "Printers",

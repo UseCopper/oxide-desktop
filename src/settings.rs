@@ -480,3 +480,60 @@ mod tests {
         assert!(!input_value_is_valid("not-a-setting", "1"));
     }
 }
+
+/// The idle settings: when the screen blanks and when the machine suspends.
+///
+/// Zero means never. The screen blanking is this desktop's screensaver: the
+/// outputs go black over their own fade, and any input brings them back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Power {
+    /// Minutes of inactivity before the screensaver, `0` for never.
+    pub screensaver_minutes: u32,
+    /// Minutes of inactivity before suspending, `0` for never.
+    pub suspend_minutes: u32,
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Power {
+            screensaver_minutes: 5,
+            suspend_minutes: 0,
+        }
+    }
+}
+
+/// The idle settings, with defaults where a key is absent.
+pub fn power() -> Power {
+    let values = read_values();
+    let minutes = |key: &str, fallback: u32| {
+        values
+            .get(key)
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .map(|value| value.min(24 * 60))
+            .unwrap_or(fallback)
+    };
+    Power {
+        screensaver_minutes: minutes("screensaver-minutes", Power::default().screensaver_minutes),
+        suspend_minutes: minutes("suspend-minutes", Power::default().suspend_minutes),
+    }
+}
+
+/// Whether a key/value pair is one the desktop's idle settings understand.
+pub fn power_value_is_valid(key: &str, value: &str) -> bool {
+    match key {
+        "screensaver-minutes" | "suspend-minutes" => value
+            .trim()
+            .parse::<u32>()
+            .map(|minutes| minutes <= 24 * 60)
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Remember one idle setting. The value has already been validated.
+pub fn save_power_value(key: &str, value: &str) -> bool {
+    if !power_value_is_valid(key, value) {
+        return false;
+    }
+    write(&[(key, Some(value))])
+}

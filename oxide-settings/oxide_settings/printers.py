@@ -221,3 +221,16 @@ def remove(name: str) -> None:
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError(message or "CUPS refused to remove the printer.")
+
+
+def available() -> bool:
+    """Whether CUPS is here to ask.
+
+    No printers is not the same as no CUPS: the page is where a printer gets
+    added, so only a missing or unreachable scheduler hides it.
+    """
+    try:
+        _run("-r")
+    except RuntimeError:
+        return False
+    return True

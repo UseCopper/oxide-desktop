@@ -67,3 +67,18 @@ def set_timezone(zone: str) -> None:
 def set_time(when: datetime) -> None:
     """Set the clock by hand; only meaningful while NTP is off."""
     _run("set-time", when.strftime("%Y-%m-%d %H:%M:%S"))
+
+TIMEDATED = "org.freedesktop.timedate1"
+
+
+def available() -> bool:
+    """Whether the clock is managed here at all."""
+    from . import dbus
+
+    try:
+        connection = dbus.bus(system=True)
+    except dbus.DBusError:
+        return False
+    return dbus.has_owner(connection, TIMEDATED) or dbus.activatable(
+        connection, TIMEDATED
+    )

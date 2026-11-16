@@ -19,6 +19,10 @@
 ///
 /// Ties keep the earliest mode, so the same list always answers the same thing. A list with
 /// nothing in it answers nothing, rather than an index into it.
+use smithay::desktop::Space;
+
+use crate::shell::WindowElement;
+
 pub fn best_mode(modes: &[(u64, u32)]) -> Option<usize> {
     let mut best: Option<(usize, (u64, u32))> = None;
     for (index, mode) in modes.iter().enumerate() {
@@ -95,4 +99,53 @@ mod tests {
         assert_eq!(millihertz(60), 60_000);
         assert_eq!(millihertz(144), 144_000);
     }
+}
+
+/// What the displays look like, as the settings app reads them.
+///
+/// One line per output: an asterisk marks the first display in the layout —
+/// the one a new session starts on — then the output's name, the mode it is
+/// running, and every mode the hardware offers. Modes are `WxH@Hz`, with the
+/// refresh in hertz to three decimals, which is millihertz to a person.
+pub fn display_summary(space: &Space<WindowElement>) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for output in space.outputs() {
+        let primary = space
+            .output_geometry(output)
+            .is_some_and(|geometry| geometry.loc.x == 0 && geometry.loc.y == 0);
+        let mut parts = vec![
+            output.name(),
+            output
+                .current_mode()
+                .map(mode_text)
+                .unwrap_or_else(String::new),
+        ];
+        for mode in output.modes() {
+            parts.push(mode_text(mode));
+        }
+        let prefix = if primary { "*" } else { "" };
+        lines.push(format!("{}{}", prefix, parts.join("\t")));
+    }
+    lines.join("\n")
+}
+
+/// A mode as a person reads it: `1920x1080@60.000`.
+fn mode_text(mode: smithay::output::Mode) -> String {
+    let (width, height) = (mode.size.w, mode.size.h);
+    format!("{width}x{height}@{:.3}", f64::from(mode.refresh) / 1000.0)
+}
+
+/// `WxH@Hz` as numbers, with the refresh in millihertz.
+pub fn parse_mode(text: &str) -> Option<(u32, u32, u32)> {
+    let text = text.trim();
+    let (size, refresh) = text.split_once('@')?;
+    let (width, height) = size.split_once('x')?;
+    let width = width.trim().parse::<u32>().ok()?;
+    let height = height.trim().parse::<u32>().ok()?;
+    let hz = refresh.trim().parse::<f64>().ok()?;
+    if hz <= 0.0 || width == 0 || height == 0 {
+        return None;
+    }
+    let millihertz = (hz * 1000.0).round() as u32;
+    Some((width, height, millihertz))
 }

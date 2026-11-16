@@ -121,7 +121,7 @@ type UdevRenderer<'a> = MultiRenderer<
     GbmGlesBackend<GlesRenderer, DrmDeviceFd>,
 >;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct UdevOutputId {
     device_id: DrmNode,
     crtc: crtc::Handle,
@@ -914,6 +914,129 @@ fn get_surface_dmabuf_feedback(
 }
 
 impl AnvilState<UdevData> {
+    /// Put one display at the mode the settings app asked for.
+    ///
+    /// The DRM surface is rebuilt for the new mode first (`use_mode`), then the
+    /// output's own idea of its mode is changed, which is what clients see.
+    /// The elements handed to `use_mode` are empty: for the instant of the
+    /// commit the display falls back to its clear colour, and the next frame
+    /// repaints everything at the new size.
+    pub fn set_display_mode(
+        &mut self,
+        output_name: &str,
+        mode_text: &str,
+    ) -> Result<(), String> {
+        let Some((width, height, refresh_millihertz)) = crate::output::parse_mode(mode_text) else {
+            return Err(format!("unreadable mode {mode_text:?}"));
+        };
+        let Some(output) = self
+            .space
+            .outputs()
+            .find(|output| output.name() == output_name)
+            .cloned()
+        else {
+            return Err(format!("no display named {output_name}"));
+        };
+        let Some(id) = output.user_data().get::<UdevOutputId>().cloned() else {
+            return Err(format!("{output_name} is not a DRM display"));
+        };
+        let Some(backend) = self.backend_data.backends.get_mut(&id.device_id) else {
+            return Err("the display's device is gone".to_string());
+        };
+        let fd = backend.drm_output_manager.device().device_fd();
+
+        // The connector is what owns the mode list. The output's name is the
+        // connector's interface and id, so the two find each other by name.
+        let resources = fd.resource_handles().map_err(|err| err.to_string())?;
+        let mut connector_info = None;
+        for handle in resources.connectors() {
+            let Ok(info) = fd.get_connector(*handle, false) else {
+                continue;
+            };
+            let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+            if name == output_name {
+                connector_info = Some(info);
+                break;
+            }
+        }
+        let Some(info) = connector_info else {
+            return Err(format!("no connector named {output_name}"));
+        };
+        let Some(drm_mode) = info.modes().iter().find(|mode| {
+            (u32::from(mode.size().0), u32::from(mode.size().1)) == (width, height)
+                && crate::output::millihertz(mode.vrefresh()) == refresh_millihertz
+        }) else {
+            return Err(format!("{output_name} does not offer {mode_text}"));
+        };
+        let drm_mode = *drm_mode;
+
+        let Some(surface) = backend.surfaces.get_mut(&id.crtc) else {
+            return Err(format!("{output_name} has no surface"));
+        };
+        let render_node = surface.render_node.unwrap_or(self.backend_data.primary_gpu);
+        let mut renderer = self
+            .backend_data
+            .gpus
+            .single_renderer(&render_node)
+            .map_err(|err| format!("no renderer for {output_name}: {err}"))?;
+        let wl_mode = smithay::output::Mode::from(drm_mode);
+        {
+            fn empty_elements<'a>(
+            ) -> DrmOutputRenderElements<
+                UdevRenderer<'a>,
+                crate::render::OutputRenderElements<
+                    UdevRenderer<'a>,
+                    WindowRenderElement<UdevRenderer<'a>>,
+                >,
+            > {
+                DrmOutputRenderElements::new()
+            }
+            let mut elements = empty_elements();
+            surface
+                .drm_output
+                .use_mode(drm_mode, &mut renderer, &mut elements)
+                .map_err(|err| format!("the display refused {mode_text}: {err}"))?;
+        }
+        output.change_current_state(Some(wl_mode), None, None, None);
+        Ok(())
+    }
+
+    /// Make one display the first in the layout.
+    ///
+    /// The named display goes to the origin and the others follow it left to
+    /// right in the order they were in. Windows keep their global positions, so
+    /// they can end up on a different display: that is what moving a display
+    /// means.
+    pub fn set_primary_display(&mut self, output_name: &str) {
+        let named = self
+            .space
+            .outputs()
+            .find(|output| output.name() == output_name)
+            .cloned();
+        let Some(named) = named else {
+            tracing::warn!(%output_name, "no display to make primary");
+            return;
+        };
+        let mut ordered = vec![named.clone()];
+        for output in self.space.outputs() {
+            if output.name() != output_name {
+                ordered.push(output.clone());
+            }
+        }
+        let mut x = 0;
+        for output in ordered {
+            let width = self
+                .space
+                .output_geometry(&output)
+                .map(|geometry| geometry.size.w)
+                .unwrap_or(0);
+            self.space.unmap_output(&output);
+            self.space.map_output(&output, smithay::utils::Point::<i32, smithay::utils::Logical>::from((x, 0)));
+            output.change_current_state(None, None, None, Some((x, 0).into()));
+            x += width;
+        }
+    }
+
     fn device_added(&mut self, node: DrmNode, path: &Path) -> Result<(), DeviceAddError> {
         // Try to open the device
         let fd = self
@@ -1041,6 +1164,9 @@ impl AnvilState<UdevData> {
     }
 
     fn connector_connected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
+        // The summary the settings app reads has to know the new display, and
+        // the rest of this call is what builds it.
+        self.refresh_display_summary();
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
         } else {
@@ -1283,6 +1409,7 @@ impl AnvilState<UdevData> {
             // Instead we just use black to "simulate" a modeset :)
             &DrmOutputRenderElements::default(),
         );
+        self.refresh_display_summary();
     }
 
     fn device_changed(&mut self, node: DrmNode) {
@@ -1291,6 +1418,7 @@ impl AnvilState<UdevData> {
         for output in self.space.outputs().cloned().collect::<Vec<_>>() {
             crate::shell::capture_relative_geometries(&self.space, &output);
         }
+        self.refresh_display_summary();
 
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
@@ -1627,6 +1755,7 @@ impl AnvilState<UdevData> {
 
         let dim_alpha = self.dim_alpha(Instant::now());
         let blackout_alpha = self.blackout_alpha(Instant::now());
+        let screensaver_alpha = self.screensaver_alpha(Instant::now());
 
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
@@ -1705,6 +1834,7 @@ impl AnvilState<UdevData> {
             self.show_window_preview,
             dim_alpha,
             blackout_alpha,
+            screensaver_alpha,
         );
         let reschedule = match result {
             Ok((has_rendered, states)) => {
@@ -1796,6 +1926,7 @@ fn render_surface<'a>(
     show_window_preview: bool,
     dim_alpha: f32,
     blackout_alpha: f32,
+    screensaver_alpha: f32,
 ) -> Result<(bool, RenderElementStates), SwapBuffersError> {
     let Some(output_geometry) = space.output_geometry(output) else {
         // The output was unmapped between being selected and being rendered.
@@ -1882,6 +2013,7 @@ fn render_surface<'a>(
         show_window_preview,
         dim_alpha,
         blackout_alpha,
+        screensaver_alpha,
     );
 
     let frame_mode = if surface.disable_direct_scanout {

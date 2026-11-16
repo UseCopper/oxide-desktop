@@ -448,6 +448,7 @@ pub fn run_winit() {
 
             let dim_alpha = state.dim_alpha(Instant::now());
             let blackout_alpha = state.blackout_alpha(Instant::now());
+            let screensaver_alpha = state.screensaver_alpha(Instant::now());
 
             let backend = &mut state.backend_data.backend;
 
@@ -556,6 +557,7 @@ pub fn run_winit() {
                     show_window_preview,
                     dim_alpha,
                     blackout_alpha,
+                    screensaver_alpha,
                 )
                 .map_err(|err| match err {
                     OutputDamageTrackerError::Rendering(err) => err.into(),

@@ -40,6 +40,12 @@ pub enum Change {
     Wallpaper { path: PathBuf, mode: WallpaperMode },
     KeyboardLayout(String),
     Input { key: String, value: String },
+    /// Idle timers: `screensaver-minutes` or `suspend-minutes`.
+    Power { key: String, value: String },
+    /// Put one display at `mode`, written `WxH@Hz` with `Hz` in millihertz.
+    DisplayMode { output: String, mode: String },
+    /// Make one display the first in the layout.
+    DisplayPrimary { output: String },
 }
 
 const INTROSPECTION: &str = r#"
@@ -63,6 +69,23 @@ const INTROSPECTION: &str = r#"
       <arg type="s" direction="in" name="value"/>
       <arg type="b" direction="out" name="accepted"/>
     </method>
+    <method name="ChangePowerSetting">
+      <arg type="s" direction="in" name="key"/>
+      <arg type="s" direction="in" name="value"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <method name="GetDisplays">
+      <arg type="s" direction="out" name="displays"/>
+    </method>
+    <method name="ChangeDisplayMode">
+      <arg type="s" direction="in" name="output"/>
+      <arg type="s" direction="in" name="mode"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <method name="ChangePrimaryDisplay">
+      <arg type="s" direction="in" name="output"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
     <method name="GetAppearance">
       <arg type="s" direction="out" name="accent"/>
       <arg type="s" direction="out" name="wallpaper"/>
@@ -78,13 +101,17 @@ const INTROSPECTION: &str = r#"
 "#;
 
 /// Offer the service on the session bus. The sender wakes the compositor.
-pub fn start(sender: Sender<Change>, appearance: Appearance) {
+pub fn start(
+    sender: Sender<Change>,
+    appearance: Appearance,
+    displays: Arc<Mutex<String>>,
+) {
     let state = Arc::new(Mutex::new(appearance));
     let spawned = std::thread::Builder::new()
         .name("oxide-desktop-dbus".to_string())
         .spawn(move || {
             let context = glib::MainContext::new();
-            let _ = context.with_thread_default(|| serve(sender, state, &context));
+            let _ = context.with_thread_default(|| serve(sender, state, displays, &context));
         });
     if let Err(err) = spawned {
         tracing::warn!(%err, "desktop: could not start the settings service");
@@ -94,6 +121,7 @@ pub fn start(sender: Sender<Change>, appearance: Appearance) {
 fn serve(
     sender: Sender<Change>,
     state: Arc<Mutex<Appearance>>,
+    displays: Arc<Mutex<String>>,
     context: &glib::MainContext,
 ) {
     let connection = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
@@ -115,11 +143,19 @@ fn serve(
         return;
     };
     let handled = state.clone();
+    let displays_handled = displays.clone();
     let registration = connection
         .register_object(PATH, &interface)
         .method_call(
             move |_connection, _sender, _path, _interface, method, parameters, invocation| {
-                handle(&handled, &sender, method, parameters, invocation);
+                handle(
+                    &handled,
+                    &displays_handled,
+                    &sender,
+                    method,
+                    parameters,
+                    invocation,
+                );
             },
         )
         .build();
@@ -144,6 +180,7 @@ fn serve(
 
 fn handle(
     state: &Arc<Mutex<Appearance>>,
+    _displays: &Arc<Mutex<String>>,
     sender: &Sender<Change>,
     method: &str,
     parameters: glib::Variant,
@@ -305,6 +342,24 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     );
                 }
             }
+            Change::Power { key, value } => {
+                if !settings::save_power_value(&key, &value) {
+                    return;
+                }
+                let power = settings::power();
+                self.screensaver_minutes = power.screensaver_minutes;
+                self.suspend_minutes = power.suspend_minutes;
+            }
+            Change::DisplayMode { output, mode } => {
+                if let Err(err) = self.backend_data.set_display_mode(&output, &mode) {
+                    tracing::warn!(%output, %mode, %err, "could not change the display mode");
+                }
+                self.refresh_display_summary();
+            }
+            Change::DisplayPrimary { output } => {
+                self.backend_data.set_primary_display(&output);
+                self.refresh_display_summary();
+            }
         }
     }
 }
@@ -338,6 +393,10 @@ mod tests {
             "ChangeWallpaper",
             "ChangeKeyboardLayout",
             "ChangeInputSetting",
+            "ChangePowerSetting",
+            "GetDisplays",
+            "ChangeDisplayMode",
+            "ChangePrimaryDisplay",
             "GetAppearance",
         ] {
             assert!(

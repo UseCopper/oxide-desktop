@@ -613,6 +613,34 @@ class DropdownRow(Row):
             self._callback(self.combo.currentData())
 
 
+class SignalMeter(QWidget):
+    """Four bars that fill as a radio signal gets better."""
+
+    def __init__(self, strength: int) -> None:
+        super().__init__()
+        self.setFixedSize(18, 14)
+        self._strength = 0
+        self.set_strength(strength)
+
+    def set_strength(self, strength: int) -> None:
+        self._strength = max(0, min(100, int(strength)))
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setPen(Qt.NoPen)
+        filled = 0 if self._strength <= 0 else max(1, round(self._strength / 25))
+        for index in range(4):
+            height = 4 + index * 3
+            painter.setBrush(
+                QColor(255, 255, 255, 210) if index < filled else QColor(255, 255, 255, 46)
+            )
+            painter.drawRoundedRect(
+                index * 5, 14 - height, 3, height, 1, 1
+            )
+        painter.end()
+
+
 class SwitchOption(QWidget):
     def __init__(self, label: str) -> None:
         super().__init__()

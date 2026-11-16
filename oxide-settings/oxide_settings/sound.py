@@ -134,3 +134,16 @@ def set_mute(kind: str, name: str, muted: bool) -> None:
 
 def set_default(kind: str, name: str) -> None:
     _run(f"set-default-{kind}", name)
+
+
+def available() -> bool:
+    """Whether a sound server is running to talk to."""
+    import shutil
+
+    if shutil.which("pactl") is None:
+        return False
+    try:
+        _run("info")
+    except RuntimeError:
+        return False
+    return True

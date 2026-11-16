@@ -36,6 +36,10 @@ def _default_device(devices: list[sound.Device], name: str | None) -> sound.Devi
 
 
 class SoundPage(Page):
+    @classmethod
+    def available(cls) -> bool:
+        return sound.available()
+
     def __init__(self) -> None:
         super().__init__(
             "Sound",
@@ -74,10 +78,10 @@ class SoundPage(Page):
 
         volume = widgets.SliderRow(
             "Output Volume",
-            "",
+            "Over 100% boosts the signal, like the desktops that came before.",
             "sound",
             0,
-            100,
+            150,
             1,
             lambda value: f"{round(value)}%",
         )

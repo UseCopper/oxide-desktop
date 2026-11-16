@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     collections::HashMap,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -260,6 +260,26 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// poweroff that is refused takes it down again, because then the session
     /// is not ending after all.
     pub blackout: Option<crate::dim::Blackout>,
+    /// The screen blanking after a stretch of no input, when the idle timers
+    /// ask for it. Any input wakes the screen over the same fade.
+    pub screensaver: Option<crate::dim::Screensaver>,
+    /// Minutes of inactivity before the screensaver, `0` for never.
+    pub screensaver_minutes: u32,
+    /// Minutes of inactivity before suspending, `0` for never.
+    pub suspend_minutes: u32,
+    /// The last input of any kind: the clock the idle timers read.
+    pub last_activity: Instant,
+    /// Whether the idle suspend has been asked for since the last input, so a
+    /// minute on the black screen does not ask again every frame.
+    pub idle_suspended: bool,
+    /// The `systemctl suspend` the idle timer asked for, until it answers.
+    pub suspend_child: Option<std::process::Child>,
+    /// What the displays look like, for the settings app's `GetDisplays`.
+    ///
+    /// Kept as a string rather than asked over the channel: the D-Bus thread
+    /// cannot reach the compositor's space, and the summary only changes when
+    /// a display arrives, leaves, or is reconfigured.
+    pub displays_summary: Arc<Mutex<String>>,
     /// What the session was asked to do, once the screen has gone black.
     pub ending: Option<EndSession>,
     /// The `systemctl poweroff` the session asked for, until it answers.
@@ -1002,6 +1022,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         // arrives on a D-Bus thread and is handed to this loop, so the frame
         // never waits for the bus.
         let appearance = crate::settings::read();
+        let power = crate::settings::power();
         if let Some(rgb) = appearance
             .accent
             .as_deref()
@@ -1017,7 +1038,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 }
             })
             .expect("Failed to create the appearance channel");
-        crate::desktop_dbus::start(appearance_tx, appearance);
+        let displays_summary = Arc::new(Mutex::new(String::new()));
+        crate::desktop_dbus::start(appearance_tx, appearance, displays_summary.clone());
 
         let mut state = AnvilState {
             backend_data,
@@ -1086,6 +1108,13 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             snap_candidate: None,
             snap_candidate_since: Instant::now(),
             panel_ipc: None,
+            screensaver: None,
+            screensaver_minutes: power.screensaver_minutes,
+            suspend_minutes: power.suspend_minutes,
+            last_activity: Instant::now(),
+            idle_suspended: false,
+            suspend_child: None,
+            displays_summary,
             next_panel_id: 1,
             panel_preview_queue: std::collections::VecDeque::new(),
             panel_preview_queued: std::collections::HashSet::new(),
@@ -1526,6 +1555,18 @@ pub trait Backend {
     /// configure, so the default is deliberately empty.
     fn apply_input_settings(&mut self, _input: &crate::settings::Input) {}
 
+    /// Put one display at the mode the settings app asked for, written
+    /// `WxH@Hz`.
+    ///
+    /// Only a DRM backend can change a real display's mode; the windowed
+    /// backends borrow the host's screens and answer that they cannot.
+    fn set_display_mode(&mut self, _output: &str, _mode: &str) -> Result<(), String> {
+        Err("Display modes can only be changed on a DRM session.".to_string())
+    }
+
+    /// Make one display the first in the layout.
+    fn set_primary_display(&mut self, _output: &str) {}
+
     /// Render a scaled-down preview of `window` for the panel, fitted inside
     /// `max`. Returns the size it was rendered at — the fit rather than `max`,
     /// which depends on the window's aspect ratio — along with tightly packed
@@ -1540,4 +1581,85 @@ pub trait Backend {
     ) -> Option<(smithay::utils::Size<i32, smithay::utils::Buffer>, Vec<u8>)> {
         None
     }
+}
+
+impl<BackendData: Backend> AnvilState<BackendData> {
+    /// Remember an input, and bring a blanked screen back.
+    ///
+    /// Called for every input event: this is the only clock the idle timers
+    /// read, and waking is the other half of the screensaver's bargain.
+    pub fn note_input(&mut self, now: Instant) {
+        self.last_activity = now;
+        if let Some(screensaver) = self.screensaver.as_mut() {
+            screensaver.wake(now);
+        }
+        self.idle_suspended = false;
+    }
+
+    /// The screensaver and the idle suspend, once per frame.
+    ///
+    /// The compositor renders on every vblank, so this clock runs whether or
+    /// not anything on screen is moving.
+    pub fn tick_idle(&mut self, now: Instant) {
+        if self
+            .screensaver
+            .as_ref()
+            .is_some_and(|screensaver| screensaver.gone(now))
+        {
+            self.screensaver = None;
+        }
+
+        if self.blackout.is_some() {
+            // The session is ending; the idle timers have nothing to say to a
+            // screen that is already going away for good.
+            return;
+        }
+        let idle = now.duration_since(self.last_activity);
+        if self.screensaver_minutes > 0
+            && self.screensaver.is_none()
+            && idle >= Duration::from_secs(u64::from(self.screensaver_minutes) * 60)
+        {
+            self.screensaver = Some(crate::dim::Screensaver::start(now));
+        }
+        if self.suspend_minutes > 0
+            && !self.idle_suspended
+            && idle >= Duration::from_secs(u64::from(self.suspend_minutes) * 60)
+        {
+            self.idle_suspended = true;
+            // logind lets an active local session suspend itself; the answer
+            // is not waited on, because the machine going to sleep is not
+            // something this loop has to hold up.
+            match std::process::Command::new("systemctl").arg("suspend").spawn() {
+                Ok(child) => self.suspend_child = Some(child),
+                Err(err) => {
+                    warn!(%err, "could not ask for the machine to suspend");
+                }
+            }
+        }
+        if let Some(child) = self.suspend_child.as_mut() {
+            // Reaped either way, so nothing is left for the system to wait on.
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => self.suspend_child = None,
+                Ok(None) => {}
+            }
+        }
+    }
+
+    /// What the displays look like, for the settings app.
+    pub fn refresh_display_summary(&mut self) {
+        let summary = crate::output::display_summary(&self.space);
+        if let Ok(mut current) = self.displays_summary.lock() {
+            *current = summary;
+        }
+    }
+
+    /// Put one display at the mode the settings app asked for.
+    #[cfg(not(feature = "udev"))]
+    pub fn set_display_mode(&mut self, _output: &str, _mode: &str) -> Result<(), String> {
+        Err("Display modes are only available on a DRM session.".to_string())
+    }
+
+    /// Make one display the first in the layout.
+    #[cfg(not(feature = "udev"))]
+    pub fn set_primary_display(&mut self, _output: &str) {}
 }

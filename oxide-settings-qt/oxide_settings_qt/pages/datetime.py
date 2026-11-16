@@ -24,6 +24,10 @@ from .base import Page
 
 
 class DateTimePage(Page):
+    @classmethod
+    def available(cls) -> bool:
+        return clock.available()
+
     def __init__(self) -> None:
         super().__init__(
             "Date & Time",

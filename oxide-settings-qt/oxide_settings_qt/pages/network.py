@@ -11,6 +11,10 @@ REFRESH_INTERVAL = 8000
 
 
 class NetworkPage(Page):
+    @classmethod
+    def available(cls) -> bool:
+        return network.available()
+
     def __init__(self) -> None:
         super().__init__(
             "Network",

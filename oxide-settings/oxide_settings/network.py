@@ -391,3 +391,13 @@ def set_airplane_mode(enabled: bool) -> None:
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError(message or "rfkill refused the change.")
+
+
+def wifi_available() -> bool:
+    """Whether NetworkManager is here and a Wi-Fi radio exists."""
+    if not available():
+        return False
+    try:
+        return bool(_wifi_device_paths())
+    except dbus.DBusError:
+        return False

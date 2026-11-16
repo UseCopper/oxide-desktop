@@ -180,6 +180,7 @@ pub fn output_elements<R>(
     show_window_preview: bool,
     dim_alpha: f32,
     blackout_alpha: f32,
+    screensaver_alpha: f32,
 ) -> (Vec<OutputRenderElements<R, WindowRenderElement<R>>>, Color32F)
 where
     R: Renderer + ImportAll + ImportMem,
@@ -225,11 +226,18 @@ where
         elements.extend(layer_elements(renderer, output, &below));
 
         // Last of all, over the picture: the session going away is black over
-        // everything, the panel and the cursor included.
+        // everything, the panel and the cursor included. A blanked screen is
+        // the same kind of black, and sits in front of it.
         if blackout_alpha > 0.0 {
             elements.insert(
                 0,
                 OutputRenderElements::Solid(dim::blackout_element(output, blackout_alpha)),
+            );
+        }
+        if screensaver_alpha > 0.0 {
+            elements.insert(
+                0,
+                OutputRenderElements::Solid(dim::screensaver_element(output, screensaver_alpha)),
             );
         }
 
@@ -302,6 +310,12 @@ where
             output_render_elements.insert(
                 0,
                 OutputRenderElements::Solid(dim::blackout_element(output, blackout_alpha)),
+            );
+        }
+        if screensaver_alpha > 0.0 {
+            output_render_elements.insert(
+                0,
+                OutputRenderElements::Solid(dim::screensaver_element(output, screensaver_alpha)),
             );
         }
 
@@ -398,6 +412,7 @@ pub fn render_output<'a, 'd, R>(
     show_window_preview: bool,
     dim_alpha: f32,
     blackout_alpha: f32,
+    screensaver_alpha: f32,
 ) -> Result<RenderOutputResult<'d>, OutputDamageTrackerError<R::Error>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -411,6 +426,7 @@ where
         show_window_preview,
         dim_alpha,
         blackout_alpha,
+        screensaver_alpha,
     );
     damage_tracker.render_output(renderer, framebuffer, age, &elements, clear_color)
 }

@@ -111,3 +111,17 @@ def connect(device: str) -> None:
 
 def disconnect(device: str) -> None:
     dbus.call(_bus(), BLUEZ, device, DEVICE, "Disconnect", None, (), timeout=10000)
+
+
+def remove(adapter: str, device: str) -> None:
+    """Forget a paired device; it is gone until it is paired again."""
+    dbus.call(
+        _bus(),
+        BLUEZ,
+        adapter,
+        ADAPTER,
+        "RemoveDevice",
+        "(o)",
+        (device,),
+        timeout=10000,
+    )

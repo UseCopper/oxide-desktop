@@ -177,3 +177,58 @@ def set_profile(name: str) -> None:
         )
     except Exception as err:  # noqa: BLE001 - the daemon's error is the message
         raise RuntimeError(str(err)) from err
+
+# The session's own idle settings. When a compositor is running it is the file's
+# writer, so a change goes through it; without one the file is this app's to
+# write, and the next session starts from it.
+
+OXIDE = "org.oxide.Desktop"
+OXIDE_PATH = "/org/oxide/Desktop"
+OXIDE_INTERFACE = "org.oxide.Desktop"
+
+KEYS = ("screensaver-minutes", "suspend-minutes")
+
+
+def settings() -> dict[str, int]:
+    """The idle timers as minutes, `0` meaning never."""
+    from . import oxide
+
+    values = oxide.read_settings()
+    defaults = {"screensaver-minutes": 5, "suspend-minutes": 0}
+    result = {}
+    for key in KEYS:
+        try:
+            result[key] = max(0, min(24 * 60, int(values.get(key, defaults[key]))))
+        except (TypeError, ValueError):
+            result[key] = defaults[key]
+    return result
+
+
+def set_value(key: str, minutes: int) -> None:
+    """Ask the session for a new idle timer, or write the file without one."""
+    from . import dbus, oxide
+
+    minutes = max(0, min(24 * 60, int(minutes)))
+    value = str(minutes)
+    try:
+        connection = dbus.bus(system=False)
+    except dbus.DBusError:
+        oxide.write_setting(key, value)
+        return
+    if not dbus.has_owner(connection, OXIDE):
+        oxide.write_setting(key, value)
+        return
+    try:
+        dbus.call(
+            connection,
+            OXIDE,
+            OXIDE_PATH,
+            OXIDE_INTERFACE,
+            "ChangePowerSetting",
+            "(ss)",
+            (key, value),
+            "(b)",
+        )
+    except dbus.DBusError:
+        # No session to carry it: the file is the next session's copy.
+        oxide.write_setting(key, value)

@@ -20,6 +20,10 @@ from .base import Page
 
 
 class UsersPage(Page):
+    @classmethod
+    def available(cls) -> bool:
+        return users.available()
+
     def __init__(self) -> None:
         super().__init__(
             "Users",

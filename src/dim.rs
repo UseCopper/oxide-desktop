@@ -162,6 +162,49 @@ impl Blackout {
     }
 }
 
+/// The screen blanking after a stretch of no input.
+///
+/// It rises over the blackout's fade and stays until an input brings it back,
+/// over the same fade on the way out. The compositor keeps drawing throughout,
+/// so the wake is the desktop arriving rather than a cut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screensaver {
+    since: Instant,
+    to: bool,
+}
+
+impl Screensaver {
+    /// Start blanking at `now`.
+    pub fn start(now: Instant) -> Self {
+        Self { since: now, to: true }
+    }
+
+    /// Turn the blanking around: an input brought the screen back.
+    pub fn wake(&mut self, now: Instant) {
+        if self.to {
+            self.to = false;
+            self.since = now;
+        }
+    }
+
+    /// How blank the screen is at `now` (`0.0..=1.0`).
+    pub fn alpha(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.since).as_secs_f32()
+            / BLACKOUT_FADE.as_secs_f32())
+        .clamp(0.0, 1.0);
+        if self.to {
+            smoothstep(t)
+        } else {
+            smoothstep(1.0 - t)
+        }
+    }
+
+    /// Whether the way out has finished and the element can be dropped.
+    pub fn gone(&self, now: Instant) -> bool {
+        !self.to && now.saturating_duration_since(self.since) >= BLACKOUT_FADE
+    }
+}
+
 /// The buffer an output's dim is drawn from.
 ///
 /// Kept per output and reused rather than rebuilt every frame: an element made
@@ -174,6 +217,10 @@ struct DimBuffer(RefCell<SolidColorBuffer>);
 /// The buffer an output's blackout is drawn from, for the same reason and with
 /// a separate identity: it and the dim can be on screen together.
 struct BlackoutBuffer(RefCell<SolidColorBuffer>);
+
+/// The buffer the screensaver is drawn from, with its own identity on the
+/// chance the session ends while the screen is already blank.
+struct ScreensaverBuffer(RefCell<SolidColorBuffer>);
 
 /// Stretch a one-colour buffer over the whole of `output` at `alpha`.
 ///
@@ -229,6 +276,19 @@ pub fn blackout_element(output: &Output, alpha: f32) -> SolidColorRenderElement 
     stretch(output, alpha, &buffer.0)
 }
 
+/// The screensaver over `output`, at `alpha`, drawn above everything, the panel
+/// included: a blanked screen is blank.
+pub fn screensaver_element(output: &Output, alpha: f32) -> SolidColorRenderElement {
+    output
+        .user_data()
+        .insert_if_missing(|| ScreensaverBuffer(RefCell::new(SolidColorBuffer::default())));
+    let buffer = output
+        .user_data()
+        .get::<ScreensaverBuffer>()
+        .expect("just inserted");
+    stretch(output, alpha, &buffer.0)
+}
+
 impl<BackendData: Backend> AnvilState<BackendData> {
     /// Put the dim up or take it down, from wherever it is now.
     pub fn set_dim(&mut self, on: bool) {
@@ -243,6 +303,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// How black the screen is at `now`, as the session goes away.
     pub fn blackout_alpha(&self, now: Instant) -> f32 {
         self.blackout.map(|blackout| blackout.alpha(now)).unwrap_or(0.0)
+    }
+
+    /// How blank the screen is at `now`, as the screensaver comes and goes.
+    pub fn screensaver_alpha(&self, now: Instant) -> f32 {
+        self.screensaver.map(|s| s.alpha(now)).unwrap_or(0.0)
     }
 }
 
