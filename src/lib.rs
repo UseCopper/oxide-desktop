@@ -29,7 +29,6 @@ pub mod shell;
 pub mod sound;
 pub mod state;
 pub mod text;
-pub mod updates;
 #[cfg(feature = "udev")]
 pub mod udev;
 #[cfg(feature = "winit")]

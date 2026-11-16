@@ -158,10 +158,6 @@ pub enum PanelMessage {
     /// animate at the output's own rate, which a fullscreen client surface
     /// cannot (see [`crate::dim`]).
     Dim(bool),
-    /// Progress from the panel-side package command.
-    UpdateStatus { percent: u32, status: String },
-    /// The panel-side package command finished.
-    UpdateFinished(bool),
     /// Take the request back.
     Cancel,
 }
@@ -583,22 +579,6 @@ fn parse_frame(frame: &[u8]) -> Incoming {
             [_, on] if on == "0" => Incoming::Message(PanelMessage::Dim(false)),
             _ => Incoming::Ignored,
         },
-        Some("update-status") => match fields.as_slice() {
-            [_, percent, status, ..] => percent
-                .parse::<u32>()
-                .ok()
-                .map(|percent| PanelMessage::UpdateStatus {
-                    percent: percent.min(100),
-                    status: status.clone(),
-                })
-                .map_or(Incoming::Ignored, Incoming::Message),
-            _ => Incoming::Ignored,
-        },
-        Some("update-finished") => match fields.get(1).map(String::as_str) {
-            Some("1") => Incoming::Message(PanelMessage::UpdateFinished(true)),
-            Some("0") => Incoming::Message(PanelMessage::UpdateFinished(false)),
-            _ => Incoming::Ignored,
-        },
         Some("cancel") => Incoming::Message(PanelMessage::Cancel),
         Some("accent") => match parse_accent(&fields) {
             Some(rgb) => Incoming::Message(PanelMessage::Accent(rgb)),
@@ -783,24 +763,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     }
                 }
                 PanelMessage::Dim(on) => self.set_dim(on),
-                PanelMessage::UpdateStatus { percent, status } => {
-                    if let Ok(mut update) = self.update_state.lock() {
-                        update.running = true;
-                        update.finished = false;
-                        update.percent = percent;
-                        update.status = status;
-                    }
-                }
-                PanelMessage::UpdateFinished(ok) => {
-                    if let Ok(mut update) = self.update_state.lock() {
-                        update.running = false;
-                        update.finished = true;
-                        update.ok = ok;
-                        if ok {
-                            update.percent = 100;
-                        }
-                    }
-                }
                 PanelMessage::Cancel => {
                     // The panel changed its mind. The apps that were asked to
                     // close may still close: they were asked, and the answer

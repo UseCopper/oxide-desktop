@@ -100,7 +100,6 @@ class DriversPage(Page):
         self._loaded_once = False
         self._check_scheduled = False
         self._progress_widget: InstallProgress | None = None
-        self._poll_timer: QTimer | None = None
 
         self.refresh = QPushButton("Refresh")
         self.refresh.setProperty("flat", True)
@@ -376,7 +375,7 @@ class DriversPage(Page):
             f"Install {label}?",
             f"{count} update{'s' if count != 1 else ''} will be installed. "
             "This can take a few minutes, and may ask for a restart. "
-            "The panel will ask for your password.",
+            "You will be asked to authenticate.",
             self.window(),
         )
         dialog.add_response("cancel", "Cancel")
@@ -391,6 +390,9 @@ class DriversPage(Page):
         dialog.present()
 
     def _install(self, package_ids: tuple[str, ...]) -> None:
+        # PackageKit asks polkit for the authorization itself: the app's
+        # authentication agent is what draws the password prompt, exactly as
+        # it does for every other privileged change.
         self._installing = True
         self.refresh.setEnabled(False)
         self.update_all.setText("Installing…")
@@ -398,45 +400,23 @@ class DriversPage(Page):
         self._clear()
         self._progress_widget = InstallProgress()
         self.cards_layout.addWidget(self._progress_widget)
-        try:
-            drivers.start_update(list(package_ids))
-        except Exception as err:  # noqa: BLE001 - shown on the installing screen
-            self._install_failed(err)
-            return
-        self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(250)
-        self._poll_timer.timeout.connect(self._poll_update)
-        self._poll_timer.start()
+        drivers.install_packages(
+            list(package_ids),
+            self._installed,
+            self._install_failed,
+            self._install_progress,
+        )
 
-    def _stop_poll(self) -> None:
-        if self._poll_timer is not None:
-            self._poll_timer.stop()
-            self._poll_timer.deleteLater()
-            self._poll_timer = None
-
-    def _poll_update(self) -> None:
-        try:
-            percent, status, finished, ok = drivers.update_status()
-        except Exception as err:  # noqa: BLE001 - shown on the installing screen
-            self._stop_poll()
-            self._install_failed(err)
-            return
+    def _install_progress(self, percent: int) -> None:
         if self._progress_widget is not None:
-            self._progress_widget.set_progress(percent, status)
-        if not finished:
-            return
-        self._stop_poll()
+            self._progress_widget.set_progress(percent)
+
+    def _installed(self, _ok: bool) -> None:
         self._installing = False
-        if ok:
-            self._progress_widget = None
-            self.reload()
-        else:
-            self._install_failed(
-                RuntimeError(status or "The update did not finish.")
-            )
+        self._progress_widget = None
+        self.reload()
 
     def _install_failed(self, err: BaseException) -> None:
-        self._stop_poll()
         self._installing = False
         if self._progress_widget is not None:
             self._progress_widget.set_error(error_text(err))

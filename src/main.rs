@@ -44,17 +44,6 @@ fn detect_backend() -> Option<&'static str> {
 // Allow in this function because of existing usage
 #[allow(clippy::uninlined_format_args)]
 fn main() {
-    // The panel runs this binary through sudo to install updates. Handle it
-    // before tracing is set up: tracing writes to stdout, and the panel reads
-    // stdout as its status protocol.
-    let mut arguments = std::env::args().skip(1);
-    if let Some(flag) = arguments.next() {
-        if flag == "--install-updates" {
-            let package_ids: Vec<String> = arguments.collect();
-            std::process::exit(oxide_desktop::updates::run(&package_ids));
-        }
-    }
-
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| {
             "oxide_desktop=info,smithay=warn,smithay_drm=warn,winit=warn,wayland_server=warn,xdg_shell=warn,smithay::backend::egl::error=error"
