@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import traceback
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 
@@ -15,6 +18,32 @@ from .theme import Theme
 from .window import SettingsWindow
 
 
+def _install_crash_log() -> None:
+    """Keep the app alive through an unhandled exception, and keep the answer.
+
+    A raise inside a callback used to end the whole app with nothing left
+    behind but an ABRT notice with no traceback. The exception is still
+    reported on the console, and the traceback is appended to a file under the
+    state directory, so what happened is answerable later.
+    """
+
+    def hook(exc_type, exc, tb) -> None:
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        try:
+            base = os.environ.get("XDG_STATE_HOME")
+            root = Path(base) if base else Path.home() / ".local" / "state"
+            directory = root / "oxide-desktop"
+            directory.mkdir(parents=True, exist_ok=True)
+            with (directory / "crashes.log").open("a", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError:
+            pass
+        sys.stderr.write(text)
+        sys.stderr.flush()
+
+    sys.excepthook = hook
+
+
 class SettingsApplication(QApplication):
     def __init__(self, argv: list[str]) -> None:
         super().__init__(argv)
@@ -24,6 +53,7 @@ class SettingsApplication(QApplication):
         # dialog into "Account — Settings".
         self.setOrganizationName("Oxide")
         self.setDesktopFileName("org.oxide.Settings")
+        _install_crash_log()
 
         self.theme = Theme()
         self.window = SettingsWindow(self)

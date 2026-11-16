@@ -462,8 +462,12 @@ mod tests {
         assert!(alpha.abs() < 1e-6, "it ends transparent");
         assert!((scale - MINIMIZE_SCALE).abs() < 1e-6, "and tiny");
 
-        let restore = VisibilityAnimation::restore(target);
+        // `began` is captured before the animation exists, so the first sample
+        // is exactly at its own start time: two real-clock calls a few
+        // microseconds apart would otherwise drift the first frame by more
+        // than the assert's tolerance.
         let began = Instant::now();
+        let restore = VisibilityAnimation::restore(target);
         let (alpha, scale, origin) = restore.sample(began);
         assert!(alpha.abs() < 1e-6, "it starts invisible");
         assert!((scale - MINIMIZE_SCALE).abs() < 1e-6);

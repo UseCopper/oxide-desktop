@@ -37,8 +37,14 @@ def _bus():
 
 
 def available() -> bool:
+    """Whether BlueZ is actually running.
+
+    A name that is only activatable is not enough: on a machine without a
+    Bluetooth controller the activation fails, and a page whose every answer
+    is an error notice is a page that should not be there.
+    """
     connection = _bus()
-    return dbus.has_owner(connection, BLUEZ) or dbus.activatable(connection, BLUEZ)
+    return dbus.has_owner(connection, BLUEZ)
 
 
 def _objects() -> dict:

@@ -181,7 +181,7 @@ impl Screensaver {
 
     /// Turn the blanking around: an input brought the screen back.
     pub fn wake(&mut self, now: Instant) {
-        if self.to {
+        if self.is_on() {
             self.to = false;
             self.since = now;
         }
@@ -197,6 +197,11 @@ impl Screensaver {
         } else {
             smoothstep(1.0 - t)
         }
+    }
+
+    /// Whether the screen is on its way to, or at, black.
+    pub fn is_on(&self) -> bool {
+        self.to
     }
 
     /// Whether the way out has finished and the element can be dropped.

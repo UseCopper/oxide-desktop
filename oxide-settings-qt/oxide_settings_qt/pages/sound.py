@@ -81,7 +81,7 @@ class SoundPage(Page):
             "Over 100% boosts the signal, like the desktops that came before.",
             "sound",
             0,
-            150,
+            100,
             1,
             lambda value: f"{round(value)}%",
         )

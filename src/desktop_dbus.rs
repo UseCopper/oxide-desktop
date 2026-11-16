@@ -105,13 +105,15 @@ pub fn start(
     sender: Sender<Change>,
     appearance: Appearance,
     displays: Arc<Mutex<String>>,
+    media_playing: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let state = Arc::new(Mutex::new(appearance));
     let spawned = std::thread::Builder::new()
         .name("oxide-desktop-dbus".to_string())
         .spawn(move || {
             let context = glib::MainContext::new();
-            let _ = context.with_thread_default(|| serve(sender, state, displays, &context));
+            let _ = context
+                .with_thread_default(|| serve(sender, state, displays, media_playing, &context));
         });
     if let Err(err) = spawned {
         tracing::warn!(%err, "desktop: could not start the settings service");
@@ -122,6 +124,7 @@ fn serve(
     sender: Sender<Change>,
     state: Arc<Mutex<Appearance>>,
     displays: Arc<Mutex<String>>,
+    media_playing: Arc<std::sync::atomic::AtomicBool>,
     context: &glib::MainContext,
 ) {
     let connection = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
@@ -175,7 +178,71 @@ fn serve(
     // The node owns the interface info the registration borrows, so it lives as
     // long as the loop does.
     let _node = node;
+
+    // What is playing, for the idle timers. A player that says "Playing" over
+    // MPRIS is the one thing that should keep the screen on while hands are
+    // still, so the answer is polled here, away from the compositor's frames.
+    let watcher_connection = connection.clone();
+    let watcher_media = media_playing.clone();
+    glib::timeout_add_seconds_local(2, move || {
+        let playing = mpris_playing(&watcher_connection);
+        watcher_media.store(playing, std::sync::atomic::Ordering::SeqCst);
+        glib::ControlFlow::Continue
+    });
+
     glib::MainLoop::new(Some(context), false).run();
+}
+
+/// Whether any media player on the bus says it is playing right now.
+fn mpris_playing(connection: &gio::DBusConnection) -> bool {
+    let Ok(reply) = connection.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "ListNames",
+        None,
+        Some(glib::VariantTy::new("(as)").expect("valid")),
+        gio::DBusCallFlags::NONE,
+        1_000,
+        gio::Cancellable::NONE,
+    ) else {
+        return false;
+    };
+    let Some((names,)) = reply.get::<(Vec<String>,)>() else {
+        return false;
+    };
+    for name in names {
+        if !name.starts_with("org.mpris.MediaPlayer2.") {
+            continue;
+        }
+        let Ok(status) = connection.call_sync(
+            Some(name.as_str()),
+            "/org/mpris/MediaPlayer2",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&(
+                "org.mpris.MediaPlayer2.Player",
+                "PlaybackStatus",
+            )
+                .to_variant()),
+            Some(glib::VariantTy::new("(v)").expect("valid")),
+            gio::DBusCallFlags::NONE,
+            500,
+            gio::Cancellable::NONE,
+        ) else {
+            continue;
+        };
+        let Some((boxed,)) = status.get::<(glib::Variant,)>() else {
+            continue;
+        };
+        let Some((playing,)) = boxed.get::<(String,)>() else {
+            continue;
+        };
+        if playing == "Playing" {
+            return true;
+        }
+    }
+    false
 }
 
 fn handle(

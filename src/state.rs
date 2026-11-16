@@ -280,6 +280,11 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub idle_suspended: bool,
     /// The `systemctl suspend` the idle timer asked for, until it answers.
     pub suspend_child: Option<std::process::Child>,
+    /// Whether any media player says it is playing.
+    ///
+    /// Watched on the D-Bus thread; the idle timers read it so a video or a
+    /// record keeps the screen on while hands are still.
+    pub media_playing: Arc<std::sync::atomic::AtomicBool>,
     /// What the displays look like, for the settings app's `GetDisplays`.
     ///
     /// Kept as a string rather than asked over the channel: the D-Bus thread
@@ -1045,7 +1050,13 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             })
             .expect("Failed to create the appearance channel");
         let displays_summary = Arc::new(Mutex::new(String::new()));
-        crate::desktop_dbus::start(appearance_tx, appearance, displays_summary.clone());
+        let media_playing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::desktop_dbus::start(
+            appearance_tx,
+            appearance,
+            displays_summary.clone(),
+            media_playing.clone(),
+        );
 
         let mut state = AnvilState {
             backend_data,
@@ -1122,6 +1133,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             idle_suspended: false,
             suspend_child: None,
             displays_summary,
+            media_playing,
             next_panel_id: 1,
             panel_preview_queue: std::collections::VecDeque::new(),
             panel_preview_queued: std::collections::HashSet::new(),
@@ -1604,6 +1616,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.last_activity = now;
         self.motion_since_activity = 0.0;
         if let Some(screensaver) = self.screensaver.as_mut() {
+            if screensaver.is_on() {
+                info!("input woke the blanked screen");
+            }
             screensaver.wake(now);
         }
         self.idle_suspended = false;
@@ -1641,11 +1656,28 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // screen that is already going away for good.
             return;
         }
+        let media = self.media_playing.load(std::sync::atomic::Ordering::SeqCst);
+        if media {
+            // Something is playing: hands on a keyboard may be still, but the
+            // screen is being watched. A blanked screen fades back, and no
+            // new blank or suspend starts while it plays.
+            if let Some(screensaver) = self.screensaver.as_mut() {
+                if screensaver.is_on() {
+                    info!("media is playing; the screen stays on");
+                }
+                screensaver.wake(now);
+            }
+            return;
+        }
         let idle = now.duration_since(self.last_activity);
         if self.screensaver_minutes > 0
             && self.screensaver.is_none()
             && idle >= Duration::from_secs(u64::from(self.screensaver_minutes) * 60)
         {
+            info!(
+                minutes = self.screensaver_minutes,
+                "the screen is blanking after the idle stretch"
+            );
             self.screensaver = Some(crate::dim::Screensaver::start(now));
         }
         if self.suspend_minutes > 0
@@ -1653,6 +1685,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             && idle >= Duration::from_secs(u64::from(self.suspend_minutes) * 60)
         {
             self.idle_suspended = true;
+            info!(
+                minutes = self.suspend_minutes,
+                "suspending after the idle stretch"
+            );
             // logind lets an active local session suspend itself; the answer
             // is not waited on, because the machine going to sleep is not
             // something this loop has to hold up.
