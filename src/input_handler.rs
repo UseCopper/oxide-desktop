@@ -1097,6 +1097,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 #[cfg(any(feature = "winit", feature = "x11"))]
 impl<BackendData: Backend> AnvilState<BackendData> {
     pub fn process_input_event_windowed<B: InputBackend>(&mut self, event: InputEvent<B>, output_name: &str) {
+        // The windowed backends (winit, X11) feed their events here, so the
+        // idle clock and the screensaver wake live in this pre-dispatch too:
+        // everything but a pointer that only drifts counts, and the pointer
+        // counts once it has gone further than the allowance.
+        match &event {
+            InputEvent::PointerMotion { event } => {
+                let delta = event.delta();
+                if self.count_motion(delta.x.abs() + delta.y.abs()) {
+                    self.note_input(Instant::now());
+                }
+            }
+            _ => self.note_input(Instant::now()),
+        }
         match event {
             InputEvent::Keyboard { event } => match self.keyboard_key_to_action::<B>(event) {
                 KeyAction::ScaleUp => {
