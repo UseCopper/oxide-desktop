@@ -269,6 +269,12 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub suspend_minutes: u32,
     /// The last input of any kind: the clock the idle timers read.
     pub last_activity: Instant,
+    /// Pointer movement since the last input that counted.
+    ///
+    /// A mouse bumped on the desk should not wake a blanked screen, so only
+    /// movement further than [`WAKE_MOTION_PIXELS`] counts as using the
+    /// machine; anything else is jitter and accumulates here until it is not.
+    pub motion_since_activity: f64,
     /// Whether the idle suspend has been asked for since the last input, so a
     /// minute on the black screen does not ask again every frame.
     pub idle_suspended: bool,
@@ -1112,6 +1118,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             screensaver_minutes: power.screensaver_minutes,
             suspend_minutes: power.suspend_minutes,
             last_activity: Instant::now(),
+            motion_since_activity: 0.0,
             idle_suspended: false,
             suspend_child: None,
             displays_summary,
@@ -1583,6 +1590,11 @@ pub trait Backend {
     }
 }
 
+/// How far a pointer must travel before its movement counts as using the
+/// machine, in logical pixels. A key press, a click, a touch: any of those
+/// counts straight away; only a mouse that has not actually moved is skipped.
+pub const WAKE_MOTION_PIXELS: f64 = 10.0;
+
 impl<BackendData: Backend> AnvilState<BackendData> {
     /// Remember an input, and bring a blanked screen back.
     ///
@@ -1590,10 +1602,25 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// read, and waking is the other half of the screensaver's bargain.
     pub fn note_input(&mut self, now: Instant) {
         self.last_activity = now;
+        self.motion_since_activity = 0.0;
         if let Some(screensaver) = self.screensaver.as_mut() {
             screensaver.wake(now);
         }
         self.idle_suspended = false;
+    }
+
+    /// Record pointer movement, and whether it has become using the machine.
+    ///
+    /// The movement accumulates rather than measuring one event: a hand that
+    /// drifts a pixel at a time is still a hand on the mouse once it has
+    /// wandered far enough.
+    pub fn count_motion(&mut self, moved: f64) -> bool {
+        self.motion_since_activity += moved.abs();
+        if self.motion_since_activity < WAKE_MOTION_PIXELS {
+            return false;
+        }
+        self.motion_since_activity = 0.0;
+        true
     }
 
     /// The screensaver and the idle suspend, once per frame.

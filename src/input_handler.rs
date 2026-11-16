@@ -1244,8 +1244,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 impl AnvilState<UdevData> {
     pub fn process_input_event<B: InputBackend>(&mut self, dh: &DisplayHandle, event: InputEvent<B>) {
         // Every input is activity, and activity is what brings a blanked
-        // screen back: this runs before anything decides what the input means.
-        self.note_input(Instant::now());
+        // screen back. A pointer that only drifts is the exception: a mouse
+        // bumped on the desk should not wake the screen, so its movement
+        // counts once it has gone further than the allowance. A lid opening
+        // or closing is someone using the machine either way.
+        match &event {
+            InputEvent::PointerMotion { event } => {
+                let delta = event.delta();
+                if self.count_motion(delta.x.abs() + delta.y.abs()) {
+                    self.note_input(Instant::now());
+                }
+            }
+            _ => self.note_input(Instant::now()),
+        }
         match event {
             InputEvent::Keyboard { event, .. } => match self.keyboard_key_to_action::<B>(event) {
                 #[cfg(feature = "udev")]
