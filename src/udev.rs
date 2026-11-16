@@ -1164,9 +1164,6 @@ impl AnvilState<UdevData> {
     }
 
     fn connector_connected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
-        // The summary the settings app reads has to know the new display, and
-        // the rest of this call is what builds it.
-        self.refresh_display_summary();
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
         } else {
@@ -1372,6 +1369,10 @@ impl AnvilState<UdevData> {
                 state.render_surface(node, crtc, state.clock.now());
             });
         }
+
+        // The summary the settings app reads is refreshed once the new
+        // display is actually up, not when the connector is announced.
+        self.refresh_display_summary();
     }
 
     fn connector_disconnected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
