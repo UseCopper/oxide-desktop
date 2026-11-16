@@ -1656,6 +1656,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // screen that is already going away for good.
             return;
         }
+        // Reap a finished suspend whether or not anything else is happening.
+        if let Some(child) = self.suspend_child.as_mut() {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => self.suspend_child = None,
+                Ok(None) => {}
+            }
+        }
         let media = self.media_playing.load(std::sync::atomic::Ordering::SeqCst);
         if media {
             // Something is playing: hands on a keyboard may be still, but the
@@ -1697,13 +1704,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 Err(err) => {
                     warn!(%err, "could not ask for the machine to suspend");
                 }
-            }
-        }
-        if let Some(child) = self.suspend_child.as_mut() {
-            // Reaped either way, so nothing is left for the system to wait on.
-            match child.try_wait() {
-                Ok(Some(_)) | Err(_) => self.suspend_child = None,
-                Ok(None) => {}
             }
         }
     }

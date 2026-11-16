@@ -396,8 +396,13 @@ class SettingsWindow(QMainWindow):
             group_item = None
             for page_type in page_types:
                 available = getattr(page_type, "available", None)
-                if callable(available) and not available():
-                    continue
+                if callable(available):
+                    try:
+                        present = available()
+                    except Exception:  # noqa: BLE001 - a broken probe is not a missing page
+                        present = True
+                    if not present:
+                        continue
                 if group_item is None:
                     group_item = QTreeWidgetItem([group])
                     group_item.setFlags(Qt.ItemIsEnabled)

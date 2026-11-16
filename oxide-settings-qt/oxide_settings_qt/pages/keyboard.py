@@ -63,11 +63,19 @@ class KeyboardPage(Page):
         self.reload()
 
     def reload(self) -> None:
-        current = peripherals.current()
+        # `keyboard.current()` may run `localectl`, which is a process this
+        # window should not wait for between two frames of the slide.
+        self.load(self._snapshot, self._loaded, self.show_error)
+
+    @staticmethod
+    def _snapshot():
+        return peripherals.current(), keyboard.current()
+
+    def _loaded(self, result) -> None:
+        current, layout = result
         self.repeat.set_active(current.keyboard_repeat)
         self.delay.set_value(current.keyboard_delay)
         self.speed.set_value(current.keyboard_rate)
-        layout = keyboard.current()
         self.layout_row.set_subtitle(keyboard.label(layout))
 
     def _set_repeat(self, _row: widgets.SwitchRow, active: bool) -> None:

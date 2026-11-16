@@ -152,9 +152,16 @@ class BluetoothPage(Page):
 
     def _act(self, note: str, action) -> None:
         self._action_text = note
-        run_async(action, lambda _result: self.reload(), self._action_failed)
+        # Show what is being attempted while it runs, not only once it is over.
+        self.reload()
+        run_async(action, self._acted, self._action_failed)
+
+    def _acted(self, _result) -> None:
+        self._action_text = ""
+        self.reload()
 
     def _action_failed(self, err: BaseException) -> None:
+        self._action_text = ""
         self.show_error(err)
         self.reload()
 

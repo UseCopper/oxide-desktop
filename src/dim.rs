@@ -399,6 +399,30 @@ mod tests {
     }
 
     #[test]
+    fn the_screensaver_comes_up_and_goes_down_over_its_fade() {
+        let start = Instant::now();
+        let screensaver = Screensaver::start(start);
+        assert_eq!(screensaver.alpha(start), 0.0);
+        assert!(screensaver.is_on());
+        assert!(!screensaver.gone(start));
+        assert_eq!(screensaver.alpha(start + BLACKOUT_FADE), 1.0);
+        assert!(!screensaver.gone(start + BLACKOUT_FADE));
+
+        let mut waking = screensaver;
+        waking.wake(start + BLACKOUT_FADE);
+        assert!(!waking.is_on());
+        assert!(waking.alpha(start + BLACKOUT_FADE) > 0.0);
+        assert_eq!(waking.alpha(start + BLACKOUT_FADE * 2), 0.0);
+        assert!(waking.gone(start + BLACKOUT_FADE * 2));
+
+        // Waking a screen that is already awake changes nothing.
+        let awake = Screensaver::start(start);
+        let mut again = awake;
+        again.wake(start);
+        assert!(again.gone(start + BLACKOUT_FADE));
+    }
+
+    #[test]
     fn the_blackout_arrives_at_black_and_stays() {
         let start = Instant::now();
         let blackout = Blackout::start(start);

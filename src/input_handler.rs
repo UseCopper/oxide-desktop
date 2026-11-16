@@ -16,7 +16,8 @@ use smithay::{backend::renderer::DebugFlags, input::tablet};
 use smithay::{
     backend::input::{
         self, Axis, AxisSource, Device, DeviceCapability, Event, InputBackend, InputEvent, InputTime,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        TouchEvent,
     },
     desktop::{WindowSurfaceType, layer_map_for_output, space::SpaceElement},
     input::{
@@ -78,7 +79,7 @@ use smithay::{
     backend::{
         input::{
             GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _,
-            PointerMotionEvent, ProximityState, TabletToolButtonEvent, TabletToolEvent,
+            ProximityState, TabletToolButtonEvent, TabletToolEvent,
             TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
         },
         session::Session,

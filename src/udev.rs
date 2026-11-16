@@ -998,6 +998,9 @@ impl AnvilState<UdevData> {
                 .map_err(|err| format!("the display refused {mode_text}: {err}"))?;
         }
         output.change_current_state(Some(wl_mode), None, None, None);
+        // The output is a different size now: windows that were inside it must
+        // stay on a screen rather than hang off the new, smaller one.
+        crate::shell::fixup_positions(&mut self.space, self.pointer.current_location());
         Ok(())
     }
 
@@ -1030,11 +1033,16 @@ impl AnvilState<UdevData> {
                 .output_geometry(&output)
                 .map(|geometry| geometry.size.w)
                 .unwrap_or(0);
-            self.space.unmap_output(&output);
-            self.space.map_output(&output, smithay::utils::Point::<i32, smithay::utils::Logical>::from((x, 0)));
-            output.change_current_state(None, None, None, Some((x, 0).into()));
+            // `map_output` on a mapped output just moves it: unmapping first
+            // would take the output out of the space for a moment, and the
+            // clients with it.
+            let location =
+                smithay::utils::Point::<i32, smithay::utils::Logical>::from((x, 0));
+            self.space.map_output(&output, location);
+            output.change_current_state(None, None, None, Some(location));
             x += width;
         }
+        crate::shell::fixup_positions(&mut self.space, self.pointer.current_location());
     }
 
     fn device_added(&mut self, node: DrmNode, path: &Path) -> Result<(), DeviceAddError> {

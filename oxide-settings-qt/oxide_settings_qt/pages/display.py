@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QPushButton
 
@@ -118,7 +119,12 @@ class DisplayPage(Page):
         def apply() -> None:
             display.set_mode(name, mode)
 
-        run_async(apply, lambda _result: self.reload(), self.show_error)
+        def reload_later(_result) -> None:
+            # The compositor applies the change on its own loop; reading the
+            # summary immediately would show the old mode again.
+            QTimer.singleShot(400, self.reload)
+
+        run_async(apply, reload_later, self.show_error)
 
     def _set_primary(self, name: str) -> None:
         run_async(
