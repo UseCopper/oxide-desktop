@@ -106,10 +106,26 @@ TRANSACTION = "org.freedesktop.PackageKit.Transaction"
 # PkInfoEnum: the only member that means "this one is already here".
 INFO_INSTALLED = 1
 
-# No transaction flags. The bit positions of PkTransactionFlagEnum differ
-# between PackageKit releases, so a fixed mask can mean "simulate" on one and
-# "only trusted" on another. Zero installs normally.
-INSTALL_FLAGS = 0
+def transaction_flags() -> int:
+    """The ONLY_TRUSTED bit, as this PackageKit numbers it.
+
+    The bit positions of PkTransactionFlagEnum moved between PackageKit
+    releases, so a fixed mask means "simulate" on one version and "only
+    trusted" on another. The installed typelib knows its own numbering.
+
+    Without ONLY_TRUSTED, PackageKit treats the transaction as an untrusted
+    install and asks for `package-install-untrusted`, which fails without an
+    administrator agent. Trusted packages are what the update list contains.
+    """
+    try:
+        import gi
+
+        gi.require_version("PackageKitGlib", "1.0")
+        from gi.repository import PackageKitGlib as Pk
+
+        return 1 << int(Pk.TransactionFlagEnum.ONLY_TRUSTED)
+    except Exception:  # noqa: BLE001 - no typelib: leave the default
+        return 0
 
 # A GDBus connection only stays open while something holds it. The signal
 # subscription is held by the connection, so the search callback is what would
@@ -738,7 +754,7 @@ def install_packages(package_ids, done, failed, progress=None) -> None:
                 TRANSACTION,
                 "InstallPackages",
                 "(tas)",
-                (INSTALL_FLAGS, package_ids),
+                (transaction_flags(), package_ids),
                 None,
                 timeout=AUTH_TIMEOUT,
             )
