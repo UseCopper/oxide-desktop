@@ -13,16 +13,16 @@ cd oxide-settings-qt
 ```
 
 `--system-site-packages` is needed so the app can use the system PyGObject for
-Gio and the polkit session helper. The `__main__` module adds
-`../oxide-settings` to `sys.path`.
+Gio. The `__main__` module adds `../oxide-settings` to `sys.path`.
 
 ## What is ported
 
 - Sidebar groups, search, stacked pages, error toasts and the dark accent theme.
 - Appearance, Network, Wi-Fi, Bluetooth, Display, Sound, Mouse/Trackpad,
   Keyboard, Users, Power, Updates & Drivers, Date & Time, Printers, About.
-- The polkit authentication agent, using a Qt dialog around the same polkit
-  helper that the GTK app used.
+- Privileged changes go through polkit. The authentication prompt is the
+  compositor's (the panel process is the session's polkit agent), not a dialog
+  of this app's.
 - Pointer and keyboard settings are owned by the compositor: they are stored in
   `oxide-desktop/settings.conf` and applied live over `org.oxide.Desktop`.
 

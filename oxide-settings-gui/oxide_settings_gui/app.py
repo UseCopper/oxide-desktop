@@ -13,7 +13,6 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from oxide_settings import appearance
 
-from .polkit import PolkitAgent
 from .theme import Theme
 from .window import SettingsWindow
 
@@ -25,7 +24,6 @@ class SettingsApplication(Gtk.Application):
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
         self.theme: Theme | None = None
-        self.polkit: PolkitAgent | None = None
         self._accent_connection: Gio.DBusConnection | None = None
         self._subscriptions: list[int] = []
 
@@ -41,18 +39,7 @@ class SettingsApplication(Gtk.Application):
         self.theme = Theme()
         self._install_accent()
 
-        # Privileged changes (accounts, time) ask the session's polkit agent.
-        # If this session already has one, registration is refused and that
-        # agent keeps the job; neither case is fatal.
-        try:
-            self.polkit = PolkitAgent(self)
-        except Exception:  # noqa: BLE001 - no agent is not a startup failure
-            self.polkit = None
-
     def do_shutdown(self) -> None:
-        if self.polkit is not None:
-            self.polkit.close()
-            self.polkit = None
         if self._accent_connection is not None:
             for subscription in self._subscriptions:
                 self._accent_connection.signal_unsubscribe(subscription)

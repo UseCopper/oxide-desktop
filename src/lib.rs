@@ -22,6 +22,7 @@ pub mod panel;
 pub mod notifications;
 pub mod panel_conf;
 pub mod panel_ipc;
+pub mod polkit;
 pub mod panel_proto;
 pub mod render;
 pub mod settings;

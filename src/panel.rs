@@ -6856,6 +6856,52 @@ button.dialog-button.dialog-confirm {{
 button.dialog-button.dialog-confirm:hover {{
     background-color: rgba({answer_hover_r}, {answer_hover_g}, {answer_hover_b}, {task_focused});
 }}
+/* The polkit prompt: the question's plate with a password field in it. The
+   field takes the search field's fill and focus ring, so the one place the
+   desktop asks for a secret looks like the one place it asks for a word. */
+.auth-plate {{
+    padding: 20px 22px;
+}}
+.auth-title {{
+    color: #f2f2f2;
+    font-size: 15pt;
+    font-weight: 600;
+}}
+.auth-message {{
+    color: rgba(232, 232, 232, 0.82);
+}}
+.auth-user {{
+    color: rgba(232, 232, 232, 0.6);
+    font-size: 9pt;
+}}
+.auth-error {{
+    color: #ff8a80;
+    font-size: 9pt;
+}}
+.auth-content {{
+    min-width: 340px;
+}}
+.auth-entry {{
+    min-height: 30px;
+    border-radius: {cell_radius}px;
+    background-color: rgba(255, 255, 255, {cell_fill_a});
+    background-image: none;
+    border: 1px solid rgba(255, 255, 255, {cell_edge_a});
+    color: #e8e8e8;
+}}
+.auth-entry:focus-within,
+.auth-entry:focus {{
+    outline-color: rgba({r}, {g}, {b}, 0.55);
+    outline-width: 2px;
+    outline-offset: -2px;
+}}
+.auth-entry text {{
+    color: #e8e8e8;
+    background: transparent;
+}}
+.auth-entry placeholder {{
+    color: rgba(232, 232, 232, 0.55);
+}}
 /* Greyed out: the button that overrules the apps, before its seconds are up.
    The theme's own disabled colours would do, but the accent above wins over
    them, so the disabled state has to be written here as well. */
@@ -7307,6 +7353,9 @@ fn build_ui(app: &Application, socket: Option<Rc<UnixStream>>) {
     let (bar, bar_row, tasks) = build_bar_window(app, &monitor);
     // The session's notifications: the name and the cards under the bar.
     crate::notifications::install(app, &monitor);
+    // The session's polkit agent: the password prompt over everything, for
+    // whichever program asks for privilege.
+    crate::polkit::install(app, &monitor);
     // The same handle, not a copy of the socket: a reconnect is then a single assignment
     // and there is no second place where a menu can still be holding the connection that
     // just died. The context menu used to be given its own, and nothing ever set it, so

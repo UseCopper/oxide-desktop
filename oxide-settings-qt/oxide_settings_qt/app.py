@@ -13,7 +13,6 @@ from PySide6.QtWidgets import QApplication
 
 from oxide_settings import appearance
 
-from .polkit import PolkitAgent
 from .theme import Theme
 from .window import SettingsWindow
 
@@ -66,10 +65,6 @@ class SettingsApplication(QApplication):
         self._glib_timer.timeout.connect(self._pump_glib)
         self._glib_timer.start()
 
-        try:
-            self.polkit = PolkitAgent(self)
-        except Exception:  # noqa: BLE001 - no agent is not a startup failure
-            self.polkit = None
         self._accent_session = None
         self._accent_subscriptions: list[int] = []
         self._install_accent()
@@ -138,9 +133,6 @@ class SettingsApplication(QApplication):
             for subscription in self._accent_subscriptions:
                 self._accent_session.signal_unsubscribe(subscription)
         self._accent_subscriptions.clear()
-        if self.polkit is not None:
-            self.polkit.close()
-            self.polkit = None
 
     def _pump_glib(self) -> None:
         try:

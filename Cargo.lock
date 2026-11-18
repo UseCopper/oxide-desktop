@@ -1852,6 +1852,7 @@ dependencies = [
  "gtk4",
  "gtk4-layer-shell",
  "image",
+ "libc",
  "libinput-rs",
  "nix 0.27.1",
  "profiling",
