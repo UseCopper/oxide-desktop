@@ -649,19 +649,58 @@ class Spinner(QWidget):
 
 
 class LoadingRow(QWidget):
-    """A centred spinner and a word, for the top of a page being loaded."""
+    """A basic centred spinner for the top of a page being loaded."""
 
-    def __init__(self, text: str = "Loading…") -> None:
+    def __init__(self) -> None:
         super().__init__()
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 8)
-        layout.setSpacing(10)
+        layout.setSpacing(0)
         layout.addStretch(1)
         layout.addWidget(Spinner(), 0, Qt.AlignVCenter)
-        label = QLabel(text)
-        label.setObjectName("LoadingText")
-        layout.addWidget(label, 0, Qt.AlignVCenter)
         layout.addStretch(1)
+
+
+class BusyButton(QPushButton):
+    """A button that shows a small spinner at its right while it works.
+
+    The spinner sits in the button's own right padding, so the label does not
+    move and the progress appears where the click was made rather than
+    somewhere else on the page.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._busy = False
+        self._spinner = Spinner(self)
+        self._spinner.setFixedSize(14, 14)
+        self._spinner.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._spinner.hide()
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.setEnabled(not busy)
+        # Room on the right for the spinner, so it never sits on the label.
+        # The local rule only overrides the padding it names; the rest still
+        # comes from the theme's QPushButton rules.
+        self.setStyleSheet("padding-right: 26px;" if busy else "")
+        self._spinner.setVisible(busy)
+        self._place_spinner()
+
+    def is_busy(self) -> bool:
+        return self._busy
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._place_spinner()
+
+    def _place_spinner(self) -> None:
+        if not self._spinner.isVisible():
+            return
+        self._spinner.move(
+            max(0, self.width() - 8 - self._spinner.width()),
+            (self.height() - self._spinner.height()) // 2,
+        )
 
 
 class SignalMeter(QWidget):

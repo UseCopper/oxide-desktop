@@ -101,12 +101,14 @@ class DriversPage(Page):
         self._check_scheduled = False
         self._progress_widget: InstallProgress | None = None
 
-        self.refresh = QPushButton("Refresh")
+        # The spinner lands on the button that started the work, at its right
+        # edge, instead of somewhere else on the page.
+        self.refresh = widgets.BusyButton("Refresh")
         self.refresh.setProperty("flat", True)
-        self.refresh.clicked.connect(self.reload)
+        self.refresh.clicked.connect(lambda: self.reload(from_button=True))
         self.add_action(self.refresh)
 
-        self.update_all = QPushButton("Update All")
+        self.update_all = widgets.BusyButton("Update All")
         self.update_all.setProperty("kind", "suggested")
         self.update_all.setEnabled(False)
         self.update_all.clicked.connect(self._confirm_all)
@@ -135,20 +137,23 @@ class DriversPage(Page):
         self._loaded_once = True
         self.reload()
 
-    def reload(self) -> None:
+    def reload(self, from_button: bool = False) -> None:
         if self._checking or self._installing:
             return
         self._loaded_once = True
         self._checking = True
-        self.refresh.setEnabled(False)
+        # The clicked button carries the spinner; an automatic first check
+        # has no button to carry it, so the page shows its own.
+        self.refresh.set_busy(from_button)
+        self.update_all.set_busy(False)
         self.update_all.setText("Update All")
         self.update_all.setEnabled(False)
         self._clear()
-        # The page's loading spinner is the progress for this read.
         self.load(
             lambda: (drivers.report(), drivers.packagekit_available()),
             self._loaded,
             self._failed,
+            show_spinner=not from_button,
         )
 
     def _clear(self) -> None:
@@ -166,7 +171,7 @@ class DriversPage(Page):
         self._report = report
         if not packagekit:
             self._checking = False
-            self.refresh.setEnabled(True)
+            self.refresh.set_busy(False)
             self._clear()
             self._notice(
                 "Updates need the software manager",
@@ -182,13 +187,14 @@ class DriversPage(Page):
 
     def _updates_ready(self, packages) -> None:
         self._checking = False
-        self.refresh.setEnabled(True)
+        self.refresh.set_busy(False)
         groups = drivers.group_updates(
             [item.gpu for item in self._report], list(packages)
         )
         self._all_ids = groups.all_ids
         self._update_count = groups.count
         self._render(groups)
+        self.update_all.set_busy(False)
         if groups.count:
             self.update_all.setText(f"Update All ({groups.count})")
             self.update_all.setEnabled(not self._installing)
@@ -198,18 +204,20 @@ class DriversPage(Page):
 
     def _updates_failed(self, err: BaseException) -> None:
         self._checking = False
-        self.refresh.setEnabled(True)
+        self.refresh.set_busy(False)
         self._clear()
         self._notice("Could not check for updates", error_text(err), "warning")
         self._render_gpu_info(self._report, check_failed=True)
+        self.update_all.set_busy(False)
         self.update_all.setText("Update All")
         self.update_all.setEnabled(False)
 
     def _failed(self, err: BaseException) -> None:
         self._checking = False
-        self.refresh.setEnabled(True)
+        self.refresh.set_busy(False)
         self._clear()
         self._notice("Could not read update information", error_text(err), "warning")
+        self.update_all.set_busy(False)
         self.update_all.setText("Update All")
         self.update_all.setEnabled(False)
 
@@ -388,13 +396,14 @@ class DriversPage(Page):
         dialog.present()
 
     def _install(self, package_ids: tuple[str, ...]) -> None:
-        # PackageKit asks polkit for the authorization itself: the app's
-        # authentication agent is what draws the password prompt, exactly as
-        # it does for every other privileged change.
+        # PackageKit asks polkit for the authorization itself: the desktop's
+        # agent — the compositor's panel — draws the password prompt, exactly
+        # as it does for every other privileged change.
         self._installing = True
+        self.refresh.set_busy(False)
         self.refresh.setEnabled(False)
         self.update_all.setText("Installing…")
-        self.update_all.setEnabled(False)
+        self.update_all.set_busy(True)
         self._clear()
         self._progress_widget = InstallProgress()
         self.cards_layout.addWidget(self._progress_widget)
@@ -418,7 +427,8 @@ class DriversPage(Page):
         self._installing = False
         if self._progress_widget is not None:
             self._progress_widget.set_error(error_text(err))
-        self.refresh.setEnabled(True)
+        self.refresh.set_busy(False)
+        self.update_all.set_busy(False)
         if self._update_count:
             self.update_all.setText(f"Update All ({self._update_count})")
             self.update_all.setEnabled(True)

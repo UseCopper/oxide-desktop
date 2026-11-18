@@ -38,6 +38,10 @@ class WifiPage(Page):
             keywords=("wifi", "wireless", "network", "internet", "ssid", "radio"),
         )
         self._busy = False
+        # A scan can rebuild the rows while a join or disconnect is still in
+        # flight; the buttons are recreated from these so the spinner stays.
+        self._joining: str | None = None
+        self._disconnecting: str | None = None
         self.airplane_group = widgets.Group("Airplane Mode")
         self.airplane = widgets.SwitchRow(
             "Airplane Mode",
@@ -131,16 +135,22 @@ class WifiPage(Page):
             row.add_suffix(widgets.SignalMeter(found.strength))
             if found.active:
                 row.add_suffix(widgets.Badge("Connected", "accent"))
-                button = self._button("Disconnect", lambda f=found: self._disconnect(f))
+                button = self._button(
+                    "Disconnect", lambda b, f=found: self._disconnect(f, b)
+                )
+                button.set_busy(found.device == self._disconnecting)
             else:
                 if not found.secure:
                     row.add_suffix(widgets.Badge("Open", "warning"))
-                button = self._button("Connect", lambda f=found: self._connect(f))
+                button = self._button(
+                    "Connect", lambda b, f=found: self._connect(f, b)
+                )
+                button.set_busy(found.ssid == self._joining)
             row.add_suffix(button)
             if found.active:
                 row.add_suffix(
                     self._button(
-                        "Forget", lambda f=found: self._forget(f), destructive=True
+                        "Forget", lambda b, f=found: self._forget(f), destructive=True
                     )
                 )
             row.set_action(button)
@@ -155,11 +165,11 @@ class WifiPage(Page):
 
     @staticmethod
     def _button(label: str, action, destructive: bool = False) -> QPushButton:
-        button = QPushButton(label)
+        button = widgets.BusyButton(label)
         button.setProperty("flat", True)
         if destructive:
             button.setProperty("kind", "destructive")
-        button.clicked.connect(lambda: action())
+        button.clicked.connect(lambda _checked=False, b=button: action(b))
         return button
 
     def _wifi_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
@@ -202,7 +212,7 @@ class WifiPage(Page):
                 self._wifi_failed,
             )
 
-    def _connect(self, found: network.WifiNetwork) -> None:
+    def _connect(self, found: network.WifiNetwork, button: QPushButton) -> None:
         if not found.supported:
             dialog = widgets.Dialog(
                 f"Cannot join {found.ssid}",
@@ -219,7 +229,7 @@ class WifiPage(Page):
             dialog.present()
             return
         if not found.needs_password:
-            self._join(found, None)
+            self._join(found, None, button)
             return
 
         dialog = widgets.Dialog(
@@ -235,14 +245,26 @@ class WifiPage(Page):
 
         def answered(response: str) -> None:
             if response == "connect":
-                self._join(found, entry.text())
+                self._join(found, entry.text(), button)
 
         dialog.response.connect(answered)
         entry.returnPressed.connect(lambda: dialog._respond("connect"))
         dialog.present()
         entry.setFocus()
 
-    def _join(self, found: network.WifiNetwork, password: str | None) -> None:
+    def _join(
+        self,
+        found: network.WifiNetwork,
+        password: str | None,
+        button: QPushButton,
+    ) -> None:
+        self._joining = found.ssid
+        try:
+            button.set_busy(True)
+        except RuntimeError:
+            # The row was rebuilt while the password dialog was open. The
+            # fresh row picks the spinner up from `_joining`.
+            self.reload()
         run_async(
             lambda: network.connect_wifi(found.ssid, password),
             self._joined,
@@ -261,6 +283,7 @@ class WifiPage(Page):
             except Exception:  # noqa: BLE001 - the state comes with the next scan
                 networks = []
             if any(net.ssid == found.ssid and net.active for net in networks):
+                self._joining = None
                 self.reload()
                 return
             if time.monotonic() >= deadline:
@@ -275,12 +298,21 @@ class WifiPage(Page):
         check()
 
     def _join_failed(self, err: BaseException) -> None:
+        self._joining = None
+        self._disconnecting = None
         self.show_error(err)
         self.reload()
 
-    def _disconnect(self, found: network.WifiNetwork) -> None:
+    def _disconnect(self, found: network.WifiNetwork, button: QPushButton) -> None:
+        self._disconnecting = found.device
+        button.set_busy(True)
+
+        def done(_result) -> None:
+            self._disconnecting = None
+            self.reload()
+
         run_async(
             lambda: network.disconnect(found.device),
-            lambda _result: self.reload(),
+            done,
             self._join_failed,
         )

@@ -82,14 +82,20 @@ class Page(QWidget):
         work: Callable[[], Any],
         done: Callable[[Any], None],
         failed: Callable[[BaseException], None] | None = None,
+        *,
+        show_spinner: bool = True,
     ) -> None:
         self.clear_error()
         # A spinner appears only if the read takes long enough to notice, so a
-        # fast page does not flash one for a frame.
+        # fast page does not flash one for a frame. A button that started the
+        # read already shows its own spinner; the page one stays out of the way.
         self._load_token += 1
         token = self._load_token
         self._pending_load = token
-        self._loading_timer.start()
+        if show_spinner:
+            self._loading_timer.start()
+        else:
+            self._loading_timer.stop()
 
         def finished(value: Any) -> None:
             self._load_finished(token)

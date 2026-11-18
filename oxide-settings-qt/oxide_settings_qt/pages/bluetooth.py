@@ -25,6 +25,9 @@ class BluetoothPage(Page):
         )
         self._busy = False
         self._action_text = ""
+        # A refresh runs while an action does, and it rebuilds the rows. The
+        # button under an action keeps its spinner across that rebuild.
+        self._busy_action: tuple[str, str] | None = None
         self.adapter_group = widgets.Group("Adapter")
         self.add(self.adapter_group)
         self.device_group = widgets.Group("Devices")
@@ -117,40 +120,66 @@ class BluetoothPage(Page):
                 row.add_suffix(widgets.Badge("Connected", "accent"))
                 button = self._button(
                     "Disconnect",
-                    lambda d=device: self._act("Disconnecting…", lambda: bluetooth.disconnect(d.path)),
+                    lambda b, d=device: self._act(
+                        "Disconnecting…",
+                        lambda: bluetooth.disconnect(d.path),
+                        b,
+                        d.path,
+                    ),
                 )
             elif device.paired:
                 row.add_suffix(widgets.Badge("Paired", "accent"))
                 button = self._button(
                     "Connect",
-                    lambda d=device: self._act("Connecting…", lambda: bluetooth.connect(d.path)),
+                    lambda b, d=device: self._act(
+                        "Connecting…",
+                        lambda: bluetooth.connect(d.path),
+                        b,
+                        d.path,
+                    ),
                 )
                 remove = self._button(
                     "Remove",
-                    lambda d=device: self._act(
-                        "Removing…", lambda: bluetooth.remove(d.adapter, d.path)
+                    lambda b, d=device: self._act(
+                        "Removing…",
+                        lambda: bluetooth.remove(d.adapter, d.path),
+                        b,
+                        d.path,
                     ),
                     destructive=True,
                 )
+                self._restore_busy(device, remove)
                 row.add_suffix(remove)
             else:
                 button = self._button(
                     "Pair",
-                    lambda d=device: self._act(f"Pairing with {d.name}…", lambda: bluetooth.pair(d.path)),
+                    lambda b, d=device: self._act(
+                        f"Pairing with {d.name}…",
+                        lambda: bluetooth.pair(d.path),
+                        b,
+                        d.path,
+                    ),
                 )
+            self._restore_busy(device, button)
             row.add_suffix(button)
             row.set_action(button)
             self.device_group.add(row)
 
     def _button(self, label: str, action, destructive: bool = False) -> QPushButton:
-        button = QPushButton(label)
+        button = widgets.BusyButton(label)
         button.setProperty("flat", True)
         if destructive:
             button.setProperty("kind", "destructive")
-        button.clicked.connect(lambda: action())
+        button.clicked.connect(lambda _checked=False, b=button: action(b))
         return button
 
-    def _act(self, note: str, action) -> None:
+    def _restore_busy(self, device, button: QPushButton) -> None:
+        if self._busy_action == (device.path, button.text()):
+            button.set_busy(True)
+
+    def _act(self, note: str, action, button, device: str) -> None:
+        self._busy_action = (device, button.text())
+        button.set_busy(True)
         self._action_text = note
         # Show what is being attempted while it runs, not only once it is over.
         self.reload()
@@ -158,10 +187,12 @@ class BluetoothPage(Page):
 
     def _acted(self, _result) -> None:
         self._action_text = ""
+        self._busy_action = None
         self.reload()
 
     def _action_failed(self, err: BaseException) -> None:
         self._action_text = ""
+        self._busy_action = None
         self.show_error(err)
         self.reload()
 
