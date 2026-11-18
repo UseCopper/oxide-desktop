@@ -107,9 +107,11 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
             // left to finish: it carries the window the last of the way to the
             // hand while it shrinks, rather than stopping short of the drop.
             data.dragging_window = None;
-            // A brief brush past an edge is not a decision to resize the
-            // window. Only a drop after the snap preview has dwelled commits.
-            let snap = data.snap_ready().then(|| self.snap_target.take()).flatten();
+            // Releasing in a zone snaps: the dwell is what holds the preview
+            // back, not what decides the drop. Requiring the preview to have
+            // arrived first made a quick drag to an edge and release do
+            // nothing.
+            let snap = self.snap_target.take();
             data.clear_snap_preview();
             if let Some(target) = snap {
                 data.apply_snap(&self.window, &target);
@@ -313,7 +315,7 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         // is aimed at the drop and left to finish it.
         data.dragging_window = None;
         // See `PointerMoveSurfaceGrab::button`.
-        let snap = data.snap_ready().then(|| self.snap_target.take()).flatten();
+        let snap = self.snap_target.take();
         data.clear_snap_preview();
         if let Some(target) = snap {
             data.apply_snap(&self.window, &target);

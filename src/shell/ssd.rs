@@ -1650,12 +1650,11 @@ impl<B: Backend> AnvilState<B> {
             // Any restore transition in flight is aimed at the drop and left to
             // finish it, the same as for the client-initiated move grabs.
             self.dragging_window = None;
-            // The preview is only meaningful while the button is held, and only
-            // a drop after it has dwelled commits to the snap.
-            let committed = self.snap_ready();
+            // Releasing in a zone snaps, whether or not the preview had time
+            // to appear: the dwell only delays the preview.
             self.clear_snap_preview();
             match drag.snap_target {
-                Some(target) if committed => {
+                Some(target) => {
                     // Deferred: this may run while the window's decoration state
                     // is borrowed (e.g. from the touch/tablet target handlers),
                     // and `apply_snap` needs to borrow it.

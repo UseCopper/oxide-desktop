@@ -610,13 +610,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         })
     }
 
-    /// Whether the pointer has stayed in the current snap zone long enough for
-    /// a drop there to be a choice rather than a brush past an edge.
-    pub fn snap_ready(&self) -> bool {
-        self.snap_candidate.is_some()
-            && self.snap_candidate_since.elapsed() >= SNAP_PREVIEW_DWELL
-    }
-
     /// Record the snap zone under the pointer. Whenever the zone changes the
     /// dwell timer restarts and any preview starts fading out; the preview for
     /// the new zone is shown by [`Self::tick_snap_preview`] once the pointer
