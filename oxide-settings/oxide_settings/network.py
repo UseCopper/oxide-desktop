@@ -380,10 +380,16 @@ def airplane_mode() -> bool | None:
 
 
 def set_airplane_mode(enabled: bool) -> None:
+    import shutil
     import subprocess
 
+    command = ["rfkill", "block" if enabled else "unblock", "all"]
+    # rfkill is a root operation. pkexec asks polkit, so the prompt is the
+    # session's own authentication agent rather than a silent refusal.
+    if shutil.which("pkexec"):
+        command.insert(0, "pkexec")
     result = subprocess.run(
-        ["rfkill", "block" if enabled else "unblock", "all"],
+        command,
         capture_output=True,
         text=True,
         check=False,

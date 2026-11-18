@@ -56,17 +56,49 @@ def timezones() -> list[str]:
     return [line.strip() for line in _run("list-timezones").splitlines() if line.strip()]
 
 
+TIMEDATED_PATH = "/org/freedesktop/timedate1"
+TIMEDATED_INTERFACE = "org.freedesktop.timedate1"
+
+
+def _timedated(method: str, signature: str, args) -> None:
+    """Ask systemd-timedated, with polkit doing the asking.
+
+    The helper tools (`timedatectl`) carry their own conversation with the
+    authority; calling the daemon directly lets this session's polkit agent be
+    the one that shows the password prompt.
+    """
+    from . import dbus
+
+    connection = dbus.bus(system=True)
+    dbus.call(
+        connection,
+        TIMEDATED,
+        TIMEDATED_PATH,
+        TIMEDATED_INTERFACE,
+        method,
+        signature,
+        args,
+        None,
+        timeout=120_000,
+    )
+
+
 def set_ntp(enabled: bool) -> None:
-    _run("set-ntp", "true" if enabled else "false")
+    _timedated("SetNTP", "(bb)", (enabled, True))
 
 
 def set_timezone(zone: str) -> None:
-    _run("set-timezone", zone)
+    _timedated("SetTimezone", "(sb)", (zone.strip(), True))
 
 
 def set_time(when: datetime) -> None:
-    """Set the clock by hand; only meaningful while NTP is off."""
-    _run("set-time", when.strftime("%Y-%m-%d %H:%M:%S"))
+    """Set the clock by hand; only meaningful while NTP is off.
+
+    timedated takes microseconds since the epoch, in UTC, with a flag for a
+    relative adjustment and one for interactive authentication.
+    """
+    usec = int(round(when.timestamp() * 1_000_000))
+    _timedated("SetTime", "(xbb)", (usec, False, True))
 
 TIMEDATED = "org.freedesktop.timedate1"
 

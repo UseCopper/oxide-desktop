@@ -144,9 +144,7 @@ class DriversPage(Page):
         self.update_all.setText("Update All")
         self.update_all.setEnabled(False)
         self._clear()
-        self._notice(
-            "Checking for updates…", "Reading the package database.", "info"
-        )
+        # The page's loading spinner is the progress for this read.
         self.load(
             lambda: (drivers.report(), drivers.packagekit_available()),
             self._loaded,

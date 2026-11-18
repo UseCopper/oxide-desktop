@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..tasks import error_text, run_async
-from ..widgets import Notice
+from ..widgets import LoadingRow, Notice
 
 
 class Page(QWidget):
@@ -31,6 +31,13 @@ class Page(QWidget):
         self.icon_name = icon_name
         self.keywords = keywords
         self._error_notice: Notice | None = None
+        self._loading_row: LoadingRow | None = None
+        self._load_token = 0
+        self._pending_load: int | None = None
+        self._loading_timer = QTimer(self)
+        self._loading_timer.setSingleShot(True)
+        self._loading_timer.setInterval(150)
+        self._loading_timer.timeout.connect(self._show_loading)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 22, 28, 22)
@@ -77,7 +84,38 @@ class Page(QWidget):
         failed: Callable[[BaseException], None] | None = None,
     ) -> None:
         self.clear_error()
-        run_async(work, done, failed or self.show_error)
+        # A spinner appears only if the read takes long enough to notice, so a
+        # fast page does not flash one for a frame.
+        self._load_token += 1
+        token = self._load_token
+        self._pending_load = token
+        self._loading_timer.start()
+
+        def finished(value: Any) -> None:
+            self._load_finished(token)
+            done(value)
+
+        def failed_with(err: BaseException) -> None:
+            self._load_finished(token)
+            (failed or self.show_error)(err)
+
+        run_async(work, finished, failed_with)
+
+    def _show_loading(self) -> None:
+        if self._pending_load is None or self._loading_row is not None:
+            return
+        self._loading_row = LoadingRow()
+        self.content.insertWidget(0, self._loading_row)
+
+    def _load_finished(self, token: int) -> None:
+        if token != self._load_token:
+            return
+        self._pending_load = None
+        self._loading_timer.stop()
+        if self._loading_row is not None:
+            self.content.removeWidget(self._loading_row)
+            self._loading_row.deleteLater()
+            self._loading_row = None
 
     def clear_error(self) -> None:
         if self._error_notice is None:

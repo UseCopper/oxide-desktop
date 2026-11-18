@@ -514,6 +514,10 @@ QFrame#DialogPlate {
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
 }
+QLabel#LoadingText {
+    color: rgba(232, 232, 232, 0.55);
+    font-size: 9.5pt;
+}
 QLabel#DialogTitle {
     color: #f2f2f2;
     font-size: 13pt;

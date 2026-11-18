@@ -613,6 +613,57 @@ class DropdownRow(Row):
             self._callback(self.combo.currentData())
 
 
+class Spinner(QWidget):
+    """A small arc that turns while something is loading."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(18, 18)
+        self._angle = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+
+    def _tick(self) -> None:
+        self._angle = (self._angle + 12) % 360
+        self.update()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect().adjusted(3, 3, -3, -3)
+        painter.setPen(QPen(QColor(255, 255, 255, 40), 2.4, Qt.SolidLine, Qt.RoundCap))
+        painter.drawEllipse(rect)
+        accent = self.palette().highlight().color()
+        painter.setPen(QPen(accent, 2.4, Qt.SolidLine, Qt.RoundCap))
+        painter.drawArc(rect, -self._angle * 16, 120 * 16)
+        painter.end()
+
+
+class LoadingRow(QWidget):
+    """A centred spinner and a word, for the top of a page being loaded."""
+
+    def __init__(self, text: str = "Loading…") -> None:
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 8)
+        layout.setSpacing(10)
+        layout.addStretch(1)
+        layout.addWidget(Spinner(), 0, Qt.AlignVCenter)
+        label = QLabel(text)
+        label.setObjectName("LoadingText")
+        layout.addWidget(label, 0, Qt.AlignVCenter)
+        layout.addStretch(1)
+
+
 class SignalMeter(QWidget):
     """Four bars that fill as a radio signal gets better."""
 

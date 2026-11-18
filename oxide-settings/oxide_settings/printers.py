@@ -149,7 +149,47 @@ def printers() -> list[Printer]:
     ]
 
 
+# cups-pk-helper is the CUPS administration service: its methods carry polkit
+# actions, so the password prompt comes from this session's agent instead of
+# from `pkexec` asking in its own way.
+CUPS_HELPER = "org.opensuse.CupsPkHelper.Mechanism"
+
+
+def _helper_available() -> bool:
+    try:
+        from . import dbus
+
+        connection = dbus.bus(system=True)
+        return dbus.has_owner(connection, CUPS_HELPER) or dbus.activatable(
+            connection, CUPS_HELPER
+        )
+    except dbus.DBusError:
+        return False
+
+
+def _helper(method: str, signature: str, args) -> None:
+    from . import dbus
+
+    reply = dbus.call(
+        dbus.bus(system=True),
+        CUPS_HELPER,
+        "/",
+        CUPS_HELPER,
+        method,
+        signature,
+        args,
+        "(s)",
+        timeout=300_000,
+    )
+    error = reply.unpack()[0]
+    if error:
+        raise RuntimeError(error)
+
+
 def set_default(name: str) -> None:
+    if _helper_available():
+        _helper("PrinterSetDefault", "(s)", (name,))
+        return
     try:
         result = subprocess.run(
             ["lpoptions", "-d", name],
@@ -188,6 +228,15 @@ def add(name: str, uri: str, location: str = "") -> None:
     if not name or not uri:
         raise ValueError("A printer needs a name and a device address.")
 
+    if _helper_available():
+        ppd = "everywhere" if uri.startswith(("ipp://", "ipps://")) else ""
+        _helper(
+            "PrinterAdd",
+            "(sssss)",
+            (name, uri, ppd, "", location.strip()),
+        )
+        return
+
     command = ["lpadmin", "-p", name, "-E", "-v", uri]
     if location.strip():
         command += ["-L", location.strip()]
@@ -209,6 +258,10 @@ def add(name: str, uri: str, location: str = "") -> None:
 
 def remove(name: str) -> None:
     """Remove a printer through CUPS, asking polkit for the privilege."""
+    if _helper_available():
+        _helper("PrinterDelete", "(s)", (name,))
+        return
+
     command = ["lpadmin", "-x", name]
     import shutil
 
