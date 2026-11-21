@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import easings
 from .surfaces import ShieldedSurface
 
 AUTHORITY = "org.freedesktop.PolicyKit1"
@@ -99,8 +100,8 @@ def _username(uid: int) -> str:
 
 
 class AuthPrompt(ShieldedSurface):
-    def __init__(self, panel, parent=None) -> None:
-        super().__init__(panel, parent)
+    def __init__(self, panel, driver, parent=None) -> None:
+        super().__init__(panel, driver, parent)
         self.plate = QFrame(self)
         self.plate.setObjectName("AuthPlate")
         self.plate.setMinimumWidth(340)
@@ -165,7 +166,7 @@ class AuthPrompt(ShieldedSurface):
         self.authenticate.setEnabled(False)
         self.plate.adjustSize()
         size = self.plate.sizeHint()
-        self.plate.setFixedWidth(max(360, size.width()))
+        self.plate.setFixedWidth(max(460, size.width()))
         self.plate.adjustSize()
         window = self.panel.window_size()
         self.place(
@@ -185,10 +186,7 @@ class AuthPrompt(ShieldedSurface):
         if not self.isVisible():
             return
         self.panel.tooltips_suppressed(False)
-        self._closing = True
-        from PySide6.QtCore import QEasingCurve
-
-        self._animate_fade(self._effect.opacity(), 0.0, 160, QEasingCurve.Type.InOutQuad)
+        self._fade(self._effect.opacity(), 0.0, 160, easings.ease_in_out, on_done=self._hidden)
 
     def ready(self) -> None:
         self.entry.setEnabled(True)
@@ -227,7 +225,7 @@ class PolkitAgent:
         from gi.repository import Gio
 
         self.panel = panel
-        self.prompt = AuthPrompt(panel, panel)
+        self.prompt = AuthPrompt(panel, panel.driver, panel)
         self.prompt.bind(self)
         panel.auth = self.prompt
         panel.add_surface(self.prompt)

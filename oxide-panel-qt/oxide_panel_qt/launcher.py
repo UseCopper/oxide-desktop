@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPoint, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -27,8 +27,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import desktop, images
-from .surfaces import ShieldedSurface
+from . import desktop, easings, images
+from .surfaces import MENU_SLIDE, ShieldedSurface
 
 LAUNCHER_WIDTH = 360
 LAUNCHER_HEIGHT = 560
@@ -69,8 +69,8 @@ class SearchField(QLineEdit):
 
 
 class Launcher(ShieldedSurface):
-    def __init__(self, panel, parent=None) -> None:
-        super().__init__(panel, parent)
+    def __init__(self, panel, driver, parent=None) -> None:
+        super().__init__(panel, driver, parent)
         self.plate = QFrame(self)
         self.plate.setObjectName("Launcher")
         self.plate.setFixedSize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT)
@@ -94,7 +94,7 @@ class Launcher(ShieldedSurface):
         self.search.setObjectName("LauncherSearch")
         self.search.setPlaceholderText("Search applications")
         self.search.textChanged.connect(self._filter)
-        self.search.navigate.connect(self._move)
+        self.search.navigate.connect(self._move_selection)
         self.search.activated.connect(self._activate_picked)
         self.search.taken_back.connect(self.close_launcher)
         outer.addWidget(self.search)
@@ -118,6 +118,7 @@ class Launcher(ShieldedSurface):
 
         footer = QWidget(self.plate)
         footer.setObjectName("LauncherFooter")
+        footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         foot = QHBoxLayout(footer)
         foot.setContentsMargins(2, 8, 2, 0)
         foot.setSpacing(8)
@@ -159,10 +160,10 @@ class Launcher(ShieldedSurface):
     def toggle(self) -> None:
         from .app import debug
 
-        if self.is_open():
+        if self.is_open() and not self._closing:
             debug("launcher closing")
             self.close_launcher()
-        else:
+        elif not self.is_open() and not self._closing:
             debug("launcher opening")
             self.open_launcher()
 
@@ -188,13 +189,15 @@ class Launcher(ShieldedSurface):
         self._closing = True
         self.panel.grab_keyboard(False)
         self.panel.tooltips_suppressed(False)
-        self._animate_fade(self._effect.opacity(), 0.0, 180, QEasingCurve.Type.InOutQuad)
-        self._animate_slide(
-            0,
-            8 if self.panel.panel_position == "top" else -8,
+        distance = MENU_SLIDE if self.panel.panel_position == "top" else -MENU_SLIDE
+        self._fade(
+            self._effect.opacity(),
+            0.0,
             180,
-            QEasingCurve.Type.InCubic,
+            easings.ease_in_out,
+            on_done=self._hidden,
         )
+        self._move(distance, 180, easings.ease_in)
 
     def dismissed(self) -> None:
         self.close_launcher()
@@ -262,7 +265,7 @@ class Launcher(ShieldedSurface):
         self._picked = index
         self.scroll.ensureWidgetVisible(self._filtered[index], 0, 40)
 
-    def _move(self, step: int) -> None:
+    def _move_selection(self, step: int) -> None:
         if self._filtered:
             self._pick((self._picked + step) % len(self._filtered))
 

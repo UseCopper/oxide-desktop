@@ -59,3 +59,61 @@ class Cards(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MenuLayout(unittest.TestCase):
+    def test_a_card_is_as_wide_as_its_preview(self):
+        # The old panel's own cases, unchanged.
+        self.assertEqual(menu.preview_width(320, 180), 210)
+        self.assertEqual(menu.preview_width(160, 120), 157)
+        self.assertEqual(menu.preview_width(4000, 200), menu.PREVIEW_MAX_CELL)
+        self.assertEqual(menu.preview_width(600, 200), 354)
+        self.assertEqual(menu.preview_width(10, 1000), menu.PREVIEW_MIN_WIDTH)
+        self.assertEqual(menu.preview_width(0, 100), menu.PREVIEW_HEIGHT)
+
+    def test_the_row_charges_a_gap_only_between_cards(self):
+        surface, cells = menu.layout_menu([120, 0, 120])
+        self.assertEqual([cell.x() for cell in cells], [6, 126, 132])
+        self.assertEqual(surface.width(), 12 + 120 + 6 + 120)
+        self.assertEqual(
+            surface.height(),
+            menu.PREVIEW_HEIGHT
+            + menu.TITLEBAR_HEIGHT
+            + menu.CELL_BORDER
+            + menu.MENU_PAD * 2
+            + menu.MENU_GAP,
+        )
+        self.assertEqual(cells[0].y(), menu.MENU_PAD + menu.MENU_GAP)
+
+    def test_a_row_too_wide_for_the_screen_is_squeezed_whole(self):
+        widths = [menu.preview_width(1920, 1080) + 2 for _ in range(6)]
+        surface, cells = menu.layout_menu(widths)
+        room = 1000 - 2 * menu.MENU_EDGE_GAP
+        menu.fit_menu_to_output(surface, cells, 1000)
+        self.assertEqual(surface.width(), room)
+        self.assertTrue(all(cell.width() >= 1 for cell in cells))
+        self.assertTrue(all(cell.width() <= width for cell, width in zip(cells, widths)))
+
+    def test_a_menu_is_centred_on_its_icon_but_kept_on_screen(self):
+        self.assertEqual(menu.menu_left(500, 1000, 400), 300)
+        self.assertEqual(menu.menu_left(10, 1000, 400), menu.MENU_EDGE_GAP)
+        self.assertEqual(
+            menu.menu_left(990, 1000, 400), 1000 - menu.MENU_EDGE_GAP - 400
+        )
+
+
+class Clock(unittest.TestCase):
+    def test_curves_finish_at_the_phase_end(self):
+        from oxide_panel_qt import animation
+
+        value, done = animation.phase_value(easings.ease_out, 0.85)
+        self.assertAlmostEqual(value, 1.0)
+        self.assertFalse(done)
+        value, done = animation.phase_value(easings.ease_out, 1.0)
+        self.assertAlmostEqual(value, 1.0)
+        self.assertTrue(done)
+        self.assertAlmostEqual(animation.phase_value(easings.ease_out, 0.0)[0], 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

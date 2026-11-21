@@ -21,8 +21,8 @@ ICON_SIZE = 18
 
 
 class ContextMenu(ShieldedSurface):
-    def __init__(self, panel, parent=None) -> None:
-        super().__init__(panel, parent)
+    def __init__(self, panel, driver, parent=None) -> None:
+        super().__init__(panel, driver, parent)
         self.plate = QFrame(self)
         self.plate.setObjectName("ContextMenu")
         self.set_content(self.plate)
@@ -30,10 +30,12 @@ class ContextMenu(ShieldedSurface):
         self.rows.setContentsMargins(5, 5, 5, 5)
         self.rows.setSpacing(2)
         self._square = None
+        self._queued: tuple[object, QPoint] | None = None
 
     # ------------------------------------------------------------- lifecycle
 
     def open_for(self, square, at: QPoint) -> None:
+        self._queued = None
         if self.is_open():
             self.close_now()
         self._square = square
@@ -54,12 +56,32 @@ class ContextMenu(ShieldedSurface):
         self.open_at()
 
     def close_now(self) -> None:
+        self._fade_serial += 1
+        self._move_serial += 1
         self.hide()
         self._effect.setOpacity(1.0)
+        self._slide = 0
         self.panel.update_mask()
+
+    def open_after(self, square, at: QPoint) -> None:
+        """A right click while the menu is closing: open once it has gone.
+
+        Two surfaces in the same place in the same frame is a menu on top of a
+        menu; the old panel let the departure play out first.
+        """
+        self._queued = (square, QPoint(at))
+        self.close_surface()
 
     def dismissed(self) -> None:
         self.panel.close_context()
+
+    def _hidden(self) -> None:
+        super()._hidden()
+        queued = self._queued
+        self._queued = None
+        if queued is not None:
+            square, at = queued
+            self.open_for(square, at)
 
     # ----------------------------------------------------------------- rows
 

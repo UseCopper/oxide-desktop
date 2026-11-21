@@ -781,7 +781,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         self.end_session(pending.what);
                     }
                 }
-                PanelMessage::Dim(on) => self.set_dim(on),
+                PanelMessage::Dim(on) => {
+                    tracing::debug!(on, "panel asked for the dim");
+                    self.set_dim(on);
+                }
                 PanelMessage::Cancel => {
                     // The panel changed its mind. The apps that were asked to
                     // close may still close: they were asked, and the answer

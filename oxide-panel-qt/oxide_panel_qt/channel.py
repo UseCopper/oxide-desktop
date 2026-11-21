@@ -21,6 +21,8 @@ from PySide6.QtCore import QObject, QSocketNotifier, QTimer, Signal
 
 from . import protocol
 
+DEBUG = False
+
 RECONNECT_INTERVAL_MS = 500
 READ_CHUNK = 65536
 
@@ -96,6 +98,10 @@ class Channel(QObject):
     def send(self, message: str) -> None:
         if self._socket is None:
             return
+        if DEBUG and not message.startswith(("preview\t", "accent\t")):
+            from .app import debug
+
+            debug(f"send {message}")
         self._writer.push_text(message)
         self._flush()
 

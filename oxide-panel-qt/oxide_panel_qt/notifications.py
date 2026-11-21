@@ -17,7 +17,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEasingCurve, QObject, QRect, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QObject, QRect, Qt, QTimer
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -29,7 +29,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import desktop, images, sound
+from . import desktop, easings, images, sound
+from .animation import Animate
 
 NAME = "org.freedesktop.Notifications"
 PATH = "/org/freedesktop/Notifications"
@@ -472,14 +473,13 @@ class NotificationServer:
         effect = QGraphicsOpacityEffect(frame)
         effect.setOpacity(0.0)
         frame.setGraphicsEffect(effect)
-        animation = QVariantAnimation(frame)
-        animation.setDuration(FADE_MS)
-        animation.setStartValue(0.0)
-        animation.setEndValue(1.0)
-        animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        animation.valueChanged.connect(effect.setOpacity)
-        animation.finished.connect(lambda: frame.setGraphicsEffect(None))
-        animation.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
+        Animate(
+            self.stack.window.driver,
+            FADE_MS,
+            easings.ease_in_out,
+            effect.setOpacity,
+            on_done=lambda: frame.setGraphicsEffect(None),
+        )
 
     def close(self, identifier: int, reason: int) -> None:
         from gi.repository import GLib
@@ -492,16 +492,19 @@ class NotificationServer:
             card.timer.stop()
         self._emit("NotificationClosed", GLib.Variant("(uu)", (identifier, reason)))
         effect = QGraphicsOpacityEffect(card.frame)
-        effect.setOpacity(card.frame.graphicsEffect().opacity() if card.frame.graphicsEffect() else 1.0)
+        effect.setOpacity(
+            card.frame.graphicsEffect().opacity() if card.frame.graphicsEffect() else 1.0
+        )
         card.frame.setGraphicsEffect(effect)
-        animation = QVariantAnimation(card.frame)
-        animation.setDuration(FADE_MS)
-        animation.setStartValue(effect.opacity())
-        animation.setEndValue(0.0)
-        animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        animation.valueChanged.connect(effect.setOpacity)
-        animation.finished.connect(lambda i=identifier: self._forget(i))
-        animation.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
+        start = effect.opacity()
+
+        Animate(
+            self.stack.window.driver,
+            FADE_MS,
+            easings.ease_in_out,
+            lambda value: effect.setOpacity(start * (1.0 - value)),
+            on_done=lambda: self._forget(identifier),
+        )
 
     def _forget(self, identifier: int) -> None:
         card = self.active.pop(identifier, None)

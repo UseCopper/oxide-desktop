@@ -19,6 +19,13 @@ from . import desktop
 
 _ASSETS = Path(__file__).resolve().parent.parent.parent / "assets"
 
+# Icons and glyphs are static; rasterising them per repaint is both slow and
+# the source of Qt's "buffer size too big" warnings (a render without a target
+# rect asks the SVG for its own idea of a size).
+_icon_cache: dict[tuple[str, int], QPixmap] = {}
+_asset_cache: dict[tuple[str, int], QPixmap] = {}
+_avatar_cache: tuple[object, QPixmap] | None = None
+
 
 def rgba_image(width: int, height: int, pixels: bytes) -> QImage:
     """A window preview as an image the painter can draw.
@@ -32,6 +39,16 @@ def rgba_image(width: int, height: int, pixels: bytes) -> QImage:
 
 def icon_pixmap(icon: str, size: int) -> QPixmap:
     """An app icon at `size`, from a file path or the icon theme."""
+    key = (icon, size)
+    cached = _icon_cache.get(key)
+    if cached is not None:
+        return cached
+    pixmap = _icon_uncached(icon, size)
+    _icon_cache[key] = pixmap
+    return pixmap
+
+
+def _icon_uncached(icon: str, size: int) -> QPixmap:
     if icon:
         candidate = Path(icon)
         if candidate.is_absolute() and candidate.is_file():
@@ -82,6 +99,10 @@ def _placeholder(size: int) -> QPixmap:
 
 def asset_pixmap(name: str, size: int) -> QPixmap:
     """One of the panel's own glyphs, at `size`."""
+    key = (name, size)
+    cached = _asset_cache.get(key)
+    if cached is not None:
+        return cached
     path = _ASSETS / name
     if path.suffix == ".svg" and path.is_file():
         from PySide6.QtSvg import QSvgRenderer
@@ -91,22 +112,38 @@ def asset_pixmap(name: str, size: int) -> QPixmap:
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        renderer.render(painter)
+        # The target rect is the whole fix for "requested buffer size is too
+        # big": without it the renderer draws at the document's own size.
+        renderer.render(painter, QRectF(0, 0, size, size))
         painter.end()
-        return pixmap
-    if path.is_file():
-        return _scaled(QPixmap(str(path)), size)
-    return _placeholder(size)
+    elif path.is_file():
+        pixmap = _scaled(QPixmap(str(path)), size)
+    else:
+        pixmap = _placeholder(size)
+    _asset_cache[key] = pixmap
+    return pixmap
 
 
 def avatar_pixmap(size: int = 24) -> QPixmap:
     """The user's face, cropped to a circle; a stand-in when there is none."""
+    global _avatar_cache
     path = _face_path()
+    try:
+        stamp = path.stat().st_mtime_ns if path is not None else 0
+    except OSError:
+        stamp = 0
+    key = (str(path), stamp, size)
+    if _avatar_cache is not None and _avatar_cache[0] == key:
+        return _avatar_cache[1]
     if path is not None:
         image = QImage(str(path))
         if not image.isNull():
-            return _circle(_cover(image, size), size)
-    return _circle(asset_pixmap("person.svg", size), size)
+            pixmap = _circle(_cover(image, size), size)
+            _avatar_cache = (key, pixmap)
+            return pixmap
+    pixmap = _circle(asset_pixmap("person.svg", size), size)
+    _avatar_cache = (key, pixmap)
+    return pixmap
 
 
 def _face_path() -> Path | None:

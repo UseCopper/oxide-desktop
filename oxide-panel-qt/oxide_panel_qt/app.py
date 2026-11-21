@@ -33,16 +33,20 @@ from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 from . import config, notifications, polkit, sound, theme
+from .animation import Driver
 from .bar import Bar, Square
+from . import channel as channel_module
 from .channel import Channel, socket_path
 from .context import ContextMenu
 from .launcher import Launcher
-from .menu import HOVER_GRACE_MS, PreviewMenu
+from .menu import PreviewMenu
 from .session import SessionDialog
 from .surfaces import ShieldedSurface
 from .switcher import Switcher
 
 HOVER_OPEN_MS = 250
+HOVER_GRACE_MS = 300
+HOVER_DEFER_LIMIT = 3
 
 
 class PanelWindow(QWidget):
@@ -72,9 +76,11 @@ class PanelWindow(QWidget):
         self._open_timer.setInterval(HOVER_OPEN_MS)
         self._open_timer.timeout.connect(self._open_preview_after_dwell)
         self._dwell_square: Square | None = None
+        self._hover_defers = 0
         self._dragging = False
 
         debug("panel starting")
+        self.driver = Driver(self)
         self.channel = Channel(socket_path())
         self._build()
         self.channel.connected.connect(self._connected)
@@ -86,17 +92,18 @@ class PanelWindow(QWidget):
             screen.geometryChanged.connect(self._screen_changed)
         self._resize_to_screen()
         self.show()
+        self.bar.play_intro()
         debug(f"window {self.geometry()} bar {self.bar.geometry()} screen {QApplication.primaryScreen().geometry()}")
 
     # ------------------------------------------------------------------ build
 
     def _build(self) -> None:
-        self.bar = Bar(self, self)
-        self.preview = PreviewMenu(self, self)
-        self.context = ContextMenu(self, self)
-        self.launcher = Launcher(self, self)
-        self.session = SessionDialog(self, self)
-        self.switcher = Switcher(self, self)
+        self.bar = Bar(self, self.driver, self)
+        self.preview = PreviewMenu(self, self.driver)
+        self.context = ContextMenu(self, self.driver, self)
+        self.launcher = Launcher(self, self.driver, self)
+        self.session = SessionDialog(self, self.driver, self)
+        self.switcher = Switcher(self, self.driver, self)
         self._surfaces: list[ShieldedSurface] = [
             self.context,
             self.launcher,
@@ -207,6 +214,7 @@ class PanelWindow(QWidget):
 
     def square_entered(self, square: Square) -> None:
         debug(f"entered {square.key} windows={len(square.windows)}")
+        self._hover_defers = 0
         self._closing_timer.stop()
         if self._dragging or self.context.is_open():
             return
@@ -251,9 +259,14 @@ class PanelWindow(QWidget):
             self.preview.close(immediate=True)
         if self.launcher.is_open():
             self.launcher.close_launcher()
-        if self.context.is_open():
-            self.context.close_now()
-        self.context.open_for(square, self.mapFromGlobal(at))
+        local = self.mapFromGlobal(at)
+        if self.context.is_open() and self.context._square is square:  # noqa: SLF001
+            self.close_context()
+            return
+        if self.context.is_open() or self.context._closing:  # noqa: SLF001
+            self.context.open_after(square, local)
+            return
+        self.context.open_for(square, local)
 
     def _open_preview_after_dwell(self) -> None:
         debug("dwell fired")
@@ -269,13 +282,10 @@ class PanelWindow(QWidget):
         debug(f"open_preview {square.key}")
         if self.context.is_open():
             return
-        self.preview.open_for(
-            square,
-            list(square.windows),
-            any(window.focused for window in square.windows),
-        )
+        self.preview.open_for(square, list(square.windows))
 
     def preview_entered(self) -> None:
+        self._hover_defers = 0
         self._closing_timer.stop()
 
     def preview_left(self) -> None:
@@ -288,6 +298,15 @@ class PanelWindow(QWidget):
         self.preview.close()
 
     def _close_preview_after_grace(self) -> None:
+        # A surface resized under a stationary pointer is handed a leave, and
+        # the next resize hands it another. While the menu is still moving, a
+        # close is put off rather than acted on; a few times only, or a motion
+        # kick with no tick behind it would keep the menu up forever.
+        if self.preview.is_open() and self.preview.morphing() and self._hover_defers < HOVER_DEFER_LIMIT:
+            self._hover_defers += 1
+            self._closing_timer.start()
+            return
+        self._hover_defers = 0
         if self.preview.is_open():
             self.preview.close()
 
@@ -376,7 +395,7 @@ class PanelWindow(QWidget):
             if self.preview.key in keys:
                 square = self.square_for(self.preview.key)
                 if square is not None:
-                    self.preview.update_windows(square.windows)
+                    self.preview.update_windows(square.windows, square)
             else:
                 self.preview.close(immediate=True)
         if self.context.is_open() and self.context._square is not None:  # noqa: SLF001
@@ -399,6 +418,7 @@ class PanelWindow(QWidget):
 class PanelApplication(QApplication):
     def __init__(self, argv: list[str]) -> None:
         super().__init__(argv)
+        channel_module.DEBUG = DEBUG
         self.setApplicationName("Oxide Panel")
         self.setOrganizationName("Oxide")
         # What the compositor sees as the window's app_id. This exact string is

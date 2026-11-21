@@ -11,11 +11,11 @@ titlebar closes it, and nothing else does anything.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QRect, Qt, QTimer
+from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from . import theme
+from . import easings, theme
 from .menu import CLOSE_PIXELS, CLOSE_SIZE, TITLEBAR_HEIGHT, _cell_path
 from .surfaces import ShieldedSurface
 
@@ -54,8 +54,8 @@ class _Canvas(QWidget):
 
 
 class Switcher(ShieldedSurface):
-    def __init__(self, panel, parent=None) -> None:
-        super().__init__(panel, parent)
+    def __init__(self, panel, driver, parent=None) -> None:
+        super().__init__(panel, driver, parent)
         self.canvas = _Canvas(self)
         self.set_content(self.canvas)
         self.cards: list[SwitchCard] = []
@@ -103,7 +103,7 @@ class Switcher(ShieldedSurface):
             self.show()
             self.raise_()
             self.panel.update_mask()
-            self._animate_fade(0.0, 1.0, SWITCH_FADE_MS, QEasingCurve.Type.Linear)
+            self._fade(0.0, 1.0, SWITCH_FADE_MS, lambda t: t)
         self._ask_images(wanted=True)
         self._refresh.start()
         self.canvas.update()
@@ -115,7 +115,15 @@ class Switcher(ShieldedSurface):
         self._refresh.stop()
         self._hover = -1
         self._closing = True
-        self._animate_fade(self._effect.opacity(), 0.0, SWITCH_FADE_MS, QEasingCurve.Type.Linear)
+        # The old panel's switcher faded linearly, over everything, on its own
+        # short clock; nothing else about it eases.
+        self._fade(
+            self._effect.opacity(),
+            0.0,
+            SWITCH_FADE_MS,
+            lambda t: t,
+            on_done=self._hidden,
+        )
         self.cards = []
 
     def set_titles(self, windows: list) -> None:

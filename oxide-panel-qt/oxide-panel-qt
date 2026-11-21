@@ -9,4 +9,9 @@ HERE=$(dirname "$(readlink -f "$0")")
 ROOT=$(dirname "$HERE")
 PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONPATH
+# The panel is not a desktop application with a portal app id: Qt's portal
+# registration fails in a session that already has one, and the SVG parser's
+# warnings are about files this app ships and renders deliberately.
+QT_LOGGING_RULES="${QT_LOGGING_RULES:-qt.svg*=false;qt.qpa.services*=false}"
+export QT_LOGGING_RULES
 exec "$ROOT/.venv/bin/python" -m oxide_panel_qt "$@"
