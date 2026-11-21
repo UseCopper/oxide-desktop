@@ -76,6 +76,14 @@ pub struct WindowState {
     /// Stable identifier used by the panel to refer to this window. Assigned
     /// lazily the first time the window list is published.
     pub panel_id: Option<u64>,
+    /// Set once the panel's window has been recognised and placed.
+    ///
+    /// A toplevel's app id arrives with its first commit, so it maps as an
+    /// ordinary window first: decorated, centered, and possibly animated. The
+    /// first time the id is visible the window is taken out and put back at
+    /// its output's origin, which damages both the place it was drawn and the
+    /// place it goes, and its decoration and open animation are taken away.
+    pub panel_pinned: bool,
     /// Bumped every time the client commits a new buffer.
     ///
     /// The panel asks for previews to show live window content, but rendering
@@ -1251,6 +1259,7 @@ impl WindowElement {
                 visibility: VisibilityState::default(),
                 last_frame: None,
                 panel_id: None,
+                panel_pinned: false,
                 content_generation: 0,
                 center_when_sized: false,
                 center_area: None,

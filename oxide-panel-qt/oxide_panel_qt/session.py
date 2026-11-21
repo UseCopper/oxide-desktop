@@ -118,11 +118,17 @@ class SessionDialog(ShieldedSurface):
         self.confirm.setText("Log out" if what == "logout" else "Shut down")
         self.confirm.setVisible(True)
         self.confirm.setEnabled(True)
-        self.plate.resize(PLATE_WIDTH, self.plate.sizeHint().height())
-        self._center()
         self._content_effect.setOpacity(1.0)
+        # Show first, then measure: a layout that has never been activated
+        # (which is every hidden widget) reports a size hint that ignores the
+        # stylesheet's padding, and resizing to that clipped the answers.
         self.show()
         self.raise_()
+        self.plate.layout().activate()
+        self.content_widget.layout().activate()
+        hint = self.plate.sizeHint()
+        self.plate.resize(max(PLATE_WIDTH, hint.width()), max(1, hint.height()))
+        self._center()
         self.panel.update_mask()
         self.panel.tooltips_suppressed(True)
         self._effect.setOpacity(0.0)

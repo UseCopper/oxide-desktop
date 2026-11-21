@@ -739,10 +739,21 @@ impl<BackendData: Backend> KdeDecorationHandler for AnvilState<BackendData> {
         // GTK 4 still speaks this legacy protocol rather than xdg-decoration.
         // Offer it the server-side frame by default; it may still request the
         // client-side mode, which request_mode honours.
-        decoration.mode(KdeDecorationMode::Server);
+        //
+        // The panel is the exception: it is frameless by construction, and a
+        // frame for it is a titlebar drawn over the bar and a content area
+        // pushed down by the header's height.
         match self.window_for_surface(surface) {
-            Some(window) => window.set_ssd(true),
+            Some(window) if crate::shell::is_panel_window(&window) => {
+                decoration.mode(KdeDecorationMode::Client);
+                window.set_ssd(false);
+            }
+            Some(window) => {
+                decoration.mode(KdeDecorationMode::Server);
+                window.set_ssd(true);
+            }
             None => {
+                decoration.mode(KdeDecorationMode::Server);
                 self.kde_modes.insert(surface.clone(), true);
             }
         }
@@ -755,11 +766,18 @@ impl<BackendData: Backend> KdeDecorationHandler for AnvilState<BackendData> {
         mode: WEnum<KdeDecorationMode>,
     ) {
         if let WEnum::Value(mode) = mode {
-            decoration.mode(mode);
             let ssd = mode == KdeDecorationMode::Server;
             match self.window_for_surface(surface) {
-                Some(window) => window.set_ssd(ssd),
+                Some(window) if crate::shell::is_panel_window(&window) => {
+                    decoration.mode(KdeDecorationMode::Client);
+                    window.set_ssd(false);
+                }
+                Some(window) => {
+                    decoration.mode(mode);
+                    window.set_ssd(ssd);
+                }
                 None => {
+                    decoration.mode(mode);
                     self.kde_modes.insert(surface.clone(), ssd);
                 }
             }

@@ -460,6 +460,32 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if !is_panel_window(&window) {
             return;
         }
+        let first = window.with_state(|state| {
+            if state.panel_pinned {
+                false
+            } else {
+                state.panel_pinned = true;
+                true
+            }
+        });
+        if first {
+            // It mapped as an ordinary window, because it had no app id yet.
+            // Unmapping and remapping it at its output's origin is what clears
+            // the place it was drawn as a decorated window (and damages it).
+            tracing::info!(
+                size = ?window.geometry().size,
+                "panel window recognised"
+            );
+            self.space.unmap_elem(&window);
+            let origin = self
+                .space
+                .outputs()
+                .next()
+                .and_then(|output| self.space.output_geometry(output))
+                .map(|geometry| geometry.loc)
+                .unwrap_or_default();
+            self.space.map_element(window.clone(), origin, false);
+        }
         window.set_ssd(false);
         window.with_state(|state| {
             // The window mapped as an ordinary one, so it may have an open
