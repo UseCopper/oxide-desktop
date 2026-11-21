@@ -506,9 +506,9 @@ const CHROME_ALPHA: f32 = 0.92;
 /// are the same surface as the bar they line up with, down to the colour — not a
 /// second grey that happens to look close.
 const CHROME_BASE: [f32; 3] = [
-    crate::panel::BAR_PANEL.0 as f32 / 255.0,
-    crate::panel::BAR_PANEL.1 as f32 / 255.0,
-    crate::panel::BAR_PANEL.2 as f32 / 255.0,
+    crate::shell::BAR_PANEL.0 as f32 / 255.0,
+    crate::shell::BAR_PANEL.1 as f32 / 255.0,
+    crate::shell::BAR_PANEL.2 as f32 / 255.0,
 ];
 /// The titlebar and the frame, at the bar's own colour. One colour whether or not the
 /// window is focused: a focused window used to be a step lighter, which made it a
@@ -576,11 +576,6 @@ pub fn content_offset() -> Point<i32, Logical> {
 pub fn fullscreen_content_offset() -> Point<i32, Logical> {
     Point::from((0, HEADER_BAR_HEIGHT))
 }
-
-/// The compositor's close glyph, published so the panel can assert its own copy
-/// of these bytes stays identical.
-#[cfg(test)]
-pub const CLOSE_ICON_FOR_TESTS: [u8; 20] = CLOSE_ICON;
 
 const CLOSE_ICON: [u8; 20] = [
     0x03, 0xFF, 0x87, 0xFF, 0xCE, 0xFD, 0xFC, 0xFC, 0x78, 0xFC, 0x78, 0xFC, 0xFC, 0xFC, 0xCE, 0xFD,
@@ -1918,7 +1913,7 @@ mod tests {
         // The transparency is not. The bar is a strip at the edge of the screen; the chrome
         // is a surface in the middle of the wallpaper, and at the bar's own number it read
         // as part of the desktop rather than as a window.
-        let bar_alpha = crate::panel::BAR_PANEL_ALPHA as f32;
+        let bar_alpha = crate::shell::BAR_PANEL_ALPHA;
         assert!(
             CHROME_ALPHA > bar_alpha,
             "{CHROME_ALPHA} is no more solid than the bar's {bar_alpha}"
@@ -1929,7 +1924,7 @@ mod tests {
         );
         // The grey is the panel's too, not merely a transparency that matches:
         // a window's chrome and the bar are one surface.
-        let (r, g, b) = crate::panel::BAR_PANEL;
+        let (r, g, b) = crate::shell::BAR_PANEL;
         assert_eq!(
             [CHROME_COLOR[0], CHROME_COLOR[1], CHROME_COLOR[2]],
             [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],

@@ -82,9 +82,7 @@ fn main() {
     let backend = arg.as_deref().or_else(|| detect_backend());
 
     match backend {
-        Some("--panel") => {
-            oxide_desktop::panel::run_panel();
-        }
+        Some("--panel") => oxide_desktop::panel_launch::run_panel(),
         #[cfg(feature = "winit")]
         Some("--winit") => {
             tracing::info!("Starting oxide-desktop with winit backend");

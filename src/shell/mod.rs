@@ -173,6 +173,10 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.backend_data.early_import(surface);
+        // A toplevel learns its app id from its first commit, not from the
+        // xdg_toplevel object: this is the first moment the panel can be
+        // recognised for what it is.
+        self.note_panel_appearance(surface);
 
         // A layer surface that is hidden rather than destroyed — the panel's app
         // menu closing itself — commits with no buffer and lives on as a protocol
@@ -375,6 +379,32 @@ impl<BackendData: Backend> WlrLayerShellHandler for AnvilState<BackendData> {
     }
 }
 
+/// The height of the desktop's bar, in logical pixels.
+///
+/// The Qt panel draws its own bar and the compositor reserves this strip for
+/// it; the two numbers are the same contract, written here because the
+/// compositor is what lays windows out around it.
+pub const PANEL_HEIGHT: i32 = 40;
+
+/// The bar's own fill: the same colour the Qt panel's stylesheet uses.
+pub const BAR_PANEL: (u8, u8, u8) = (32, 32, 32);
+pub const BAR_PANEL_ALPHA: f32 = 0.82;
+
+/// Whether this is the desktop's own panel.
+///
+/// The panel is a Qt application like any other client — it draws the bar,
+/// menus, dialogs and notification cards in one window — so the compositor is
+/// what makes it furniture: undecorated, pinned over its output, kept at the
+/// front, never focused by a click, and absent from the task list, the switcher
+/// and the session's list of apps to close. Keyboard focus reaches it only when
+/// the panel asks for it (`grab`), which is how the launcher's search field and
+/// the password prompt get their keys.
+pub(crate) fn is_panel_window(window: &WindowElement) -> bool {
+    window
+        .app_id()
+        .is_some_and(|app_id| app_id.eq_ignore_ascii_case("org.oxide.Panel"))
+}
+
 /// Whether this is the settings utility, which stays a floating window.
 pub(crate) fn is_settings_window(window: &WindowElement) -> bool {
     window.app_id().is_some_and(|app_id| {
@@ -397,6 +427,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// and no site that focuses without this.
     pub fn focus_window(&mut self, window: &WindowElement) {
         self.space.raise_element(window, true);
+        // Focusing a window raises it, and the panel goes above anything that
+        // is focused: it is the desktop's own row at the edge of the screen,
+        // not another window in the pile.
+        self.keep_panel_on_top();
         #[cfg(feature = "xwayland")]
         if let Some(surface) = window.0.x11_surface()
             && let Some(xwm) = self.xwm.as_mut()
@@ -409,6 +443,91 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 Some(window.clone().into()),
                 SERIAL_COUNTER.next_serial(),
             );
+        }
+    }
+
+    /// Apply the panel's rules the first time its app id is visible.
+    ///
+    /// The window mapped as an ordinary one — it had no id yet — so it was
+    /// placed by the ordinary rules, took the keyboard when it arrived, and
+    /// started an open transition. None of that is right for the desktop's own
+    /// bar: it belongs at the output's origin, no application should lose the
+    /// keyboard to it, and it does not arrive, it is simply there.
+    fn note_panel_appearance(&mut self, surface: &WlSurface) {
+        let Some(window) = self.window_for_surface(surface) else {
+            return;
+        };
+        if !is_panel_window(&window) {
+            return;
+        }
+        window.set_ssd(false);
+        window.with_state(|state| {
+            // The window mapped as an ordinary one, so it may have an open
+            // transition in flight — and a transition moves the window while
+            // it plays. The bar does not arrive; it is simply there, and a
+            // half-played animation would leave it drawn somewhere other than
+            // where it is (and where its input region is).
+            state.visibility.open_pending = false;
+            state.visibility.animation = None;
+            state.visibility.minimizing = false;
+            state.visibility.closing = false;
+        });
+        let origin = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+            .map(|geometry| geometry.loc);
+        if let Some(origin) = origin {
+            if self.space.element_location(&window) != Some(origin) {
+                self.space.relocate_element(&window, origin);
+            }
+        }
+        if !self.panel_grab_active {
+            let focused_panel = self
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus())
+                .is_some_and(|focus| {
+                    matches!(
+                        focus,
+                        KeyboardFocusTarget::Window(ref focused) if WindowElement(focused.clone()) == window
+                    )
+                });
+            if focused_panel {
+                let target = self
+                    .space
+                    .elements()
+                    .rev()
+                    .find(|element| !is_panel_window(element))
+                    .cloned();
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    keyboard.set_focus(
+                        self,
+                        target.map(Into::into),
+                        SERIAL_COUNTER.next_serial(),
+                    );
+                }
+            }
+        }
+        self.keep_panel_on_top();
+    }
+
+    /// Put the panel back above every ordinary window.
+    ///
+    /// The panel is a normal toplevel with a normal place in the z-order, so
+    /// anything that raises a window (focus, a new window, a client asking for
+    /// attention) would otherwise cover the bar. This is cheap and idempotent:
+    /// one element, moved to the end only when something is above it.
+    pub fn keep_panel_on_top(&mut self) {
+        let panels: Vec<WindowElement> = self
+            .space
+            .elements()
+            .filter(|window| is_panel_window(window))
+            .cloned()
+            .collect();
+        for panel in panels {
+            self.space.raise_element(&panel, false);
         }
     }
 
@@ -569,7 +688,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // Settings is a small floating utility window. It must never be
         // tiled by an edge gesture or a move: on this compositor that path
         // has been resizing and repositioning it while it is being dragged.
-        if exclude.is_some_and(is_settings_window) {
+        // The panel is not a window at all for this purpose.
+        if exclude.is_some_and(|window| is_settings_window(window) || is_panel_window(window)) {
             return None;
         }
         let output = self.space.output_under(global).next().cloned()?;

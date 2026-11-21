@@ -1,0 +1,12 @@
+#!/bin/sh
+# Start the Qt panel that belongs to this checkout.
+#
+# The compositor starts this through `oxide-desktop --panel`; resolving the
+# virtualenv from this script's own location means a symlink on PATH still
+# finds the checkout it points into.
+set -eu
+HERE=$(dirname "$(readlink -f "$0")")
+ROOT=$(dirname "$HERE")
+PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+exec "$ROOT/.venv/bin/python" -m oxide_panel_qt "$@"

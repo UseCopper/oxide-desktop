@@ -1,0 +1,462 @@
+"""The Qt panel.
+
+One window draws the whole desktop furniture: the bar at the edge of the
+output, the menus and questions that hang from it, the notification cards and
+the password prompt. That is not how layer-shell clients do it, and it is not
+how the old GTK panel did it. It is how this panel works: it is an ordinary
+toplevel that the compositor treats as a panel — pinned to its output, kept at
+the front, never focused by a click — and the window's input region is what
+decides which pixels are the panel's and which belong to the windows behind it.
+Qt's widget mask is that input region on Wayland, so each surface's extent is
+what gets masked while it is up.
+
+Keyboard focus is the one thing a plain toplevel cannot take by itself, so the
+panel asks the compositor for it (`grab`) exactly while a surface that types is
+open, and gives it back afterwards.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import sys
+
+DEBUG = bool(os.environ.get("OXIDE_PANEL_DEBUG"))
+
+
+def debug(message: str) -> None:
+    if DEBUG:
+        print(f"oxide-panel: {message}", file=sys.stderr, flush=True)
+
+from PySide6.QtCore import QFileSystemWatcher, QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QRegion
+from PySide6.QtWidgets import QApplication, QWidget
+
+from . import config, notifications, polkit, sound, theme
+from .bar import Bar, Square
+from .channel import Channel, socket_path
+from .context import ContextMenu
+from .launcher import Launcher
+from .menu import HOVER_GRACE_MS, PreviewMenu
+from .session import SessionDialog
+from .surfaces import ShieldedSurface
+from .switcher import Switcher
+
+HOVER_OPEN_MS = 250
+
+
+class PanelWindow(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("PanelWindow")
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setMouseTracking(True)
+        self.accent = theme.Accent.parse(config.accent_hex())
+        self.panel_position = config.panel_position()
+        self.layout_conf = config.Layout.load()
+        self.windows: list = []
+        self._grab_holders: set[str] = set()
+        self._grab_active = False
+        self._closing_timer = QTimer(self)
+        self._closing_timer.setSingleShot(True)
+        self._closing_timer.setInterval(HOVER_GRACE_MS)
+        self._closing_timer.timeout.connect(self._close_preview_after_grace)
+        self._open_timer = QTimer(self)
+        self._open_timer.setSingleShot(True)
+        self._open_timer.setInterval(HOVER_OPEN_MS)
+        self._open_timer.timeout.connect(self._open_preview_after_dwell)
+        self._dwell_square: Square | None = None
+        self._dragging = False
+
+        debug("panel starting")
+        self.channel = Channel(socket_path())
+        self._build()
+        self.channel.connected.connect(self._connected)
+        self.channel.disconnected.connect(self._disconnected)
+        self.channel.event.connect(self._dispatch)
+
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            screen.geometryChanged.connect(self._screen_changed)
+        self._resize_to_screen()
+        self.show()
+        debug(f"window {self.geometry()} bar {self.bar.geometry()} screen {QApplication.primaryScreen().geometry()}")
+
+    # ------------------------------------------------------------------ build
+
+    def _build(self) -> None:
+        self.bar = Bar(self, self)
+        self.preview = PreviewMenu(self, self)
+        self.context = ContextMenu(self, self)
+        self.launcher = Launcher(self, self)
+        self.session = SessionDialog(self, self)
+        self.switcher = Switcher(self, self)
+        self._surfaces: list[ShieldedSurface] = [
+            self.context,
+            self.launcher,
+            self.session,
+            self.switcher,
+        ]
+
+    def _resize_to_screen(self) -> None:
+        screen = QApplication.primaryScreen()
+        geometry = screen.geometry() if screen is not None else QRect(0, 0, 1280, 720)
+        self.setFixedSize(geometry.size())
+        bar_height = 40
+        if self.panel_position == "bottom":
+            bar_y = geometry.height() - bar_height
+        else:
+            bar_y = 0
+        self.bar.setGeometry(0, bar_y, geometry.width(), bar_height)
+        for surface in self._surfaces:
+            surface.setGeometry(0, 0, geometry.width(), geometry.height())
+        self.preview.setGeometry(self.preview.geometry())
+        self.update_mask()
+
+    def _screen_changed(self, _geometry) -> None:
+        self._resize_to_screen()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        debug(f"window press at {event.position().toPoint()}")
+        super().mousePressEvent(event)
+
+    def window_size(self) -> QSize:
+        return self.size()
+
+    def add_surface(self, surface: ShieldedSurface) -> None:
+        """Register a surface that arrives after the window was built."""
+        if surface in self._surfaces:
+            return
+        self._surfaces.append(surface)
+        surface.setGeometry(0, 0, self.width(), self.height())
+        surface.hide()
+        self.update_mask()
+
+    def bar_rect(self) -> QRect:
+        return self.bar.geometry()
+
+    def square_for(self, key: str | None) -> Square | None:
+        if key is None:
+            return None
+        return self.bar.square_for(key)
+
+    # ------------------------------------------------------------------ mask
+
+    def update_mask(self) -> None:
+        """Tell the compositor which pixels of this window are the panel's.
+
+        The bar is always there. A menu adds its own rectangle. A surface that
+        dims the screen takes the whole output, because a click outside its
+        plate is how it is dismissed. Everything else passes through to the
+        windows underneath, which is what lets a panel be a single window and
+        still not be a wall in front of the desktop.
+        """
+        region = QRegion(self.bar.geometry())
+        if self.preview.is_open():
+            region = region.united(QRegion(self.preview.geometry()))
+        stack = getattr(self, "notification_stack", None)
+        if stack is not None and stack.isVisible():
+            region = region.united(QRegion(stack.geometry()))
+        for surface in self._surfaces + ([self.auth] if getattr(self, "auth", None) else []):
+            if surface.isVisible():
+                region = QRegion(0, 0, self.width(), self.height())
+                break
+        debug(
+            f"mask {region.boundingRect().getRect()} visible="
+            f"{[type(s).__name__ for s in self._surfaces if s.isVisible()]}"
+        )
+        self.setMask(region)
+        self._update_grab()
+
+    def _update_grab(self) -> None:
+        wants = any(
+            surface.isVisible() and surface.wants_keyboard()
+            for surface in self._surfaces
+        )
+        if wants and not self._grab_active:
+            self._grab_active = True
+            self.channel.send("grab\t1")
+        elif not wants and self._grab_active:
+            self._grab_active = False
+            self.channel.send("grab\t0")
+
+    def grab_keyboard(self, on: bool) -> None:
+        self._update_grab()
+
+    # -------------------------------------------------------------- gestures
+
+    def menus_are_open(self) -> bool:
+        return (
+            self.preview.is_open()
+            or self.context.is_open()
+            or self.launcher.is_open()
+            or self.session.is_open()
+        )
+
+    def tooltips_suppressed(self, suppressed: bool) -> None:
+        if not hasattr(self, "bar"):
+            return
+        for square in self.bar._squares.values():  # noqa: SLF001 - one panel
+            square.update_tooltip()
+
+    def square_entered(self, square: Square) -> None:
+        debug(f"entered {square.key} windows={len(square.windows)}")
+        self._closing_timer.stop()
+        if self._dragging or self.context.is_open():
+            return
+        if square is self.bar._launcher:  # noqa: SLF001
+            return
+        self._dwell_square = square
+        self._open_timer.start()
+
+    def square_left(self, square: Square) -> None:
+        if self._dwell_square is square:
+            self._open_timer.stop()
+            self._dwell_square = None
+        if self.preview.is_open():
+            self._closing_timer.start()
+
+    def square_pressed(self, square: Square) -> None:
+        if self.preview.is_open() and self.preview.key != square.key:
+            self.preview.close()
+        self._closing_timer.stop()
+
+    def square_clicked(self, square: Square) -> None:
+        debug(f"clicked {square.key}")
+        if square is self.bar._launcher:  # noqa: SLF001
+            self.launcher.toggle()
+            return
+        if self.context.is_open():
+            self.close_context()
+            return
+        if self.preview.is_open() and self.preview.key == square.key:
+            self.preview.close()
+            return
+        windows = list(square.windows)
+        if not windows:
+            self.channel.send(f"launch\t{square.key}")
+        elif len(windows) == 1:
+            self.channel.send(f"focus\t{windows[0].id}")
+        else:
+            self.open_preview(square)
+
+    def square_context(self, square: Square, at: QPoint) -> None:
+        if self.preview.is_open():
+            self.preview.close(immediate=True)
+        if self.launcher.is_open():
+            self.launcher.close_launcher()
+        if self.context.is_open():
+            self.context.close_now()
+        self.context.open_for(square, self.mapFromGlobal(at))
+
+    def _open_preview_after_dwell(self) -> None:
+        debug("dwell fired")
+        square = self._dwell_square
+        self._dwell_square = None
+        if square is None or self.preview.is_open() and self.preview.key == square.key:
+            return
+        if len(square.windows) < 2:
+            return
+        self.open_preview(square)
+
+    def open_preview(self, square: Square) -> None:
+        debug(f"open_preview {square.key}")
+        if self.context.is_open():
+            return
+        self.preview.open_for(
+            square,
+            list(square.windows),
+            any(window.focused for window in square.windows),
+        )
+
+    def preview_entered(self) -> None:
+        self._closing_timer.stop()
+
+    def preview_left(self) -> None:
+        self._closing_timer.start()
+
+    def preview_clicked(self) -> None:
+        self.preview.close(immediate=True)
+
+    def preview_dismissed(self) -> None:
+        self.preview.close()
+
+    def _close_preview_after_grace(self) -> None:
+        if self.preview.is_open():
+            self.preview.close()
+
+    def close_context(self) -> None:
+        if self.context.is_open():
+            self.context.close_surface()
+
+    def context_open(self) -> bool:
+        return self.context.is_open()
+
+    def drag_started(self, _square: Square) -> None:
+        self._dragging = True
+        self._open_timer.stop()
+        self._closing_timer.stop()
+        if self.preview.is_open():
+            self.preview.close(immediate=True)
+        if self.context.is_open():
+            self.context.close_now()
+
+    def drag_ended(self, _square: Square) -> None:
+        self._dragging = False
+
+    def ask_session(self, what: str, launcher) -> None:
+        if self.preview.is_open():
+            self.preview.close(immediate=True)
+        self.session.ask(what, launcher)
+
+    # ------------------------------------------------------------- compositor
+
+    def _connected(self) -> None:
+        self.channel.send(
+            f"accent\t{self.accent.red / 255:.6f}\t{self.accent.green / 255:.6f}\t{self.accent.blue / 255:.6f}"
+        )
+        # The bar is the strip the desktop's windows must not use.
+        self.channel.send(f"reserve\t{self.bar.height()}")
+
+    def _disconnected(self) -> None:
+        self.windows = []
+        self.bar.sync([])
+        self.preview.close(immediate=True)
+        self.context.close_now()
+        self.switcher.hide_switch()
+
+    def _dispatch(self, event) -> None:
+        kind = event.kind
+        if kind == "snapshot":
+            self._snapshot(event.windows)
+        elif kind == "image":
+            image = event.image
+            if image is None:
+                return
+            from . import images as image_kit
+
+            qimage = image_kit.rgba_image(image.width, image.height, image.pixels)
+            debug(
+                f"image {image.id} {image.width}x{image.height} "
+                f"switcher={any(card.id == image.id for card in self.switcher.cards)}"
+            )
+            if self.switcher.is_shown() and any(
+                card.id == image.id for card in self.switcher.cards
+            ):
+                self.switcher.set_image(image.id, qimage)
+            elif self.preview.is_open():
+                self.preview.set_image(image.id, qimage)
+        elif kind == "menu":
+            self.launcher.toggle()
+        elif kind == "switch":
+            if self.preview.is_open():
+                self.preview.close(immediate=True)
+            self.switcher.show_switch(event)
+            self.switcher.set_titles(self.windows)
+        elif kind == "switch_end":
+            self.switcher.hide_switch()
+        elif kind == "accent":
+            self.set_accent(theme.Accent(*(round(c * 255) for c in event.accent)))
+        elif kind == "closing":
+            self.session.closing(event.ids)
+        elif kind == "refusing":
+            self.session.refusing(event.ids)
+
+    def _snapshot(self, windows) -> None:
+        self.windows = list(windows)
+        self.bar.sync(self.windows)
+        keys = {window.app_id or f"#{window.id}" for window in self.windows}
+        if self.preview.is_open():
+            if self.preview.key in keys:
+                square = self.square_for(self.preview.key)
+                if square is not None:
+                    self.preview.update_windows(square.windows)
+            else:
+                self.preview.close(immediate=True)
+        if self.context.is_open() and self.context._square is not None:  # noqa: SLF001
+            if self.context._square.key not in keys:  # noqa: SLF001
+                self.context.close_now()
+        if self.switcher.is_shown():
+            self.switcher.set_titles(self.windows)
+        if self.session.is_open():
+            self.session.closing(())
+        self.update_mask()
+
+    def set_accent(self, accent: theme.Accent) -> None:
+        self.accent = accent
+        QApplication.instance().setStyleSheet(theme.stylesheet(accent))
+        self.bar.update()
+        self.preview.update()
+        self.switcher.canvas.update()
+
+
+class PanelApplication(QApplication):
+    def __init__(self, argv: list[str]) -> None:
+        super().__init__(argv)
+        self.setApplicationName("Oxide Panel")
+        self.setOrganizationName("Oxide")
+        # What the compositor sees as the window's app_id. This exact string is
+        # what makes the window a panel rather than another window.
+        self.setDesktopFileName("org.oxide.Panel")
+        self.setStyleSheet(theme.stylesheet(theme.Accent.parse(config.accent_hex())))
+        self.window = PanelWindow()
+        self._watch_position()
+        self._glib_timer = QTimer(self)
+        self._glib_timer.setInterval(10)
+        self._glib_timer.timeout.connect(self._pump_glib)
+        self._glib_timer.start()
+        # The session services: notifications, the polkit prompt and sounds.
+        notifications.install(self.window)
+        polkit.install(self.window)
+        sound.start()
+
+    def _watch_position(self) -> None:
+        """Quit when the bar moves to the other edge; the compositor respawns.
+
+        Every surface's geometry is anchored to the edge, so moving live ones
+        would leave the menus measuring against the old one. A restart rebuilds
+        all of it on the new edge, which is also what the GTK panel did.
+        """
+        directory = config.settings_path().parent
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        self._position = self.window.panel_position
+        self._settings_watch = QFileSystemWatcher([str(directory)], self)
+        self._settings_watch.directoryChanged.connect(self._settings_changed)
+
+    def _settings_changed(self, directory: str) -> None:
+        if config.panel_position() != self._position:
+            debug("the panel moved to the other edge; restarting")
+            self.quit()
+            return
+        if directory not in self._settings_watch.directories():
+            self._settings_watch.addPath(directory)
+
+    def _pump_glib(self) -> None:
+        try:
+            from gi.repository import GLib
+        except Exception:  # noqa: BLE001 - no PyGObject, no GLib services
+            return
+        context = GLib.MainContext.default()
+        for _ in range(8):
+            if not context.pending():
+                break
+            context.iteration(False)
+
+
+def main() -> int:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    app = PanelApplication(sys.argv)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

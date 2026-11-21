@@ -1,0 +1,224 @@
+"""Where the panel's own settings live.
+
+Two files, both under ``$XDG_CONFIG_HOME/oxide-desktop`` (or the home config
+directory):
+
+* ``settings.conf`` belongs to the compositor and the settings app. The panel
+  only reads two keys from it: which edge the bar is on, and the accent colour.
+* ``panel.conf`` belongs to the panel: the remembered order of the bar and the
+  apps that were pinned to it. It is written back on every reorder and pin, so
+  a session's layout survives without the compositor knowing anything about it.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PANEL_HEIGHT = 40
+
+# The same accent the compositor falls back to when the desktop has none.
+DEFAULT_ACCENT = "#d8d8d8"
+
+
+def config_dir() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME")
+    root = Path(base) if base else Path.home() / ".config"
+    return root / "oxide-desktop"
+
+
+def settings_path() -> Path:
+    return config_dir() / "settings.conf"
+
+
+def panel_conf_path() -> Path:
+    return config_dir() / "panel.conf"
+
+
+def read_values(path: Path) -> dict[str, str]:
+    """A settings file as key/value pairs; broken lines are skipped."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if separator:
+            values[key.strip()] = value.strip()
+    return values
+
+
+def panel_position() -> str:
+    """``"top"`` or ``"bottom"`` — where the bar and its menus hang."""
+    value = read_values(settings_path()).get("panel-position", "top").lower()
+    return "bottom" if value == "bottom" else "top"
+
+
+def accent_hex() -> str:
+    value = read_values(settings_path()).get("accent", "")
+    if parse_hex(value) is not None:
+        return value if value.startswith("#") else f"#{value}"
+    return DEFAULT_ACCENT
+
+
+def parse_hex(value: str) -> tuple[int, int, int] | None:
+    text = value.strip().lstrip("#")
+    if len(text) != 6:
+        return None
+    try:
+        return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
+    except ValueError:
+        return None
+
+
+def portal_accent() -> str | None:
+    """The desktop's accent from the settings portal, when the file has none.
+
+    Through Gio, like the compositor and the settings app; a machine without the
+    portal simply has no answer here.
+    """
+    try:
+        from gi.repository import Gio, GLib
+    except Exception:  # noqa: BLE001 - no PyGObject is no portal
+        return None
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        reply = bus.call_sync(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "ReadOne",
+            GLib.Variant("(ss)", ("org.freedesktop.appearance", "accent-color")),
+            GLib.VariantType.new("(v)"),
+            Gio.DBusCallFlags.NONE,
+            1000,
+            None,
+        )
+        inner = reply.unpack()[0]
+        red, green, blue = (max(0.0, min(1.0, c)) for c in inner)
+        return f"#{round(red * 255):02x}{round(green * 255):02x}{round(blue * 255):02x}"
+    except Exception:  # noqa: BLE001 - a missing portal is not an error here
+        return None
+
+
+def _encode(value: str) -> str:
+    out: list[str] = []
+    for char in value:
+        if char.isascii() and (char.isalnum() or char in "._-"):
+            out.append(char)
+        else:
+            for byte in char.encode("utf-8"):
+                out.append(f"%{byte:02X}")
+    return "".join(out)
+
+
+def _decode(value: str) -> str:
+    out = bytearray()
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char == "%":
+            pair = value[index + 1 : index + 3]
+            if len(pair) != 2:
+                raise ValueError("short escape")
+            out.append(int(pair, 16))
+            index += 3
+        else:
+            out.extend(char.encode("utf-8"))
+            index += 1
+    return out.decode("utf-8")
+
+
+@dataclass
+class Layout:
+    """The bar's remembered order and its pinned apps."""
+
+    order: list[str] = field(default_factory=list)
+    pinned: set[str] = field(default_factory=set)
+    path: Path = field(default_factory=panel_conf_path)
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "Layout":
+        layout = cls(path=path or panel_conf_path())
+        try:
+            text = layout.path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return layout
+        seen: set[str] = set()
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            verb, _, rest = line.partition(" ")
+            try:
+                value = _decode(rest.strip())
+            except ValueError:
+                continue
+            if not value:
+                continue
+            if verb == "order":
+                if value not in seen:
+                    seen.add(value)
+                    layout.order.append(value)
+            elif verb == "pin":
+                layout.pinned.add(value)
+        return layout
+
+    def save(self) -> None:
+        lines = ["# Written by the panel. Safe to edit."]
+        lines.extend(f"order {_encode(app)}" for app in self.order)
+        lines.extend(f"pin {_encode(app)}" for app in sorted(self.pinned))
+        text = "\n".join(lines) + "\n"
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_name(self.path.name + ".new")
+            temporary.write_text(text, encoding="utf-8")
+            temporary.replace(self.path)
+        except OSError:
+            pass
+
+    def remember(self, app_id: str) -> None:
+        """Put a newly seen app at the end of the order, and keep it there."""
+        if app_id.startswith("#") or app_id in self.order:
+            return
+        self.order.append(app_id)
+        self.save()
+
+    def arrange(self, app_ids: list[str]) -> list[str]:
+        """The bar's order: remembered apps first, new ones after.
+
+        Apps that are no longer installed stay in the file — a package that is
+        reinstalled belongs where the person put it.
+        """
+        known = [app for app in self.order if app in app_ids]
+        fresh = sorted(app for app in app_ids if app not in self.order)
+        if fresh:
+            self.order.extend(fresh)
+            self.save()
+        return known + fresh
+
+    def set_order(self, app_ids: list[str]) -> None:
+        self.order = list(app_ids)
+        self.save()
+
+    def is_pinned(self, app_id: str) -> bool:
+        return app_id in self.pinned
+
+    def toggle_pin(self, app_id: str) -> None:
+        if app_id in self.pinned:
+            self.pinned.discard(app_id)
+        else:
+            self.pinned.add(app_id)
+        self.save()
+
+    def pinned_without_windows(self, running: list[str]) -> list[str]:
+        """Pinned apps that are not open, in the order they have on the bar."""
+        missing = [app for app in self.pinned if app not in running]
+        ordered = [app for app in self.order if app in missing]
+        rest = sorted(app for app in missing if app not in self.order)
+        return ordered + rest

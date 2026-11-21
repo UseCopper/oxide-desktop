@@ -26,8 +26,8 @@ Gio. The `__main__` module adds `../oxide-settings` to `sys.path`.
 - Pointer and keyboard settings are owned by the compositor: they are stored in
   `oxide-desktop/settings.conf` and applied live over `org.oxide.Desktop`.
 
-The panel and notification daemon are still GTK; `qt/panel-spike` is the
-layer-shell feasibility test for moving the panel next.
+The panel, its notification daemon and the polkit prompt are Qt too, in
+`../oxide-panel-qt`.
 
 
 ## Making it the launcher target

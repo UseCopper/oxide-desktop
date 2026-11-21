@@ -20,7 +20,8 @@ session through winit or X11, and handles both server-side and client-side decor
 - Output handling: the best mode a display offers, and a layout that scales with it.
 - XWayland.
 
-**The panel.** A GTK4 layer-shell bar, started by the compositor:
+**The panel.** A Qt (PySide6) bar, started by the compositor, in
+[`oxide-panel-qt/`](oxide-panel-qt/README.md):
 
 - Pinned apps and a task bar, reorderable by dragging a square.
 - An app menu at the left of the bar, or on the Super key: every installed application,
@@ -33,6 +34,8 @@ session through winit or X11, and handles both server-side and client-side decor
 - Pins and bar order survive a restart.
 - Sound effects: notification and XDG `bell` sounds, UPower battery warnings, and USB
   device insert/remove.
+- The session's notifications, the polkit password prompt, and the Alt+Tab cards are
+  drawn by the panel's one window, not by separate layer-shell clients.
 
 **The settings app.** A plain GTK4 system settings window (no libadwaita) in
 `oxide-settings-gui/`, over the Python model and CLI in `oxide-settings/`. It
@@ -42,8 +45,9 @@ for how to run it.
 
 ## Building
 
-Rust 1.85 or newer (the workspace is edition 2024), a C toolchain, `pkg-config`, GTK4 and
-`gtk4-layer-shell`, `libudev`, and the usual EGL/Mesa development packages.
+Rust 1.85 or newer (the workspace is edition 2024), a C toolchain, `pkg-config`, GTK4,
+`libudev`, and the usual EGL/Mesa development packages. The panel itself is Python:
+PySide6 (see `oxide-panel-qt/README.md`).
 
 ```sh
 cargo build --release                    # nested, for development

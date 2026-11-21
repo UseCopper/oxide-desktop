@@ -1,0 +1,278 @@
+"""The application launcher, under the launcher square.
+
+A fixed 360x560 plate: a search field that filters as it is typed, the matching
+applications in a list, and a foot with who is signed in and the two ways out
+of the session. The whole search is a case-insensitive substring — nothing
+cleverer, because the list is short and already in front of you.
+
+The launcher takes the keyboard while it is up: a search field you have to
+click into before typing is a search field that has already been clicked twice.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QEasingCurve, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QIcon, QKeyEvent
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import desktop, images
+from .surfaces import ShieldedSurface
+
+LAUNCHER_WIDTH = 360
+LAUNCHER_HEIGHT = 560
+ICON_SIZE = 18
+LAUNCHER_GAP = 6
+ACTION_ICON = 18
+
+
+class SearchField(QLineEdit):
+    """The launcher's field, deciding its own navigation keys.
+
+    Up and Down belong to the list, Escape and Super take the launcher back,
+    and Return starts what is picked. The field never sees those first.
+    """
+
+    navigate = Signal(int)
+    activated = Signal()
+    taken_back = Signal()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt API
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self.taken_back.emit()
+            return
+        if key in (Qt.Key.Key_Super_L, Qt.Key.Key_Super_R):
+            self.taken_back.emit()
+            return
+        if key == Qt.Key.Key_Down:
+            self.navigate.emit(1)
+            return
+        if key == Qt.Key.Key_Up:
+            self.navigate.emit(-1)
+            return
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.activated.emit()
+            return
+        super().keyPressEvent(event)
+
+
+class Launcher(ShieldedSurface):
+    def __init__(self, panel, parent=None) -> None:
+        super().__init__(panel, parent)
+        self.plate = QFrame(self)
+        self.plate.setObjectName("Launcher")
+        self.plate.setFixedSize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT)
+        self.set_content(self.plate)
+        self._build()
+        self._rows: list[QPushButton] = []
+        self._picked = -1
+        self._filtered: list = []
+        self._launcher = None
+        self._closing = False
+
+    def wants_keyboard(self) -> bool:
+        return True
+
+    def _build(self) -> None:
+        outer = QVBoxLayout(self.plate)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(6)
+
+        self.search = SearchField(self.plate)
+        self.search.setObjectName("LauncherSearch")
+        self.search.setPlaceholderText("Search applications")
+        self.search.textChanged.connect(self._filter)
+        self.search.navigate.connect(self._move)
+        self.search.activated.connect(self._activate_picked)
+        self.search.taken_back.connect(self.close_launcher)
+        outer.addWidget(self.search)
+
+        self.scroll = QScrollArea(self.plate)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.rows_widget = QWidget()
+        self.rows_layout = QVBoxLayout(self.rows_widget)
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setSpacing(2)
+        self.rows_layout.addStretch(1)
+        self.scroll.setWidget(self.rows_widget)
+        outer.addWidget(self.scroll, 1)
+
+        self.empty = QLabel("No applications match", self.plate)
+        self.empty.setObjectName("LauncherEmpty")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.hide()
+        outer.addWidget(self.empty)
+
+        footer = QWidget(self.plate)
+        footer.setObjectName("LauncherFooter")
+        foot = QHBoxLayout(footer)
+        foot.setContentsMargins(2, 8, 2, 0)
+        foot.setSpacing(8)
+        avatar = QLabel(footer)
+        avatar.setFixedSize(24, 24)
+        avatar.setPixmap(images.avatar_pixmap(24))
+        foot.addWidget(avatar, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.user_label = QLabel(self._user_name(), footer)
+        self.user_label.setObjectName("LauncherUser")
+        foot.addWidget(self.user_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        logout = QPushButton(footer)
+        logout.setObjectName("LauncherAction")
+        logout.setIcon(QIcon(images.asset_pixmap("logout.svg", ACTION_ICON)))
+        logout.setIconSize(QSize(ACTION_ICON, ACTION_ICON))
+        logout.setToolTip("Log out")
+        logout.setFlat(True)
+        logout.clicked.connect(lambda: self.panel.ask_session("logout", self))
+        foot.addWidget(logout)
+        power = QPushButton(footer)
+        power.setObjectName("LauncherAction")
+        power.setIcon(QIcon(images.asset_pixmap("power.svg", ACTION_ICON)))
+        power.setIconSize(QSize(ACTION_ICON, ACTION_ICON))
+        power.setToolTip("Shut down")
+        power.setFlat(True)
+        power.clicked.connect(lambda: self.panel.ask_session("shutdown", self))
+        foot.addWidget(power)
+        outer.addWidget(footer)
+
+    @staticmethod
+    def _user_name() -> str:
+        for variable in ("USER", "LOGNAME"):
+            value = os.environ.get(variable)
+            if value:
+                return value
+        return Path.home().name or "user"
+
+    # ------------------------------------------------------------- lifecycle
+
+    def toggle(self) -> None:
+        from .app import debug
+
+        if self.is_open():
+            debug("launcher closing")
+            self.close_launcher()
+        else:
+            debug("launcher opening")
+            self.open_launcher()
+
+    def open_launcher(self) -> None:
+        if self.is_open():
+            return
+        self._closing = False
+        self._rebuild()
+        self.search.clear()
+        self._filter("")
+        self._place()
+        self.show()
+        self.raise_()
+        self.panel.update_mask()
+        self.panel.tooltips_suppressed(True)
+        self.fade_in(180)
+        self.search.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.panel.grab_keyboard(True)
+
+    def close_launcher(self) -> None:
+        if not self.is_open() or self._closing:
+            return
+        self._closing = True
+        self.panel.grab_keyboard(False)
+        self.panel.tooltips_suppressed(False)
+        self._animate_fade(self._effect.opacity(), 0.0, 180, QEasingCurve.Type.InOutQuad)
+        self._animate_slide(
+            0,
+            8 if self.panel.panel_position == "top" else -8,
+            180,
+            QEasingCurve.Type.InCubic,
+        )
+
+    def dismissed(self) -> None:
+        self.close_launcher()
+
+    def _place(self) -> None:
+        bar = self.panel.bar_rect()
+        x = 10
+        if self.panel.panel_position == "bottom":
+            y = bar.top() - LAUNCHER_HEIGHT - LAUNCHER_GAP
+        else:
+            y = bar.bottom() + 1 + LAUNCHER_GAP
+        self.place(QPoint(x, y))
+
+    # ----------------------------------------------------------------- list
+
+    def _rebuild(self) -> None:
+        while self.rows_layout.count():
+            item = self.rows_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._rows = []
+        for app in desktop.apps():
+            button = QPushButton(app.label())
+            button.setObjectName("LauncherRow")
+            button.setFlat(True)
+            button.setIcon(QIcon(images.icon_pixmap(app.icon, ICON_SIZE)))
+            button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+            button.setStyleSheet("text-align: left;")
+            button.setCursor(Qt.CursorShape.ArrowCursor)
+            button.setProperty("app_id", app.id)
+            button.clicked.connect(
+                lambda _checked=False, key=app.id: self._launch(key)
+            )
+            self.rows_layout.addWidget(button)
+            self._rows.append(button)
+        self.rows_layout.addStretch(1)
+        self._filtered = list(self._rows)
+
+    def _filter(self, text: str) -> None:
+        needle = text.strip().casefold()
+        self._filtered = []
+        for button in self._rows:
+            app_id = button.property("app_id") or ""
+            label = desktop.label(app_id)
+            visible = not needle or needle in label.casefold()
+            button.setVisible(visible)
+            if visible:
+                self._filtered.append(button)
+        self.empty.setVisible(not self._filtered)
+        self.scroll.setVisible(bool(self._filtered))
+        if self._filtered:
+            self._pick(0)
+        else:
+            self._picked = -1
+
+    def _pick(self, index: int) -> None:
+        index = max(0, min(index, len(self._filtered) - 1))
+        for position, button in enumerate(self._filtered):
+            picked = position == index
+            if button.property("picked") != picked:
+                button.setProperty("picked", picked)
+                button.style().unpolish(button)
+                button.style().polish(button)
+        self._picked = index
+        self.scroll.ensureWidgetVisible(self._filtered[index], 0, 40)
+
+    def _move(self, step: int) -> None:
+        if self._filtered:
+            self._pick((self._picked + step) % len(self._filtered))
+
+    def _activate_picked(self) -> None:
+        if 0 <= self._picked < len(self._filtered):
+            self._launch(self._filtered[self._picked].property("app_id"))
+
+    def _launch(self, app_id: str) -> None:
+        if not app_id:
+            return
+        self.panel.channel.send(f"launch\t{app_id}")
+        self.close_launcher()
+

@@ -1,0 +1,155 @@
+"""Pictures: window previews from the compositor, app icons, and the avatar.
+
+Previews arrive as raw RGBA bytes and must become a QImage without a copy per
+frame beyond the one that owns the buffer. Icons come from the freedesktop icon
+theme when their entry names one, and from a file when it names a path. The
+small glyphs the panel draws itself (pin, apps, person, log out, power) are SVG
+assets compiled into the old panel; they are read from ``assets/`` here.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QIcon, QImage, QPainter, QPainterPath, QPixmap
+
+from . import desktop
+
+_ASSETS = Path(__file__).resolve().parent.parent.parent / "assets"
+
+
+def rgba_image(width: int, height: int, pixels: bytes) -> QImage:
+    """A window preview as an image the painter can draw.
+
+    The bytes are RGBA, must stay RGBA, and QImage would otherwise share a
+    buffer the socket is about to reuse.
+    """
+    image = QImage(pixels, width, height, width * 4, QImage.Format.Format_RGBA8888)
+    return image.copy()
+
+
+def icon_pixmap(icon: str, size: int) -> QPixmap:
+    """An app icon at `size`, from a file path or the icon theme."""
+    if icon:
+        candidate = Path(icon)
+        if candidate.is_absolute() and candidate.is_file():
+            pixmap = QPixmap(str(candidate))
+            if not pixmap.isNull():
+                return _scaled(pixmap, size)
+        theme = QIcon.fromTheme(icon)
+        if not theme.isNull():
+            return _scaled(theme.pixmap(size, size), size)
+        # Reverse-DNS ids are common: org.gnome.Nautilus may install an icon
+        # called nautilus.
+        if "." in icon:
+            short = icon.rsplit(".", 1)[-1]
+            theme = QIcon.fromTheme(short)
+            if not theme.isNull():
+                return _scaled(theme.pixmap(size, size), size)
+    fallback = QIcon.fromTheme(desktop.FALLBACK_ICON)
+    if not fallback.isNull():
+        return _scaled(fallback.pixmap(size, size), size)
+    return _placeholder(size)
+
+
+def _scaled(pixmap: QPixmap, size: int) -> QPixmap:
+    if pixmap.isNull():
+        return pixmap
+    return pixmap.scaled(
+        size,
+        size,
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+
+
+def _placeholder(size: int) -> QPixmap:
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(Qt.GlobalColor.gray)
+    margin = size * 0.2
+    painter.drawRoundedRect(
+        QRectF(margin, margin, size - 2 * margin, size - 2 * margin), 3, 3
+    )
+    painter.end()
+    return pixmap
+
+
+def asset_pixmap(name: str, size: int) -> QPixmap:
+    """One of the panel's own glyphs, at `size`."""
+    path = _ASSETS / name
+    if path.suffix == ".svg" and path.is_file():
+        from PySide6.QtSvg import QSvgRenderer
+
+        renderer = QSvgRenderer(str(path))
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        renderer.render(painter)
+        painter.end()
+        return pixmap
+    if path.is_file():
+        return _scaled(QPixmap(str(path)), size)
+    return _placeholder(size)
+
+
+def avatar_pixmap(size: int = 24) -> QPixmap:
+    """The user's face, cropped to a circle; a stand-in when there is none."""
+    path = _face_path()
+    if path is not None:
+        image = QImage(str(path))
+        if not image.isNull():
+            return _circle(_cover(image, size), size)
+    return _circle(asset_pixmap("person.svg", size), size)
+
+
+def _face_path() -> Path | None:
+    base = os.environ.get("XDG_CONFIG_HOME")
+    config = Path(base) if base else Path.home() / ".config"
+    data = os.environ.get("XDG_DATA_HOME")
+    share = Path(data) if data else Path.home() / ".local" / "share"
+    for name in ("face.png", "face.jpg", "face.jpeg", "face.webp"):
+        candidate = config / "oxide-desktop" / name
+        if candidate.is_file():
+            return candidate
+    home = Path.home() / ".face"
+    if home.is_file():
+        return home
+    accounts = share / "accounts" / "user" / "face"
+    if accounts.is_file():
+        return accounts
+    return None
+
+
+def _cover(image: QImage, size: int) -> QPixmap:
+    """Centre-crop to a square, then scale: a face is not squeezed to fit."""
+    side = min(image.width(), image.height())
+    x = (image.width() - side) // 2
+    y = (image.height() - side) // 2
+    square = image.copy(x, y, side, side)
+    scaled = square.scaled(
+        size,
+        size,
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    return QPixmap.fromImage(scaled)
+
+
+def _circle(pixmap: QPixmap, size: int) -> QPixmap:
+    result = QPixmap(size, size)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addEllipse(0, 0, size, size)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, pixmap)
+    painter.end()
+    return result

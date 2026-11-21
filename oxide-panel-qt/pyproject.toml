@@ -1,0 +1,10 @@
+[project]
+name = "oxide-panel-qt"
+version = "0.1.0"
+description = "The Oxide desktop panel, in Qt (PySide6)"
+requires-python = ">=3.12"
+dependencies = ["PySide6"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"

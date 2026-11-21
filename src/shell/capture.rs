@@ -475,6 +475,7 @@ where
     // one is what stretches the thumbnail off-centre.
     let source = capture_source(window);
     if source.size.w <= 0 || source.size.h <= 0 {
+        tracing::debug!(?source, "thumbnail: no source region");
         return None;
     }
     let content = Size::<i32, Buffer>::from((source.size.w, source.size.h));

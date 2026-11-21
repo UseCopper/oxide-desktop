@@ -38,7 +38,6 @@ libc = "0.2"
 puffin = { version = "0.3", optional = true }
 tracy-client = { version = "0.19", optional = true }
 gtk4 = { version = "0.11" }
-gtk4-layer-shell = { version = "0.8", features = ["v1_3"] }
 
 [dependencies.smithay]
 git = "https://github.com/Smithay/smithay"

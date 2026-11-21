@@ -378,6 +378,13 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// remembered per tick: a window can be queued on one tick and come up for
     /// service several ticks later.
     pub panel_preview_sizes: std::collections::HashMap<u64, (i32, i32)>,
+    /// The keyboard focus to hand back when the panel lets go of the keyboard.
+    ///
+    /// The panel takes the keys for the launcher's search field and for its
+    /// questions; what was focused before is where they go when it is done.
+    pub panel_focus_restore: Option<crate::focus::KeyboardFocusTarget>,
+    /// Whether the panel has asked for the keyboard and has not given it back.
+    pub panel_grab_active: bool,
 }
 
 #[derive(Debug)]
@@ -1139,6 +1146,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             panel_preview_queued: std::collections::HashSet::new(),
             panel_cached_previews: std::collections::HashMap::new(),
             panel_preview_sizes: std::collections::HashMap::new(),
+            panel_focus_restore: None,
+            panel_grab_active: false,
         };
 
         crate::panel_ipc::spawn_panel(&mut state);

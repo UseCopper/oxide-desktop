@@ -18,16 +18,12 @@ pub mod input_handler;
 #[cfg(all(feature = "libei", feature = "udev"))]
 pub mod libei;
 pub mod output;
-pub mod panel;
-pub mod notifications;
-pub mod panel_conf;
 pub mod panel_ipc;
-pub mod polkit;
+pub mod panel_launch;
 pub mod panel_proto;
 pub mod render;
 pub mod settings;
 pub mod shell;
-pub mod sound;
 pub mod state;
 pub mod text;
 #[cfg(feature = "udev")]

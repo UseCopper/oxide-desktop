@@ -134,6 +134,24 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         // of a xdg_surface has to be sent during the commit if
         // the surface is not already configured
         let window = WindowElement(Window::new_wayland_window(surface.clone()));
+        tracing::debug!(app_id = ?window.app_id(), "new toplevel");
+        if super::is_panel_window(&window) {
+            // The panel is the desktop's furniture, not a window that was
+            // opened: no open animation, no decoration, no keyboard, and its
+            // place is the top-left of the output it covers. The client picks a
+            // size (the output's) and the compositor pins it there.
+            window.set_ssd(false);
+            let location = self
+                .space
+                .outputs()
+                .next()
+                .and_then(|output| self.space.output_geometry(output))
+                .map(|geometry| geometry.loc)
+                .unwrap_or_default();
+            self.space.map_element(window.clone(), location, false);
+            self.keep_panel_on_top();
+            return;
+        }
         window.begin_open();
         if let Some(ssd) = self.kde_modes.remove(surface.wl_surface()) {
             window.set_ssd(ssd);
@@ -180,6 +198,19 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.kde_modes.remove(surface.wl_surface());
+        // The panel is not a window that closes: it unmaps, and the bar is gone
+        // rather than fading out over whatever is behind it.
+        let panel = self
+            .space
+            .elements()
+            .find(|window| window.wl_surface().is_some_and(|wl| &*wl == surface.wl_surface()))
+            .cloned();
+        if let Some(window) = panel {
+            if super::is_panel_window(&window) {
+                self.space.unmap_elem(&window);
+                return;
+            }
+        }
         // The client is gone (or closing itself); play its close transition from
         // the cached frame.
         let window = self
@@ -406,7 +437,11 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
                     .decoration_mode
                     .map(|mode| mode == Mode::ServerSide);
                 if let Some(is_ssd) = decoration_is_ssd {
-                    window.set_ssd(is_ssd);
+                    // The panel negotiates a decoration like any Qt window,
+                    // and never gets one.
+                    if !super::is_panel_window(window) {
+                        window.set_ssd(is_ssd);
+                    }
                 }
 
                 // A fullscreen configure may have been sent before the client's
@@ -508,7 +543,7 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
 fn minimize_point(output_size: Size<i32, Logical>) -> Point<f64, Logical> {
     Point::from((
         output_size.w as f64 / 2.0,
-        crate::panel::PANEL_HEIGHT as f64 / 2.0,
+        crate::shell::PANEL_HEIGHT as f64 / 2.0,
     ))
 }
 
@@ -1503,12 +1538,12 @@ mod tests {
         // coordinates the renderer uses, not the window's own center.
         let target = minimize_point(Size::from((1920, 1080)));
         assert_eq!(target.x, 960.0);
-        assert_eq!(target.y, crate::panel::PANEL_HEIGHT as f64 / 2.0);
+        assert_eq!(target.y, crate::shell::PANEL_HEIGHT as f64 / 2.0);
 
         // A taller output keeps the target on the panel, not halfway down.
         let target = minimize_point(Size::from((1280, 800)));
         assert_eq!(target.x, 640.0);
-        assert_eq!(target.y, crate::panel::PANEL_HEIGHT as f64 / 2.0);
+        assert_eq!(target.y, crate::shell::PANEL_HEIGHT as f64 / 2.0);
     }
 
     #[test]

@@ -198,7 +198,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     .space
                     .elements()
                     .rev()
-                    .filter(|window| !window.is_ghosting())
+                    .filter(|window| !window.is_ghosting() && !crate::shell::is_panel_window(window))
                     .cloned()
                     .collect();
                 // Minimized windows are open too; they are just not in the
@@ -761,6 +761,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
 
             if let Some((window, _)) = self.space.element_under(location).map(|(w, p)| (w.clone(), p)) {
+                // A press on the panel is a press on the taskbar: it does not
+                // move the keyboard's attention off the window you were typing
+                // in. (When the panel wants the keyboard it asks for it, and
+                // keeps it until it lets go.)
+                if crate::shell::is_panel_window(&window) {
+                    return;
+                }
                 self.space.raise_element(&window, true);
                 #[cfg(feature = "xwayland")]
                 if let Some(surface) = window.0.x11_surface()
@@ -818,7 +825,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // output but is not a surface; without this, a click on a monitor with
         // no panel on it went to the window the dim was hiding.
         if self.dim.active(Instant::now()) {
-            return layers
+            let layer_hit = layers
                 .layer_under(WlrLayer::Overlay, pos - output_geo.loc.to_f64())
                 .or_else(|| layers.layer_under(WlrLayer::Top, pos - output_geo.loc.to_f64()))
                 .and_then(|layer| {
@@ -834,8 +841,24 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                                 loc + layer_loc + output_geo.loc,
                             )
                         })
-                })
-                .map(|(surface, loc)| (surface, loc.to_f64()));
+                });
+            if let Some((surface, loc)) = layer_hit {
+                return Some((surface, loc.to_f64()));
+            }
+            // The panel is no longer a layer-shell client: its question is
+            // drawn in the panel's own window, which is an ordinary toplevel.
+            // It is as reachable through the dim as the layer surface it
+            // replaced; every other window stays untouchable.
+            let panel_hit = self
+                .space
+                .element_under(pos)
+                .filter(|(window, _)| crate::shell::is_panel_window(window))
+                .and_then(|(window, location)| {
+                    window
+                        .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+                        .map(|(surface, surface_loc)| (surface, surface_loc + location))
+                });
+            return panel_hit.map(|(surface, loc)| (surface, loc.to_f64()));
         }
 
         // The order here is the contract with the panel: a fullscreen window, then the

@@ -19,8 +19,27 @@ use super::{
     xdg::{fullscreen_content_size, maximize_content_size, undecorated_content_size},
 };
 
+/// How much of the top (or bottom) edge the desktop's own panel keeps for
+/// itself.
+///
+/// The Qt panel is an ordinary toplevel that the compositor treats as a panel,
+/// so its strip is not a layer-shell exclusive zone; it registers the height
+/// over the panel IPC instead. Kept in a process-wide value because every
+/// work-area calculation should agree about it: there is one panel and it is
+/// on one edge.
+static PANEL_RESERVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub fn set_panel_reserve(height: i32) {
+    PANEL_RESERVE.store(height.max(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn panel_reserve() -> i32 {
+    PANEL_RESERVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The area of an output that floating windows are laid out within, i.e. its
-/// geometry minus any layer-shell exclusive zones (panels, docks, ...).
+/// geometry minus any layer-shell exclusive zones (panels, docks, ...) and the
+/// strip the desktop's own panel reserved.
 pub fn output_work_area(space: &Space<WindowElement>, output: &Output) -> Option<Rectangle<i32, Logical>> {
     let geo = space.output_geometry(output)?;
     // Refresh the exclusive zones: a layer surface may have changed its
@@ -28,7 +47,22 @@ pub fn output_work_area(space: &Space<WindowElement>, output: &Output) -> Option
     let mut map = layer_map_for_output(output);
     map.arrange();
     let zone = map.non_exclusive_zone();
-    let area = Rectangle::new(geo.loc + zone.loc, zone.size);
+    let mut area = Rectangle::new(geo.loc + zone.loc, zone.size);
+    // The panel's strip comes off whichever edge it is anchored to. A reserve
+    // taller than the output would be a bug, not a layout: clamp it so the work
+    // area never inverts.
+    let reserve = panel_reserve().min(area.size.h.saturating_sub(1));
+    if reserve > 0 {
+        match crate::settings::panel_position() {
+            crate::settings::PanelPosition::Top => {
+                area.loc.y += reserve;
+                area.size.h -= reserve;
+            }
+            crate::settings::PanelPosition::Bottom => {
+                area.size.h -= reserve;
+            }
+        }
+    }
     (area.size.w > 0 && area.size.h > 0).then_some(area)
 }
 

@@ -1,6 +1,6 @@
 //! Compositor side of the panel IPC.
 //!
-//! The panel is a separate GTK process and cannot read the compositor's window list
+//! The panel is a separate Qt process and cannot read the compositor's window list
 //! directly, so the two talk over a Unix socket speaking [`crate::panel_proto`] — the
 //! length-prefixed framing defined there, which both halves of this connection share.
 //!
@@ -23,6 +23,8 @@ use std::{
 };
 
 use tracing::{debug, info, warn};
+
+use smithay::utils::IsAlive;
 
 use crate::{
     focus::KeyboardFocusTarget,
@@ -160,6 +162,14 @@ pub enum PanelMessage {
     Dim(bool),
     /// Take the request back.
     Cancel,
+    /// Reserve this many pixels at the panel's edge as its strip.
+    ///
+    /// The Qt panel is an ordinary toplevel the compositor treats as a panel,
+    /// so it is not a layer-shell exclusive zone and has to say how much room
+    /// the bar keeps. Sent on every connect; 0 gives the room back.
+    Reserve(i32),
+    /// Give the panel the keyboard (true) or hand it back (false).
+    Grab(bool),
 }
 
 /// A window preview on its way to the panel.
@@ -279,7 +289,7 @@ impl PanelIpc {
         match Command::new(&self.exe)
             .arg("--panel")
             .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env("GDK_BACKEND", "wayland")
+            .env("QT_QPA_PLATFORM", "wayland")
             .env("OXIDE_PANEL_SOCKET", &path)
             .stdin(Stdio::null())
             .spawn()
@@ -580,6 +590,15 @@ fn parse_frame(frame: &[u8]) -> Incoming {
             _ => Incoming::Ignored,
         },
         Some("cancel") => Incoming::Message(PanelMessage::Cancel),
+        Some("reserve") => match one_number(&fields) {
+            Some(height) => Incoming::Message(PanelMessage::Reserve(height.min(4096) as i32)),
+            None => Incoming::Ignored,
+        },
+        Some("grab") => match fields.as_slice() {
+            [_, on] if on == "1" => Incoming::Message(PanelMessage::Grab(true)),
+            [_, on] if on == "0" => Incoming::Message(PanelMessage::Grab(false)),
+            _ => Incoming::Ignored,
+        },
         Some("accent") => match parse_accent(&fields) {
             Some(rgb) => Incoming::Message(PanelMessage::Accent(rgb)),
             None => Incoming::Ignored,
@@ -770,6 +789,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     self.pending_session_end = None;
                 }
                 PanelMessage::Accent(rgb) => crate::shell::set_preview_color(rgb),
+                PanelMessage::Reserve(height) => crate::shell::set_panel_reserve(height),
+                PanelMessage::Grab(on) => self.panel_grab(on),
                 PanelMessage::Preview {
                     id,
                     max_width,
@@ -1025,6 +1046,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             .cloned()
             .chain(self.minimized.iter().map(|(window, _)| window.clone()))
             .filter(|window| !window.is_ghosting())
+            .filter(|window| !crate::shell::is_panel_window(window))
             .collect();
         for window in open {
             let Some(id) = window.with_state(|state| state.panel_id) else {
@@ -1198,6 +1220,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let mut windows: Vec<(WindowElement, bool)> = self
             .space
             .elements()
+            // The panel is not something the panel lists: it is the bar those
+            // entries are drawn on.
+            .filter(|window| !crate::shell::is_panel_window(window))
             .cloned()
             .map(|window| {
                 // A window shrinking into the panel is already minimized to
@@ -1206,7 +1231,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 (window, minimizing)
             })
             .collect();
-        windows.extend(self.minimized.iter().map(|(window, _)| (window.clone(), true)));
+        windows.extend(
+            self.minimized
+                .iter()
+                .filter(|(window, _)| !crate::shell::is_panel_window(window))
+                .map(|(window, _)| (window.clone(), true)),
+        );
 
         // Highlight whatever actually has keyboard focus, not the newest window.
         let focused = self
@@ -1247,6 +1277,44 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             count += 1;
         }
         format!("list\t{count}{entries}")
+    }
+
+    /// Take the keyboard for the panel, or hand it back.
+    ///
+    /// The panel is one window that draws the bar, the launcher and the
+    /// questions; the bar must not steal the keys, but a search field and a
+    /// password field are useless without them. The panel says when, and what
+    /// had the keyboard before gets it back.
+    fn panel_grab(&mut self, on: bool) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        self.panel_grab_active = on;
+        if on {
+            let panel = self
+                .space
+                .elements()
+                .find(|window| crate::shell::is_panel_window(window))
+                .cloned();
+            if self.panel_focus_restore.is_none() {
+                let current = keyboard.current_focus();
+                if matches!(current, Some(KeyboardFocusTarget::Window(_))) {
+                    self.panel_focus_restore = current;
+                }
+            }
+            if let Some(panel) = panel {
+                self.keep_panel_on_top();
+                keyboard.set_focus(
+                    self,
+                    Some(panel.into()),
+                    smithay::utils::SERIAL_COUNTER.next_serial(),
+                );
+            }
+        } else {
+            let restore = self.panel_focus_restore.take();
+            let target = restore.filter(|focus| focus.alive());
+            keyboard.set_focus(self, target, smithay::utils::SERIAL_COUNTER.next_serial());
+        }
     }
 
     /// Focus and raise the window the panel asked for.
