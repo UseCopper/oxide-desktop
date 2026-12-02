@@ -1583,24 +1583,26 @@ impl WindowElement {
 
     /// The content size that should be displayed.
     ///
-    /// During an interactive resize this is the size the hand is asking for,
-    /// applied immediately: waiting for the client's commit made the frame lag
-    /// behind the pointer and settle a step behind the release. The client
-    /// buffer catches up on its own commits.
+    /// During an interactive resize this is the snapshot captured by the last
+    /// commit that produced the displayed buffer, never the requested size. The
+    /// pointer only drives configure requests; it can never advance what is
+    /// drawn. This keeps the SSD frame and the client buffer as one visual
+    /// state.
     pub fn resize_content_size(&self) -> Size<i32, Logical> {
         // A ghost has no live surface to query.
         if let Some(size) = self.ghost_size() {
             return size;
         }
-        if let Some(size) = self.resize_intended_size() {
+        if let Some(size) = self.resize_committed_size() {
             return size;
         }
         self.committed_content_size()
     }
 
-    fn resize_intended_size(&self) -> Option<Size<i32, Logical>> {
-        // Only Wayland toplevels carry the resize state. X11 has no such hook,
-        // so keep using its live surface extent.
+    fn resize_committed_size(&self) -> Option<Size<i32, Logical>> {
+        // Only Wayland toplevels commit through `handle_toplevel_commit`, where
+        // the snapshot is captured. X11 has no such hook, so keep using its live
+        // surface extent.
         #[cfg(feature = "xwayland")]
         if matches!(self.0.underlying_surface(), WindowSurface::X11(_)) {
             return None;
@@ -1612,7 +1614,7 @@ impl WindowElement {
             match &data.resize_state {
                 ResizeState::Resizing(resize)
                 | ResizeState::WaitingForFinalAck(resize, _)
-                | ResizeState::WaitingForCommit(resize) => Some(resize.last_window_size),
+                | ResizeState::WaitingForCommit(resize) => Some(resize.committed_size),
                 ResizeState::NotResizing => None,
             }
         })

@@ -17,7 +17,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, QRect, Qt, QTimer
+from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -29,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import desktop, easings, images, sound
+from . import desktop, images, sound
 from .animation import Animate
 
 NAME = "org.freedesktop.Notifications"
@@ -284,10 +285,14 @@ class NotificationServer:
     ) -> int:
         from gi.repository import GLib
 
+        # A replacement takes over the id it replaces, exactly as the old panel
+        # did; a client that remembers the id it was given can still close it.
         if replaces_id and replaces_id in self.active:
             self._forget(replaces_id)
-        identifier = self.next_id
-        self.next_id = identifier + 1 if identifier != 0xFFFFFFFF else 1
+            identifier = replaces_id
+        else:
+            identifier = self.next_id
+            self.next_id = identifier + 1 if identifier != 0xFFFFFFFF else 1
 
         urgency = 1
         if "urgency" in hints:
@@ -321,17 +326,14 @@ class NotificationServer:
             chime = "Bell" if _string(hints.get("sound-name")) == "bell" else "Notify"
             sound.play(chime)
 
+        # A stack is a glance, not a history: the oldest goes. `close` removes
+        # it from `active` immediately, so this loop cannot walk a card that is
+        # still fading and close everything behind it.
         while len(self.active) > MAX_VISIBLE:
-            oldest = max(self.active.values(), key=lambda item: item.id, default=None)
-            # The list is newest-first, so the oldest is the last one that is
-            # not already on its way out.
-            ordered = [item for item in self.active.values() if not item.closing]
-            if not ordered:
-                break
-            victim = ordered[-1]
-            self.close(victim.id, 4)
+            oldest = next(iter(self.active.values()), None)
             if oldest is None:
                 break
+            self.close(oldest.id, 4)
         return identifier
 
     def _build_card(
@@ -369,7 +371,8 @@ class NotificationServer:
         close = QPushButton(header)
         close.setObjectName("NotificationClose")
         close.setFlat(True)
-        close.setText("\u2715")
+        close.setIcon(QIcon(images.asset_pixmap("close.svg", 12)))
+        close.setIconSize(QSize(12, 12))
         close.setToolTip("Dismiss")
         close.clicked.connect(lambda: self.close(card.id, 2))
         top.addWidget(close)
@@ -476,7 +479,7 @@ class NotificationServer:
         Animate(
             self.stack.window.driver,
             FADE_MS,
-            easings.ease_in_out,
+            lambda value: value,
             effect.setOpacity,
             on_done=lambda: frame.setGraphicsEffect(None),
         )
@@ -484,7 +487,10 @@ class NotificationServer:
     def close(self, identifier: int, reason: int) -> None:
         from gi.repository import GLib
 
-        card = self.active.get(identifier)
+        # Take it out of `active` now, not when the fade ends: the count is what
+        # decides which cards are too many, and a card already leaving must not
+        # keep making the next one look like the oldest.
+        card = self.active.pop(identifier, None)
         if card is None or card.closing:
             return
         card.closing = True
@@ -501,9 +507,9 @@ class NotificationServer:
         Animate(
             self.stack.window.driver,
             FADE_MS,
-            easings.ease_in_out,
+            lambda value: value,
             lambda value: effect.setOpacity(start * (1.0 - value)),
-            on_done=lambda: self._forget(identifier),
+            on_done=lambda: self.stack.remove(card.frame),
         )
 
     def _forget(self, identifier: int) -> None:
@@ -576,13 +582,18 @@ def install(window) -> NotificationStack | None:
     except Exception:  # noqa: BLE001
         return None
     try:
+        from gi.repository import GLib
+
+        # GetNameOwner takes the name it is asked about. Without the argument
+        # the call always failed, so a session that already had a notification
+        # daemon looked like a free name and the panel registered anyway.
         reply = connection.call_sync(
             "org.freedesktop.DBus",
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",
             "GetNameOwner",
-            None,
-            None,
+            GLib.Variant("(s)", (NAME,)),
+            GLib.VariantType.new("(s)"),
             Gio.DBusCallFlags.NONE,
             500,
             None,

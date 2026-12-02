@@ -37,17 +37,17 @@ session through winit or X11, and handles both server-side and client-side decor
 - The session's notifications, the polkit password prompt, and the Alt+Tab cards are
   drawn by the panel's one window, not by separate layer-shell clients.
 
-**The settings app.** A plain GTK4 system settings window (no libadwaita) in
-`oxide-settings-gui/`, over the Python model and CLI in `oxide-settings/`. It
+**The settings app.** A PySide6 system settings window in
+`oxide-settings-qt/`, over the Python model and CLI in `oxide-settings/`. It
 covers appearance, Wi-Fi, Ethernet, Bluetooth, local accounts, graphics drivers
-and system information. See [`oxide-settings-gui/README.md`](oxide-settings-gui/README.md)
+and system information. See [`oxide-settings-qt/README.md`](oxide-settings-qt/README.md)
 for how to run it.
 
 ## Building
 
 Rust 1.85 or newer (the workspace is edition 2024), a C toolchain, `pkg-config`, GTK4,
-`libudev`, and the usual EGL/Mesa development packages. The panel itself is Python:
-PySide6 (see `oxide-panel-qt/README.md`).
+`libudev`, and the usual EGL/Mesa development packages. The panel and settings app
+are Python: PySide6 (see `oxide-panel-qt/README.md` and `oxide-settings-qt/README.md`).
 
 ```sh
 cargo build --release                    # nested, for development

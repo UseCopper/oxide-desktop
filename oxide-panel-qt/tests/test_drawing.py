@@ -1,6 +1,9 @@
 """The arithmetic the panel draws with: curves, cards, and the close glyph."""
 
 import unittest
+from pathlib import Path
+
+from PySide6.QtCore import QRect
 
 from oxide_panel_qt import easings, menu, switcher
 
@@ -26,16 +29,15 @@ class Curves(unittest.TestCase):
 
 
 class Glyph(unittest.TestCase):
-    def test_the_close_glyph_is_the_compositor_s_x(self):
-        # Ten pixels across, symmetric, and not empty: a short or shifted copy
-        # would still draw something, so the shape is what is checked.
-        pixels = menu.CLOSE_PIXELS
-        self.assertGreater(len(pixels), 20)
-        for x, y in pixels:
-            self.assertTrue(0 <= x < menu.CLOSE_SIZE)
-            self.assertTrue(0 <= y < menu.CLOSE_SIZE)
-        rows = {y for _, y in pixels}
-        self.assertEqual(len(rows), menu.CLOSE_SIZE)
+    def test_the_close_glyph_is_the_material_asset(self):
+        # The panel's own glyphs are Material Symbols; the close square uses
+        # the same set rather than the compositor's pixel XBM.
+        path = Path(menu.__file__).resolve().parent.parent.parent / "assets" / "close.svg"
+        self.assertTrue(path.is_file())
+        text = path.read_text(encoding="utf-8")
+        self.assertIn('viewBox="0 0 24 24"', text)
+        self.assertIn("Material Symbols", text)
+        self.assertEqual(menu.CLOSE_SIZE, 12)
 
 
 class Cards(unittest.TestCase):
@@ -113,6 +115,43 @@ class Clock(unittest.TestCase):
         self.assertAlmostEqual(value, 1.0)
         self.assertTrue(done)
         self.assertAlmostEqual(animation.phase_value(easings.ease_out, 0.0)[0], 0.0)
+
+
+class ClosingRow(unittest.TestCase):
+    def test_neighbours_slide_from_the_old_row_to_the_new_one(self):
+        old_cells = [
+            QRect(6, 0, 120, 100),
+            QRect(132, 0, 120, 100),
+            QRect(258, 0, 120, 100),
+        ]
+        new_cells = [QRect(6, 0, 120, 100), QRect(132, 0, 120, 100)]
+        positions = menu.closing_card_positions(
+            [1, 2, 3], old_cells, 100, [1, 3], new_cells, 130
+        )
+        # Screen space: the surface starts where it is and ends re-centred.
+        self.assertEqual(positions[1], (106, 136))
+        self.assertEqual(positions[3], (358, 262))
+        self.assertNotIn(2, positions)
+
+    def test_a_card_before_the_gap_keeps_its_place_on_screen(self):
+        old_cells = [QRect(6, 0, 120, 100), QRect(132, 0, 120, 100)]
+        new_cells = [QRect(6, 0, 120, 100)]
+        positions = menu.closing_card_positions(
+            [1, 2], old_cells, 100, [1], new_cells, 130
+        )
+        # The surface moves right by 30 and so does the card, so its offset
+        # inside the menu is unchanged for the whole slide.
+        start, end = positions[1]
+        self.assertEqual(start - 100, end - 130)
+
+    def test_a_surface_that_does_not_move_still_closes_the_gap(self):
+        old_cells = [QRect(6, 0, 120, 100), QRect(132, 0, 120, 100)]
+        new_cells = [QRect(6, 0, 120, 100)]
+        positions = menu.closing_card_positions(
+            [1, 2], old_cells, 50, [2], new_cells, 50
+        )
+        # The survivor starts at its old slot and ends where the row put it.
+        self.assertEqual(positions[2], (182, 56))
 
 
 if __name__ == "__main__":

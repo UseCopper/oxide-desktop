@@ -13,6 +13,7 @@ from PySide6.QtCore import (
     QModelIndex,
     QObject,
     QPoint,
+    QParallelAnimationGroup,
     QPropertyAnimation,
     QRect,
     QSize,
@@ -542,6 +543,120 @@ class MenuHoverFilter(QObject):
         return False
 
 
+class AnimatedComboBox(QComboBox):
+    """A dropdown whose list drops out of the button and back into it.
+
+    Both directions use the cubic ease-out: the list arrives quickly and
+    settles, and leaving it accelerates away the same way rather than the
+    usual ease-in. The native popup has no animation of its own.
+    """
+
+    SLIDE = 8
+    OPEN_MS = 150
+    CLOSE_MS = 120
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._popup_group: QParallelAnimationGroup | None = None
+        self._popup_effect: QGraphicsOpacityEffect | None = None
+        self._popup_home: QPoint | None = None
+        self._popup_delta = 0
+        self._popup_serial = 0
+
+    def _popup(self) -> QWidget | None:
+        view = self.view()
+        return view.window() if view is not None else None
+
+    def showPopup(self) -> None:  # noqa: N802 - Qt API
+        super().showPopup()
+        popup = self._popup()
+        if popup is None:
+            return
+        self._stop_popup()
+        self._popup_serial += 1
+        serial = self._popup_serial
+        home = QPoint(popup.pos())
+        below = (
+            home.y() + popup.height() // 2
+            >= self.mapToGlobal(QPoint(0, self.height() // 2)).y()
+        )
+        delta = self.SLIDE if below else -self.SLIDE
+        self._popup_home = home
+        self._popup_delta = delta
+        effect = QGraphicsOpacityEffect(popup)
+        effect.setOpacity(0.0)
+        popup.setGraphicsEffect(effect)
+        self._popup_effect = effect
+        popup.move(home.x(), home.y() + delta)
+
+        group = QParallelAnimationGroup(self)
+        move = QPropertyAnimation(popup, b"pos", group)
+        move.setStartValue(popup.pos())
+        move.setEndValue(home)
+        fade = QPropertyAnimation(effect, b"opacity", group)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        for animation in (move, fade):
+            animation.setDuration(self.OPEN_MS)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.finished.connect(lambda: self._opened(serial))
+        group.start()
+        self._popup_group = group
+
+    def hidePopup(self) -> None:  # noqa: N802 - Qt API
+        popup = self._popup()
+        if popup is None or not popup.isVisible() or self._popup_group is not None:
+            super().hidePopup()
+            return
+        self._stop_popup()
+        self._popup_serial += 1
+        serial = self._popup_serial
+        effect = self._popup_effect
+        if effect is None:
+            effect = QGraphicsOpacityEffect(popup)
+            effect.setOpacity(1.0)
+            popup.setGraphicsEffect(effect)
+            self._popup_effect = effect
+        home = self._popup_home or QPoint(popup.pos())
+        group = QParallelAnimationGroup(self)
+        move = QPropertyAnimation(popup, b"pos", group)
+        move.setStartValue(popup.pos())
+        move.setEndValue(QPoint(home.x(), home.y() + self._popup_delta))
+        fade = QPropertyAnimation(effect, b"opacity", group)
+        fade.setStartValue(effect.opacity())
+        fade.setEndValue(0.0)
+        for animation in (move, fade):
+            animation.setDuration(self.CLOSE_MS)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.finished.connect(lambda: self._closed(serial))
+        group.start()
+        self._popup_group = group
+
+    def _opened(self, serial: int) -> None:
+        if serial != self._popup_serial:
+            return
+        self._popup_group = None
+        popup = self._popup()
+        if popup is not None:
+            popup.setGraphicsEffect(None)
+        self._popup_effect = None
+
+    def _closed(self, serial: int) -> None:
+        if serial != self._popup_serial:
+            return
+        self._popup_group = None
+        popup = self._popup()
+        if popup is not None:
+            popup.setGraphicsEffect(None)
+        self._popup_effect = None
+        super().hidePopup()
+
+    def _stop_popup(self) -> None:
+        if self._popup_group is not None:
+            self._popup_group.stop()
+            self._popup_group = None
+
+
 class DropdownRow(Row):
     def __init__(
         self,
@@ -550,7 +665,7 @@ class DropdownRow(Row):
         icon_name: str | None = None,
     ) -> None:
         super().__init__(title, subtitle, icon_name)
-        self.combo = QComboBox()
+        self.combo = AnimatedComboBox()
         self.combo.setMinimumWidth(150)
         view = QListView()
         view.setMouseTracking(True)
@@ -886,6 +1001,10 @@ class ClickableHeader(QWidget):
 class CollapsibleGroup(QWidget):
     """A section whose card is built the first time it is opened."""
 
+    # Both directions run on the same 250 ms ease-out.
+    DURATION_MS = 250
+    EASING = QEasingCurve.Type.OutQuad
+
     def __init__(
         self,
         title: str,
@@ -898,6 +1017,8 @@ class CollapsibleGroup(QWidget):
         self._populate = populate
         self._populated = False
         self._expanded = expanded
+        self._arrow_base = icons.icon("chevron_right", 16).pixmap(16, 16)
+        self._arrow_angle = 90.0 if expanded else 0.0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -910,7 +1031,7 @@ class CollapsibleGroup(QWidget):
         self.arrow = QLabel()
         self.arrow.setFixedSize(18, 18)
         self.arrow.setAlignment(Qt.AlignCenter)
-        self.arrow.setPixmap(self._arrow_pixmap())
+        self.arrow.setPixmap(self._rotated_arrow())
         self.arrow.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         header.addWidget(self.arrow, 0, Qt.AlignVCenter)
 
@@ -930,23 +1051,62 @@ class CollapsibleGroup(QWidget):
 
         self.card = QFrame()
         self.card.setObjectName("GroupCard")
-        self.rows = QVBoxLayout(self.card)
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
+        # The body keeps its natural height while the card is clipped open or
+        # shut; otherwise the rows are squeezed into the shrinking card.
+        self.body = QWidget(self.card)
+        self.rows = QVBoxLayout(self.body)
         self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(0)
+        card_layout.addWidget(self.body)
         layout.addWidget(self.card)
         self.card.setVisible(expanded)
         if expanded:
             self._fill()
 
         self._height_animation = QVariantAnimation(self)
-        self._height_animation.setDuration(190)
-        self._height_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._height_animation.setDuration(self.DURATION_MS)
+        self._height_animation.setEasingCurve(self.EASING)
         self._height_animation.valueChanged.connect(self._set_card_height)
         self._height_animation.finished.connect(self._height_finished)
+        self._fade_animation: QPropertyAnimation | None = None
+        self._card_effect: QGraphicsOpacityEffect | None = None
+        self._fade_serial = 0
+        self._arrow_animation: QVariantAnimation | None = None
+        self._full_height = 0
 
-    def _arrow_pixmap(self):
-        name = "expand_more" if self._expanded else "chevron_right"
-        return icons.icon(name, 16).pixmap(16, 16)
+    def _rotated_arrow(self) -> QPixmap:
+        # Rotating the pixmap in place keeps the turn inside the header's 18
+        # px box; QTransform's origin would swing it off-centre mid-turn.
+        size = self._arrow_base.size()
+        canvas = QPixmap(size)
+        canvas.fill(Qt.transparent)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.translate(size.width() / 2, size.height() / 2)
+        painter.rotate(self._arrow_angle)
+        painter.translate(-size.width() / 2, -size.height() / 2)
+        painter.drawPixmap(0, 0, self._arrow_base)
+        painter.end()
+        return canvas
+
+    def _set_arrow_angle(self, value: float) -> None:
+        self._arrow_angle = value
+        self.arrow.setPixmap(self._rotated_arrow())
+
+    def _animate_arrow(self, target: float) -> None:
+        if self._arrow_animation is not None:
+            self._arrow_animation.stop()
+        animation = QVariantAnimation(self)
+        animation.setDuration(self.DURATION_MS)
+        animation.setEasingCurve(self.EASING)
+        animation.setStartValue(self._arrow_angle)
+        animation.setEndValue(target)
+        animation.valueChanged.connect(self._set_arrow_angle)
+        animation.start()
+        self._arrow_animation = animation
 
     def _fill(self) -> None:
         if self._populated:
@@ -955,26 +1115,100 @@ class CollapsibleGroup(QWidget):
         for widget in self._populate():
             self.add(widget)
 
+    def _hold_body_open(self, height: int) -> None:
+        """Lay the rows out at their full height while the card is clipped."""
+        self.body.setFixedHeight(height)
+
+    def _release_body(self) -> None:
+        self.body.setMinimumHeight(0)
+        self.body.setMaximumHeight(16777215)
+
+    def _content_height(self) -> int:
+        # Rows with wrapping subtitles answer differently at different widths,
+        # so ask for the height at the width the card will actually have. A
+        # hidden card has not been laid out yet and reports its default width.
+        width = self.width() - 2 * self.card.frameWidth()
+        if width <= 0:
+            width = self.card.width()
+        height = 0
+        for index in range(self.rows.count()):
+            row = self.rows.itemAt(index).widget()
+            if row is None:
+                continue
+            hinted = row.heightForWidth(width) if row.hasHeightForWidth() else -1
+            if hinted <= 0:
+                hinted = row.sizeHint().height()
+            height += max(hinted, row.minimumHeight())
+        return height
+
     def _toggle(self) -> None:
         self._expanded = not self._expanded
         if self._expanded:
             self._fill()
-        self.arrow.setPixmap(self._arrow_pixmap())
+        self._animate_arrow(90.0 if self._expanded else 0.0)
 
         card = self.card
         self._height_animation.stop()
+        if self._fade_animation is not None:
+            self._fade_animation.stop()
+            self._fade_animation = None
+        # Both the height and the fade use the same 250 ms ease-out: the
+        # section drops open and folds back up on the same curve.
+        self._height_animation.setEasingCurve(self.EASING)
+        effect = self._card_effect
+        if effect is None:
+            effect = QGraphicsOpacityEffect(card)
+            self._card_effect = effect
+            card.setGraphicsEffect(effect)
+
         if self._expanded:
-            card.setVisible(True)
-            card.setMaximumHeight(0)
-            self.layout().activate()
-            start = 0
-            end = card.sizeHint().height()
+            content_height = self._content_height()
+            end = content_height + 2 * card.frameWidth()
+            self._full_height = end
+            self._hold_body_open(content_height)
+            if card.isVisible():
+                # Reversing a close: carry on from where the card is now.
+                start = card.height()
+                fade_from = effect.opacity()
+            else:
+                start = 0
+                fade_from = 0.0
+                card.setMaximumHeight(start)
+                card.setVisible(True)
+                self.layout().activate()
+            fade_to = 1.0
         else:
+            if self.body.minimumHeight() == 0:
+                self._hold_body_open(self._content_height())
             start = card.height()
             end = 0
+            card.setMaximumHeight(start)
+            fade_from = effect.opacity()
+            fade_to = 0.0
+
+        effect.setOpacity(fade_from)
+        self.layout().activate()
         self._height_animation.setStartValue(start)
         self._height_animation.setEndValue(end)
         self._height_animation.start()
+
+        self._fade_serial += 1
+        serial = self._fade_serial
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(self.DURATION_MS)
+        fade.setStartValue(fade_from)
+        fade.setEndValue(fade_to)
+        fade.setEasingCurve(self.EASING)
+        fade.finished.connect(lambda: self._fade_finished(serial))
+        self._fade_animation = fade
+        fade.start()
+
+    def _fade_finished(self, serial: int) -> None:
+        if serial != self._fade_serial:
+            return
+        self.card.setGraphicsEffect(None)
+        self._card_effect = None
+        self._fade_animation = None
 
     def _set_card_height(self, value) -> None:
         self.card.setMaximumHeight(int(value))
@@ -985,11 +1219,13 @@ class CollapsibleGroup(QWidget):
         else:
             self.card.setVisible(False)
             self.card.setMaximumHeight(16777215)
+        self._release_body()
 
     def add(self, widget: QWidget) -> None:
         if self.rows.count() > 0:
             separator = QFrame()
             separator.setObjectName("Separator")
+            separator.setFixedHeight(1)
             self.rows.addWidget(separator)
         self.rows.addWidget(widget)
 

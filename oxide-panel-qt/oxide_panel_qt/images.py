@@ -15,8 +15,6 @@ from pathlib import Path
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QIcon, QImage, QPainter, QPainterPath, QPixmap
 
-from . import desktop
-
 _ASSETS = Path(__file__).resolve().parent.parent.parent / "assets"
 
 # Icons and glyphs are static; rasterising them per repaint is both slow and
@@ -48,6 +46,40 @@ def icon_pixmap(icon: str, size: int) -> QPixmap:
     return pixmap
 
 
+def _pixmap_dirs() -> list[Path]:
+    """The directories freedesktop apps commonly leave unthemed icons in."""
+    dirs: list[Path] = []
+    home = os.environ.get("XDG_DATA_HOME")
+    dirs.append((Path(home) if home else Path.home() / ".local" / "share") / "pixmaps")
+    data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+    for entry in data_dirs.split(":"):
+        if entry:
+            dirs.append(Path(entry) / "pixmaps")
+    return dirs
+
+
+def _from_pixmap_dir(name: str, size: int) -> QPixmap | None:
+    """An icon stored as a plain file rather than installed in a theme.
+
+    Alacritty is the common case: its desktop entry says ``Icon=Alacritty`` and
+    it ships ``/usr/share/pixmaps/Alacritty.svg``, which Qt's theme lookup does
+    not see. Falling back here is the difference between its real icon and a
+    generic missing-icon mark.
+    """
+    if not name or "/" in name:
+        return None
+    for candidate in dict.fromkeys((name, name.lower())):
+        for directory in _pixmap_dirs():
+            for suffix in (".svg", ".png", ".xpm", ".jpg", ".jpeg", ".webp"):
+                path = directory / f"{candidate}{suffix}"
+                if not path.is_file():
+                    continue
+                pixmap = QPixmap(str(path))
+                if not pixmap.isNull():
+                    return _scaled(pixmap, size)
+    return None
+
+
 def _icon_uncached(icon: str, size: int) -> QPixmap:
     if icon:
         candidate = Path(icon)
@@ -58,6 +90,9 @@ def _icon_uncached(icon: str, size: int) -> QPixmap:
         theme = QIcon.fromTheme(icon)
         if not theme.isNull():
             return _scaled(theme.pixmap(size, size), size)
+        from_file = _from_pixmap_dir(icon, size)
+        if from_file is not None:
+            return from_file
         # Reverse-DNS ids are common: org.gnome.Nautilus may install an icon
         # called nautilus.
         if "." in icon:
@@ -65,7 +100,12 @@ def _icon_uncached(icon: str, size: int) -> QPixmap:
             theme = QIcon.fromTheme(short)
             if not theme.isNull():
                 return _scaled(theme.pixmap(size, size), size)
-    fallback = QIcon.fromTheme(desktop.FALLBACK_ICON)
+            from_file = _from_pixmap_dir(short, size)
+            if from_file is not None:
+                return from_file
+    # The freedesktop missing-icon mark, not the launcher's own grid: an app
+    # with no icon should look unknown, not like another applications menu.
+    fallback = QIcon.fromTheme("image-missing")
     if not fallback.isNull():
         return _scaled(fallback.pixmap(size, size), size)
     return _placeholder(size)

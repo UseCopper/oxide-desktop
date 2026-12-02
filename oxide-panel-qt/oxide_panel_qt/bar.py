@@ -44,8 +44,18 @@ CELL_FADE_MS = 140
 SLOT_SLIDE_MS = TRADE_SLIDE_MS
 SLOT_FADE_MS = CELL_FADE_MS
 BAR_SLIDE_MS = 250
+# A Wayland window can reach the panel's window list one snapshot before its
+# app id does — and a toolkit may change that id again. Holding every brand-new
+# key for a moment lets the final key arrive before a square is created, so a
+# temporary key cannot push the row along and then pull it back.
+ARRIVAL_GRACE_MS = 300
 
 LAUNCHER_GLYPH = "apps.svg"
+
+
+def stick_lean(travel: float) -> float:
+    """How far the carried square leans, in the direction of the hand."""
+    return max(-STICK_LEAN_MAX, min(STICK_LEAN_MAX, travel * STICK_LEAN_FRACTION))
 
 
 @dataclass
@@ -62,11 +72,14 @@ class Group:
     def tooltip(self) -> str:
         count = len(self.windows)
         if count == 0:
-            return f"Start {desktop.label(self.key)}"
+            entry = desktop.lookup(self.key)
+            return entry.label() if entry is not None else "Not running"
         if count == 1:
-            title = self.windows[0].title.strip()
-            return title or desktop.label(self.key)
-        return f"{count} windows — {desktop.label(self.key)}"
+            title = self.windows[0].title
+            if title:
+                return title
+            return "Window" if self.key.startswith("#") else self.key
+        return f"{count} windows"
 
 
 class Square(QWidget):
@@ -132,11 +145,14 @@ class Square(QWidget):
 
         icon = self._ensure_icon()
         if icon is not None and not icon.isNull():
-            painter.drawPixmap(
-                (self.width() - icon.width()) // 2,
-                max(0, (self.height() - INDICATOR_HEIGHT - icon.height()) // 2),
-                icon,
-            )
+            # With dots the icon shares the height with the indicator row; with
+            # none it sits in the middle of the square, exactly as the GTK panel
+            # did when its dots widget was hidden.
+            if self.windows:
+                top = (self.height() - INDICATOR_HEIGHT - icon.height()) // 2
+            else:
+                top = (self.height() - icon.height()) // 2
+            painter.drawPixmap((self.width() - icon.width()) // 2, max(0, top), icon)
         self._draw_dots(painter)
         painter.end()
 
@@ -152,15 +168,21 @@ class Square(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(colour)
-        y = self.height() - INDICATOR_HEIGHT + 2
+        # The indicator row is the bottom six pixels of the 34px content box,
+        # centred there: dots on the row's centre line, a short bar when they
+        # will not fit. This is the old panel's drawing, to the pixel.
+        centre_y = self.height() - INDICATOR_HEIGHT + 1
         pitch = DOT_SIZE + DOT_GAP
         total = count * DOT_SIZE + (count - 1) * DOT_GAP
         if total > self.width() - 8:
-            painter.drawRect(QRectF(8, y + 1, self.width() - 16, 2))
+            line_width = self.width() - 8
+            painter.drawRect(QRectF((self.width() - line_width) / 2, centre_y - 1, line_width, 2))
         else:
             x = (self.width() - total) / 2
             for _ in range(count):
-                painter.drawEllipse(QRectF(x, y, DOT_SIZE, DOT_SIZE))
+                painter.drawEllipse(
+                    QRectF(x, centre_y - DOT_SIZE / 2, DOT_SIZE, DOT_SIZE)
+                )
                 x += pitch
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
@@ -259,14 +281,29 @@ class Bar(QWidget):
         self._drag_order: list[str] = []
         self._drag_key: str | None = None
         self._drag_slot = 0
-        self._drag_travel = 0.0
         self._drag_pointer_x = 0.0
+        # Where the hole last gave way, for the give-way hysteresis, and the
+        # pointer position the lean is measured from. They are separate: the
+        # lean is signed (left is left), the give-way is a distance.
+        self._drag_last_gap_x = 0.0
+        self._drag_stick_ref = 0.0
         self._carry_base: QPoint | None = None
         self._carry_serial = 0
         self._slot_change_serial = 0
+        self._slot_busy = False
+        self._relayout_after_slot = False
+        self._pending_new: set[str] = set()
+        self._pending_override: set[str] = set()
+        self._pending_timer = QTimer(self)
+        self._pending_timer.setSingleShot(True)
+        self._pending_timer.setInterval(ARRIVAL_GRACE_MS)
+        self._pending_timer.timeout.connect(self._accept_pending)
         self._entered = False
         self._start_offset = 0
+        self._intro_active = False
+        self._first_population = True
         self.setProperty("position", panel.panel_position)
+        self._clock_width = 0
         self._clock_timer = QTimer(self)
         self._clock_timer.setInterval(1000)
         self._clock_timer.timeout.connect(self._tick_clock)
@@ -281,13 +318,43 @@ class Bar(QWidget):
     def square_for(self, key: str) -> Square | None:
         return self._squares.get(key)
 
+    def _accept_pending(self) -> None:
+        """The grace period is over: brand-new keys may join the bar now."""
+        pending = set(self._pending_new)
+        self._pending_new.clear()
+        if not pending:
+            return
+        self._pending_override |= pending
+        self.panel.bar.sync(self.panel.windows)
+
     # ---------------------------------------------------------------- clock
 
     def _tick_clock(self) -> None:
         from PySide6.QtCore import QDateTime
 
         self._clock.setText(QDateTime.currentDateTime().toString("ddd HH:mm:ss"))
-        self._relayout(animate=False)
+        width = self._clock.sizeHint().width()
+        # Only a clock whose width actually changed needs the row relaid out.
+        # Doing it every second snapped a slot slide to its end under the
+        # pointer on the second it happened to be running.
+        if width != self._clock_width:
+            self._clock_width = width
+            self._clock.setGeometry(
+                self.width() - BAR_PADDING - width, 0, width, self.height()
+            )
+            # A snap while a slot is opening used to put every square at its
+            # final place for one frame, then the still-running slide pulled
+            # them back. The clock's proportional digits change width now and
+            # then, which is what triggered it. Defer the row to the end of the
+            # slot change instead.
+            if self._slot_busy:
+                self._relayout_after_slot = True
+            else:
+                self._relayout(animate=False)
+        else:
+            self._clock.setGeometry(
+                self.width() - BAR_PADDING - width, 0, width, self.height()
+            )
 
     # ---------------------------------------------------------------- sync
 
@@ -298,24 +365,37 @@ class Bar(QWidget):
         the press, and squares that only changed their dots should stay put.
         """
         groups: dict[str, Group] = {}
+        override = set(self._pending_override)
+        self._pending_override.clear()
+        still_pending: set[str] = set()
         for window in windows:
             key = window.app_id.strip() if window.app_id and window.app_id.strip() else f"#{window.id}"
+            if key not in self._squares and key not in override:
+                # Hold every brand-new key back for one grace period. A window
+                # often arrives with no app id, or with one that changes on the
+                # next commit; making a square for the temporary key first
+                # opened a slot beside it and then closed it again, and the
+                # real app looked like it never arrived.
+                still_pending.add(key)
+                if key not in self._pending_new:
+                    self._pending_new.add(key)
+                    self._pending_timer.start()
+                continue
             group = groups.get(key)
             if group is None:
                 group = Group(key)
                 groups[key] = group
             group.windows.append(window)
+        self._pending_new &= still_pending
 
         running = list(groups.keys())
         pinned = self.panel.layout_conf.pinned_without_windows(running)
+        # The old panel put pinned-but-idle apps into the same group list as the
+        # running ones and sorted *that* by the remembered order. Appending them
+        # afterwards moved every pin behind every running app.
         for key in pinned:
             groups.setdefault(key, Group(key))
-        ordered = self.panel.layout_conf.arrange(running)
-        if pinned:
-            ordered = [key for key in ordered if key not in pinned]
-            remembered = [key for key in self.panel.layout_conf.order if key in pinned]
-            ordered.extend(remembered + [key for key in pinned if key not in remembered])
-        ordered += [key for key in groups if key not in ordered]
+        ordered = self.panel.layout_conf.arrange(running + pinned)
 
         previous = list(self._order)
         self._groups = groups
@@ -325,6 +405,13 @@ class Bar(QWidget):
         # change closing a slot under it would move the thing being measured.
         dragging = self._drag_square is not None
         arrivals = [key for key in ordered if key not in self._squares]
+        # At startup the bar is already sliding in; the apps that were open
+        # before the panel started are not arriving during use. Fading them in
+        # as well made the icons look disabled and delayed the whole row for no
+        # reason. Put them in place once, then animate real arrivals normally.
+        instant = bool(arrivals) and (self._intro_active or self._first_population)
+        if instant:
+            self._first_population = False
         departing: list[tuple[str, Square]] = []
         for key in previous:
             if key in groups:
@@ -338,74 +425,121 @@ class Bar(QWidget):
             if square is None:
                 square = Square(self, key, self)
                 self._squares[key] = square
-                square.alpha = 0.0 if not dragging else 1.0
+                square.alpha = 1.0 if dragging or instant else 0.0
                 final = self._positions().get(key)
                 if final is not None:
                     square.move(final)
                 square.show()
             square.set_group(list(groups[key].windows))
+        if instant:
+            arrivals = []
 
         if dragging:
             self._settle_positions()
         elif arrivals or departing:
-            self._start_slot_change(arrivals, departing)
+            if self._slot_busy:
+                # The row is already moving; finish that before measuring another
+                # one against it. This is a batch in everything but name.
+                self._settle_positions()
+            self._start_slot_change(arrivals, departing, previous)
+        elif self._slot_busy:
+            # A snapshot that changed nothing (a focus change, a title) must not
+            # snap the row to its final places under an animation that is still
+            # playing. That was what cut arrivals and departures short.
+            pass
         else:
             self._relayout(animate=False)
-        self._update_mask_hint()
-
-    def _update_mask_hint(self) -> None:
-        # The bar's own geometry does not change with its contents.
-        pass
 
     # --------------------------------------------------------- slot changes
 
     def _start_slot_change(
-        self, arrivals: list[str], departing: list[tuple[str, Square]]
+        self,
+        arrivals: list[str],
+        departing: list[tuple[str, Square]],
+        previous: list[str],
     ) -> None:
-        """One square arriving or leaving; a batch is a rebuild and settles."""
+        """Animate every square a snapshot added or removed, not just one.
+
+        A batch used to settle instantly. That is why an arrival sometimes had
+        no animation at all: an app launch can produce more than one list
+        change in the snapshot that announces it.
+        """
         self._slot_change_serial += 1
         serial = self._slot_change_serial
-        if len(arrivals) + len(departing) != 1:
-            for key, square in departing:
-                self._squares.pop(key, None)
-                square.hide()
-                square.deleteLater()
-            self._settle_positions()
-            for key in arrivals:
-                square = self._squares.get(key)
-                if square is not None:
-                    square.alpha = 1.0
-                    square.update()
+        self._slot_busy = True
+        target_order = list(self._order)
+
+        if departing:
+            # Keep the old row shape while departing squares fade. The list
+            # has already moved on (`_order` is the new one); putting the
+            # previous order back is what stops the neighbours closing over a
+            # square that is still on screen.
+            self._order = list(previous)
+            self._relayout(animate=False)
+            remaining = [len(departing)]
+
+            def one_faded() -> None:
+                if serial != self._slot_change_serial:
+                    return
+                remaining[0] -= 1
+                if remaining[0] > 0:
+                    return
+                for key, square in departing:
+                    square.hide()
+                    square.deleteLater()
+                    self._squares.pop(key, None)
+                self._order = target_order
+                self._relayout(animate=True)
+                self._reveal_arrivals(arrivals, serial)
+
+            for _key, square in departing:
+                self._fade_square(square, to=0.0, on_done=one_faded)
             return
 
-        if arrivals:
-            key = arrivals[0]
-            square = self._squares.get(key)
-            if square is None:
-                return
+        # No departures: the row slides into its new shape while the newcomers
+        # are still invisible, and they fade up as that opening finishes.
+        self._relayout(animate=True)
+        self._reveal_arrivals(arrivals, serial)
+
+    def _reveal_arrivals(self, arrivals: list[str], serial: int) -> None:
+        squares = [
+            square
+            for key in arrivals
+            if (square := self._squares.get(key)) is not None
+        ]
+        for square in squares:
             square.alpha = 0.0
             square.update()
-            # The row slides into its new shape while the newcomer is still
-            # invisible; only once the slot is open does it fade up.
-            self._slide_row(animate=True)
-            self._delay(SLOT_SLIDE_MS, serial, lambda: self._fade_square(square, to=1.0))
+        if not squares:
+            self._delay(SLOT_SLIDE_MS, serial, self._end_slot_change)
             return
 
-        key, square = departing[0]
-        self._squares.pop(key, None)
-        # The square fades where it stands; the row keeps its shape until there
-        # is nothing of it left to see, then closes over the slot.
-        self._relayout(animate=False, include=square)
+        remaining = [len(squares)]
 
-        def faded() -> None:
+        def one_faded() -> None:
             if serial != self._slot_change_serial:
                 return
-            square.hide()
-            square.deleteLater()
-            self._squares.pop(key, None)
-            self._slide_row(animate=True)
+            remaining[0] -= 1
+            if remaining[0] == 0:
+                self._end_slot_change(serial)
 
-        self._fade_square(square, to=0.0, on_done=faded)
+        def start() -> None:
+            for square in squares:
+                self._fade_square(square, to=1.0, on_done=one_faded)
+
+        # Fade in over the last half of the slot opening, not after it: waiting
+        # for the whole slide left a visible empty slot and then a pop.
+        self._delay(SLOT_SLIDE_MS // 2, serial, start)
+
+    def _end_slot_change(self, serial: int | None = None) -> None:
+        # A superseded change's fade can finish after the next one has started;
+        # it must not clear a flag that now belongs to the newer change.
+        if serial is not None and serial != self._slot_change_serial:
+            return
+        self._slot_busy = False
+        if self._relayout_after_slot:
+            self._relayout_after_slot = False
+            self._relayout(animate=False)
 
     def _delay(self, milliseconds: int, serial: int, action) -> None:
         started = self.driver.now()
@@ -451,6 +585,8 @@ class Bar(QWidget):
 
     def _settle_positions(self) -> None:
         self._slot_change_serial += 1
+        self._slot_busy = False
+        self._relayout_after_slot = False
         for key in self._order:
             square = self._squares.get(key)
             if square is not None:
@@ -472,8 +608,14 @@ class Bar(QWidget):
             x += SQUARE_SIZE + TASK_GAP
         return positions
 
-    def _relayout(self, animate: bool = False, include: Square | None = None) -> None:
+    def _relayout(self, animate: bool = False) -> None:
         bar_height = self.height()
+        # A snap supersedes any slide already in flight. Without this the
+        # animation's next tick would move the square back towards the old
+        # slot after the snap had already put it at the new one.
+        if not animate:
+            for key in self._squares:
+                self._position_serial[key] = self._position_serial.get(key, 0) + 1
         self._launcher.move(BAR_PADDING, max(0, (bar_height - self._launcher.height()) // 2))
         target = self._positions()
         for key, square in self._squares.items():
@@ -486,10 +628,6 @@ class Bar(QWidget):
                 self._move_to(square, final)
             elif not animate and key != self._drag_key:
                 square.move(final)
-        if include is not None and include.isVisible():
-            # The square on its way out keeps the place it had; the row around
-            # it does not close until it is invisible.
-            pass
         clock_width = self._clock.sizeHint().width()
         self._clock.setGeometry(
             self.width() - BAR_PADDING - clock_width,
@@ -520,6 +658,12 @@ class Bar(QWidget):
         self._relayout(animate=False)
 
     # ------------------------------------------------------------ hovering
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        # The bar is a safe zone for an open preview: moving off a square onto
+        # the bar's own background keeps the menu, as it did in the old panel.
+        self.panel.pointer_entered_panel()
+        super().enterEvent(event)
 
     def square_entered(self, square: Square) -> None:
         self.panel.square_entered(square)
@@ -557,7 +701,8 @@ class Bar(QWidget):
         except ValueError:
             self._drag_slot = 0
         self._drag_pointer_x = self.mapFromGlobal(at).x()
-        self._drag_travel = 0.0
+        self._drag_last_gap_x = self._drag_pointer_x
+        self._drag_stick_ref = self._drag_pointer_x
         self._carry_base = QPoint(square.pos())
         square.raise_()
         self.panel.drag_started(square)
@@ -567,20 +712,22 @@ class Bar(QWidget):
         if self._drag_square is None:
             return
         pointer = self.mapFromGlobal(global_pos).x()
-        self._drag_travel += abs(pointer - self._drag_pointer_x)
         self._drag_pointer_x = pointer
-        # Trade one slot at a time, and only after the hand has gone STICK_GIVE
-        # past the neighbour it is crossing: a pointer jittering on a boundary
-        # must not shuffle the row.
+        # Trade slots only after the hand has gone STICK_GIVE past the point
+        # where the hole last moved: a pointer jittering on a boundary must not
+        # shuffle the row. The distance is signed in the lean below, but this
+        # side is a distance in either direction.
+        target = self._slot_under(pointer)
         moved = False
-        while True:
-            target = self._slot_under(pointer)
-            if target == self._drag_slot:
-                break
-            if self._drag_travel < STICK_GIVE:
-                break
-            self._drag_travel = 0.0
+        if target != self._drag_slot and abs(pointer - self._drag_last_gap_x) >= STICK_GIVE:
+            # Keep the place it was drawn, lean and all, so the glide to the
+            # new hole starts where the square actually is rather than snapping
+            # back to the old slot first.
+            if self._drag_square is not None:
+                self._carry_base = QPoint(self._drag_square.pos())
             self._trade(self._drag_slot, target)
+            self._drag_last_gap_x = pointer
+            self._drag_stick_ref = pointer
             moved = True
         if moved:
             self._relayout(animate=True)
@@ -645,16 +792,18 @@ class Bar(QWidget):
         # The carried square is drawn in the hole it would land in, not pinned
         # to the pointer: it glides after the hole, and leans towards the hand.
         base = self._carry_base if self._carry_base is not None else target
-        lean = max(-STICK_LEAN_MAX, min(STICK_LEAN_MAX, self._drag_travel * STICK_LEAN_FRACTION))
+        # Signed: travelling left leans left, travelling right leans right.
+        lean = stick_lean(self._drag_pointer_x - self._drag_stick_ref)
         square.move(round(base.x() + lean), round(base.y()))
 
     def end_drag(self, square: Square) -> None:
         key = self._drag_key
         self._drag_square = None
         self._drag_key = None
-        self._drag_travel = 0.0
+        self._drag_pointer_x = 0.0
+        self._drag_last_gap_x = 0.0
+        self._drag_stick_ref = 0.0
         self._carry_serial += 1
-        self._drag_travel = 0.0
         if key is not None:
             target = self._positions().get(key)
             if target is not None:
@@ -671,14 +820,16 @@ class Bar(QWidget):
         rows = []
         windows = list(square.windows)
         if windows:
-            label = "Quit window" if len(windows) == 1 else "Quit all windows"
-            rows.append(("quit", label, "window-close-symbolic", None))
+            if len(windows) == 1:
+                rows.append(("quit", "Quit window", "close.svg", "asset"))
+            else:
+                rows.append(("quit", "Quit all windows", "clear-all.svg", "asset"))
         if desktop.is_app_id(square.key):
             pinned = self.panel.layout_conf.is_pinned(square.key)
             rows.append(
                 (
                     "unpin" if pinned else "pin",
-                    "Unpin from taskbar" if pinned else "Pin to taskbar",
+                    "Unpin from panel" if pinned else "Pin to panel",
                     "unpin.svg" if pinned else "pin.svg",
                     "asset",
                 )
@@ -691,12 +842,28 @@ class Bar(QWidget):
     def play_intro(self) -> None:
         """Slide the bar in from its own edge, once, at startup."""
         distance = -self.height() if self.panel.panel_position == "top" else self.height()
-        start = self.driver.now()
+        self._intro_active = True
+        # Tuck it away before the first frame. The panel does its service setup
+        # before the event loop turns, so waiting for the first tick to move the
+        # bar could show it at its resting place first, then jump it off the
+        # edge and slide it in again.
+        self._set_intro_offset(distance)
+        start: float | None = None
 
         def tick(_dt: float) -> bool:
+            nonlocal start
+            if start is None:
+                # Start the clock on the first frame, not when this was
+                # scheduled: a slow startup used to outlast the whole intro,
+                # so it finished before it was ever drawn.
+                start = self.driver.now()
+                self._set_intro_offset(distance)
+                return True
             t = min(1.0, (self.driver.now() - start) / (BAR_SLIDE_MS / 1000.0))
             value, done = phase_value(easings.ease_out, t)
             self._set_intro_offset(round(distance * (1.0 - value)))
+            if done:
+                self._intro_active = False
             return not done
 
         self.driver.add(tick)
@@ -709,3 +876,9 @@ class Bar(QWidget):
             self.move(0, offset)
         else:
             self.move(0, self.panel.height() - self.height() + offset)
+        # The panel's input region is the bar's rectangle. A snapshot can arrive
+        # during the intro and publish a region for the bar's temporary
+        # position; without following the move, the finished bar would sit
+        # under a region that had slid away with it and nothing would be
+        # clickable.
+        self.panel.update_mask()

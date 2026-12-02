@@ -64,6 +64,7 @@ use smithay::{
         fifo::{FifoBarrierCachedState, FifoManagerState},
         fixes::FixesState,
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
+        idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         image_capture_source::{
             ImageCaptureSource, ImageCaptureSourceHandler, ImageCaptureSourceState,
             OutputCaptureSourceHandler, OutputCaptureSourceState,
@@ -245,6 +246,7 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub output_capture_source_state: OutputCaptureSourceState,
     pub image_copy_capture_state: ImageCopyCaptureState,
     pub cursor_shape_state: CursorShapeManagerState,
+    pub idle_inhibit_state: IdleInhibitManagerState,
     pub xdg_toplevel_icon_manager: XdgToplevelIconManager,
 
     pub dnd_icon: Option<DndIcon>,
@@ -285,6 +287,21 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// Watched on the D-Bus thread; the idle timers read it so a video or a
     /// record keeps the screen on while hands are still.
     pub media_playing: Arc<std::sync::atomic::AtomicBool>,
+    /// The `org.freedesktop.ScreenSaver` inhibitors players hold while playing.
+    ///
+    /// This is the primary signal: Firefox, Chromium and anything else that
+    /// follows the freedesktop convention ask the screensaver not to blank.
+    /// The MPRIS poll and the Wayland idle inhibitors cover players that use
+    /// those instead.
+    pub screensaver_inhibits: Arc<crate::desktop_dbus::Inhibits>,
+    /// How many `zwp_idle_inhibitor_v1` objects a client has alive.
+    ///
+    /// Players that inhibit the idle timer through the compositor's protocol
+    /// rather than through the screensaver interface are counted here. Either
+    /// signal means the screen is being watched.
+    pub idle_inhibitors: usize,
+    /// The last media-playing answer, so a transition is logged once.
+    pub media_seen: bool,
     /// What the displays look like, for the settings app's `GetDisplays`.
     ///
     /// Kept as a string rather than asked over the channel: the D-Bus thread
@@ -927,6 +944,18 @@ impl<BackendData: Backend> ImageCopyCaptureHandler for AnvilState<BackendData> {
     }
 }
 
+impl<BackendData: Backend + 'static> IdleInhibitHandler for AnvilState<BackendData> {
+    fn inhibit(&mut self, _surface: WlSurface) {
+        self.idle_inhibitors = self.idle_inhibitors.saturating_add(1);
+        tracing::debug!(inhibitors = self.idle_inhibitors, "idle inhibitor added");
+    }
+
+    fn uninhibit(&mut self, _surface: WlSurface) {
+        self.idle_inhibitors = self.idle_inhibitors.saturating_sub(1);
+        tracing::debug!(inhibitors = self.idle_inhibitors, "idle inhibitor removed");
+    }
+}
+
 delegate_dispatch2!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
 
 impl<BackendData: Backend + 'static> AnvilState<BackendData> {
@@ -1020,6 +1049,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 
         // Server-side cursor theming and toplevel icons.
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
+        let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
         let mut xdg_toplevel_icon_manager = XdgToplevelIconManager::new::<Self>(&dh);
         for size in [16, 24, 32, 48, 64] {
             xdg_toplevel_icon_manager.add_icon_size(size);
@@ -1076,11 +1106,13 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             .expect("Failed to create the appearance channel");
         let displays_summary = Arc::new(Mutex::new(String::new()));
         let media_playing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let screensaver_inhibits = Arc::new(crate::desktop_dbus::Inhibits::new());
         crate::desktop_dbus::start(
             appearance_tx,
             appearance,
             displays_summary.clone(),
             media_playing.clone(),
+            screensaver_inhibits.clone(),
         );
 
         let mut state = AnvilState {
@@ -1116,6 +1148,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             output_capture_source_state,
             image_copy_capture_state,
             cursor_shape_state,
+            idle_inhibit_state,
             xdg_toplevel_icon_manager,
             dnd_icon: None,
             suppressed_keys: Vec::new(),
@@ -1159,6 +1192,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             suspend_child: None,
             displays_summary,
             media_playing,
+            screensaver_inhibits,
+            idle_inhibitors: 0,
+            media_seen: false,
             next_panel_id: 1,
             panel_preview_queue: std::collections::VecDeque::new(),
             panel_preview_queued: std::collections::HashSet::new(),
@@ -1690,11 +1726,29 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 Ok(None) => {}
             }
         }
-        let media = self.media_playing.load(std::sync::atomic::Ordering::SeqCst);
+        // Three ways a player can say it is playing, all of them real signals
+        // rather than an inference from a busy window: the freedesktop
+        // screensaver interface (Firefox, Chromium), a Wayland idle inhibitor
+        // (mpv, most native players), or MPRIS. While one is active the screen
+        // is being watched, so this counts as activity rather than merely
+        // suppressing the blank: the idle clock has to start again when the
+        // video ends, not run from the last key or click.
+        let inhibited = self.screensaver_inhibits.active();
+        let media = self.idle_inhibitors > 0
+            || inhibited > 0
+            || self.media_playing.load(std::sync::atomic::Ordering::SeqCst);
+        if media != self.media_seen {
+            self.media_seen = media;
+            info!(
+                playing = media,
+                inhibitors = self.idle_inhibitors,
+                screensaver_inhibitors = inhibited,
+                "media activity changed"
+            );
+        }
         if media {
-            // Something is playing: hands on a keyboard may be still, but the
-            // screen is being watched. A blanked screen fades back, and no
-            // new blank or suspend starts while it plays.
+            self.last_activity = now;
+            self.idle_suspended = false;
             if let Some(screensaver) = self.screensaver.as_mut() {
                 if screensaver.is_on() {
                     info!("media is playing; the screen stays on");

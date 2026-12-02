@@ -166,13 +166,14 @@ class AuthPrompt(ShieldedSurface):
         self.authenticate.setEnabled(False)
         self.plate.adjustSize()
         size = self.plate.sizeHint()
-        self.plate.setFixedWidth(max(460, size.width()))
+        # The old auth content had a 340px minimum inside 22px of plate padding.
+        self.plate.setFixedWidth(max(384, size.width()))
         self.plate.adjustSize()
         window = self.panel.window_size()
         self.place(
             QPoint(
                 (window.width() - self.plate.width()) // 2,
-                (window.height() - self.plate.height()) // 2 - 30,
+                (window.height() - self.plate.height()) // 2,
             )
         )
         self.show()
@@ -423,8 +424,10 @@ class PolkitAgent:
         self.prompt.failed("Authentication failed. Try again.")
 
     def _finish(self) -> None:
+        # Answer the waiting application *before* dropping the invocation:
+        # clearing it first made `_reply` a no-op, so polkit waited forever for
+        # an authentication that had already succeeded.
         self._cookie = None
-        self._invocation = None
         self._reply()
         self.prompt.close_prompt()
         self._next()

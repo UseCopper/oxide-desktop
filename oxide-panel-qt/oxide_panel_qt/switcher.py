@@ -15,8 +15,8 @@ from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from . import easings, theme
-from .menu import CLOSE_PIXELS, CLOSE_SIZE, TITLEBAR_HEIGHT, _cell_path
+from . import easings, images, theme
+from .menu import CLOSE_SIZE, TITLEBAR_HEIGHT, _cell_path, window_title
 from .surfaces import ShieldedSurface
 
 SWITCH_PREVIEW_HEIGHT = 124
@@ -50,7 +50,11 @@ class _Canvas(QWidget):
         self.setMouseTracking(True)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
-        self.switcher.paint(self)
+        # Qt already has a painter open on this widget. Hand that painter to
+        # the switcher; opening a second QPainter on the same device silently
+        # fails and leaves the cards unpainted.
+        painter = QPainter(self)
+        self.switcher.paint(painter)
 
 
 class Switcher(ShieldedSurface):
@@ -99,11 +103,15 @@ class Switcher(ShieldedSurface):
         self._layout()
         if not self._shown:
             self._shown = True
-            self._effect.setOpacity(0.0)
+            self._refresh_effect()
+            if not self.isVisible():
+                # A grid caught on its way out turns around from where it is
+                # rather than blinking back to nothing first.
+                self._effect.setOpacity(0.0)
             self.show()
             self.raise_()
             self.panel.update_mask()
-            self._fade(0.0, 1.0, SWITCH_FADE_MS, lambda t: t)
+            self._fade(self._effect.opacity(), 1.0, SWITCH_FADE_MS, lambda t: t)
         self._ask_images(wanted=True)
         self._refresh.start()
         self.canvas.update()
@@ -124,10 +132,12 @@ class Switcher(ShieldedSurface):
             lambda t: t,
             on_done=self._hidden,
         )
-        self.cards = []
+        # The cards stay until the fade lands: clearing them here made the grid
+        # vanish on the first frame while only the empty plate faded out. They
+        # also keep their pictures for the next time the grid opens.
 
     def set_titles(self, windows: list) -> None:
-        titles = {window.id: window.title for window in windows}
+        titles = {window.id: window_title(window) for window in windows}
         for card in self.cards:
             if card.id in titles:
                 card.title = titles[card.id]
@@ -239,8 +249,7 @@ class Switcher(ShieldedSurface):
 
     # -------------------------------------------------------------- painting
 
-    def paint(self, _canvas: QWidget) -> None:
-        painter = QPainter(self.canvas)
+    def paint(self, painter: QPainter) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         if self._plate.width() > 0:
@@ -249,7 +258,6 @@ class Switcher(ShieldedSurface):
             painter.drawRoundedRect(self._plate, theme.MENU_RADIUS, theme.MENU_RADIUS)
         for index, card in enumerate(self.cards):
             self._paint_card(painter, index, card)
-        painter.end()
 
     def _paint_card(self, painter: QPainter, index: int, card: SwitchCard) -> None:
         cell = card.rect
@@ -303,13 +311,21 @@ class Switcher(ShieldedSurface):
             close = self._close_rect(card)
             if self._hover_close and index == self._hover:
                 painter.fillRect(close, theme.white(theme.CLOSE_HOVER_FILL_ALPHA))
-            colour = theme.CLOSE_HOVER if (self._hover_close and index == self._hover) else theme.CLOSE_IDLE
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor.fromRgbF(*colour, 1.0))
-            glyph_x = close.center().x() - CLOSE_SIZE // 2 + 1
-            glyph_y = close.center().y() - CLOSE_SIZE // 2
-            for x, y in CLOSE_PIXELS:
-                painter.drawRect(QRect(glyph_x + x, glyph_y + y, 1, 1))
+            close_hover = self._hover_close and index == self._hover
+            icon = images.asset_pixmap("close.svg", CLOSE_SIZE)
+            if not icon.isNull():
+                painter.setOpacity(1.0 if close_hover else 0.72)
+                painter.drawPixmap(
+                    close.center().x() - icon.width() // 2,
+                    close.center().y() - icon.height() // 2,
+                    icon,
+                )
+                painter.setOpacity(1.0)
+            else:
+                colour = theme.CLOSE_HOVER if close_hover else theme.CLOSE_IDLE
+                painter.setPen(QPen(QColor.fromRgbF(*colour, 1.0), 1.4))
+                painter.drawLine(close.left() + 5, close.top() + 5, close.right() - 4, close.bottom() - 4)
+                painter.drawLine(close.right() - 4, close.top() + 5, close.left() + 5, close.bottom() - 4)
         painter.restore()
 
         if selected:

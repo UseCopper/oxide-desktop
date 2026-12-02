@@ -63,6 +63,11 @@ def accent_hex() -> str:
     value = read_values(settings_path()).get("accent", "")
     if parse_hex(value) is not None:
         return value if value.startswith("#") else f"#{value}"
+    # The settings file may not have an accent yet; the session's portal is
+    # what the old panel read next, before its own neutral fallback.
+    portal = portal_accent()
+    if portal is not None and parse_hex(portal) is not None:
+        return portal
     return DEFAULT_ACCENT
 
 
@@ -196,14 +201,21 @@ class Layout:
         reinstalled belongs where the person put it.
         """
         known = [app for app in self.order if app in app_ids]
-        fresh = sorted(app for app in app_ids if app not in self.order)
-        if fresh:
-            self.order.extend(fresh)
+        # Newly seen apps keep the snapshot's order until the user moves them.
+        # Sorting them here made the first frame after a launch alphabetical
+        # instead of the order the old panel showed.
+        fresh = [app for app in app_ids if app not in self.order]
+        # A `#id` key belongs to one window in this session only; panel ids
+        # start again at one in the next run, so writing them down would hand
+        # an unrelated window this session's place.
+        remembered = [app for app in fresh if not app.startswith("#")]
+        if remembered:
+            self.order.extend(remembered)
             self.save()
         return known + fresh
 
     def set_order(self, app_ids: list[str]) -> None:
-        self.order = list(app_ids)
+        self.order = [app for app in app_ids if not app.startswith("#")]
         self.save()
 
     def is_pinned(self, app_id: str) -> bool:

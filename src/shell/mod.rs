@@ -468,7 +468,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 true
             }
         });
+        let panel_output = self.space.outputs().next().cloned();
+        let output_geometry = panel_output
+            .as_ref()
+            .and_then(|output| self.space.output_geometry(output));
         if first {
+            // The strip belongs to the monitor the bar is on, not to every
+            // monitor the compositor drives.
+            set_panel_output(panel_output.as_ref().map(|output| output.name()));
             // It mapped as an ordinary window, because it had no app id yet.
             // Unmapping and remapping it at its output's origin is what clears
             // the place it was drawn as a decorated window (and damages it).
@@ -477,14 +484,25 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 "panel window recognised"
             );
             self.space.unmap_elem(&window);
-            let origin = self
-                .space
-                .outputs()
-                .next()
-                .and_then(|output| self.space.output_geometry(output))
+            let origin = output_geometry
                 .map(|geometry| geometry.loc)
                 .unwrap_or_default();
             self.space.map_element(window.clone(), origin, false);
+            // It mapped while the compositor still thought it was an ordinary
+            // window, so its bounds were the work area — the output *minus the
+            // strip the panel itself reserves*. A 40px shorter panel cannot
+            // reach a bottom bar's edge, and every dialog drawn inside it is
+            // centred 20px off. The panel is the output's furniture, so it is
+            // configured to the whole output.
+            if let Some(geometry) = output_geometry
+                && let Some(toplevel) = window.0.toplevel()
+            {
+                toplevel.with_pending_state(|state| {
+                    state.bounds = Some(geometry.size);
+                    state.size = Some(geometry.size);
+                });
+                toplevel.send_configure();
+            }
         }
         window.set_ssd(false);
         window.with_state(|state| {
@@ -544,8 +562,25 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// The panel is a normal toplevel with a normal place in the z-order, so
     /// anything that raises a window (focus, a new window, a client asking for
     /// attention) would otherwise cover the bar. This is cheap and idempotent:
-    /// one element, moved to the end only when something is above it.
+    /// it walks the stack from the top and only re-raises the panels when an
+    /// ordinary window has got above one. Called from every raise path and,
+    /// as the backstop, once per frame before rendering.
     pub fn keep_panel_on_top(&mut self) {
+        let mut ordinary_above = false;
+        let mut saw_ordinary = false;
+        for window in self.space.elements().rev() {
+            if is_panel_window(window) {
+                if saw_ordinary {
+                    ordinary_above = true;
+                    break;
+                }
+            } else {
+                saw_ordinary = true;
+            }
+        }
+        if !ordinary_above {
+            return;
+        }
         let panels: Vec<WindowElement> = self
             .space
             .elements()
@@ -1277,6 +1312,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.tick_ending(now);
         self.tick_switcher();
         self.tick_idle(now);
+        // Any path that raises a window — a click, a drag, a restore, an X11
+        // configure — has run by now. Re-assert the invariant before the frame
+        // is drawn, so the bar can never be under a window even for one frame.
+        self.keep_panel_on_top();
     }
 
     /// Advance every window's open/close transition: start opens that were

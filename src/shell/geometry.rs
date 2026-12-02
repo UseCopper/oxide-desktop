@@ -28,13 +28,34 @@ use super::{
 /// work-area calculation should agree about it: there is one panel and it is
 /// on one edge.
 static PANEL_RESERVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// The output the panel's bar is on. The reserve belongs to that output only:
+/// the old panel was a layer-shell exclusive zone on one monitor, and a window
+/// on another monitor must not lose a strip to a bar it never sees.
+static PANEL_OUTPUT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub fn set_panel_reserve(height: i32) {
     PANEL_RESERVE.store(height.max(0), std::sync::atomic::Ordering::Relaxed);
 }
 
-fn panel_reserve() -> i32 {
-    PANEL_RESERVE.load(std::sync::atomic::Ordering::Relaxed)
+/// Record which output the panel lives on, so its strip is taken off that one.
+pub fn set_panel_output(name: Option<String>) {
+    if let Ok(mut output) = PANEL_OUTPUT.lock() {
+        *output = name;
+    }
+}
+
+fn panel_reserve_for(output: &Output) -> i32 {
+    let reserve = PANEL_RESERVE.load(std::sync::atomic::Ordering::Relaxed);
+    if reserve == 0 {
+        return 0;
+    }
+    let Ok(panel_output) = PANEL_OUTPUT.lock() else {
+        return reserve;
+    };
+    match panel_output.as_deref() {
+        Some(name) if name != output.name() => 0,
+        _ => reserve,
+    }
 }
 
 /// The area of an output that floating windows are laid out within, i.e. its
@@ -51,7 +72,7 @@ pub fn output_work_area(space: &Space<WindowElement>, output: &Output) -> Option
     // The panel's strip comes off whichever edge it is anchored to. A reserve
     // taller than the output would be a bug, not a layout: clamp it so the work
     // area never inverts.
-    let reserve = panel_reserve().min(area.size.h.saturating_sub(1));
+    let reserve = panel_reserve_for(output).min(area.size.h.saturating_sub(1));
     if reserve > 0 {
         match crate::settings::panel_position() {
             crate::settings::PanelPosition::Top => {

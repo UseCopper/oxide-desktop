@@ -22,13 +22,15 @@ from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent.parent / "assets" / "sounds"
 
+# The names are the files in `assets/sounds`, spelling and case included. The
+# port lower-cased them, and every cue then silently failed to find its WAV.
 SOUNDS: dict[str, tuple[str, int]] = {
-    "Bell": ("bell.wav", 250),
-    "Notify": ("notify.wav", 2200),
-    "BatteryLow": ("battery-low.wav", 0),
-    "BatteryCritical": ("battery-critical.wav", 0),
-    "HardwareInsert": ("hardware-insert.wav", 600),
-    "HardwareRemove": ("hardware-remove.wav", 600),
+    "Bell": ("Bell.wav", 250),
+    "Notify": ("Notify.wav", 2200),
+    "BatteryLow": ("BatteryLow.wav", 0),
+    "BatteryCritical": ("BatteryCritical.wav", 0),
+    "HardwareInsert": ("HardwareInsert.wav", 600),
+    "HardwareRemove": ("HardwareRemove.wav", 600),
 }
 
 _lock = threading.Lock()
@@ -121,10 +123,12 @@ def _watch_battery() -> None:
         time.sleep(30)
         try:
             found = _battery_level()
-        except Exception:  # noqa: BLE001 - no UPower is no battery cues
-            return
+        except Exception:  # noqa: BLE001 - a missing UPower is not fatal
+            found = None
+        # No battery, or UPower went away for a moment: keep watching rather
+        # than giving the cues up for the rest of the session.
         if found is None:
-            return
+            continue
         if found > level:
             play("BatteryCritical" if found >= 2 else "BatteryLow")
         level = found

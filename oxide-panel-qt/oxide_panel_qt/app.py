@@ -29,7 +29,7 @@ def debug(message: str) -> None:
         print(f"oxide-panel: {message}", file=sys.stderr, flush=True)
 
 from PySide6.QtCore import QFileSystemWatcher, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QRegion
+from PySide6.QtGui import QCursor, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 from . import config, notifications, polkit, sound, theme
@@ -44,8 +44,9 @@ from .session import SessionDialog
 from .surfaces import ShieldedSurface
 from .switcher import Switcher
 
-HOVER_OPEN_MS = 250
-HOVER_GRACE_MS = 300
+# A preview should feel like it follows the pointer, not like a tooltip.
+HOVER_OPEN_MS = 80
+HOVER_GRACE_MS = 220
 HOVER_DEFER_LIMIT = 3
 
 
@@ -78,6 +79,9 @@ class PanelWindow(QWidget):
         self._dwell_square: Square | None = None
         self._hover_defers = 0
         self._dragging = False
+        # A right click that has to wait for the preview menu to arrive and
+        # leave before its context menu can open.
+        self._context_after_preview = False
 
         debug("panel starting")
         self.driver = Driver(self)
@@ -91,8 +95,8 @@ class PanelWindow(QWidget):
         if screen is not None:
             screen.geometryChanged.connect(self._screen_changed)
         self._resize_to_screen()
-        self.show()
         self.bar.play_intro()
+        self.show()
         debug(f"window {self.geometry()} bar {self.bar.geometry()} screen {QApplication.primaryScreen().geometry()}")
 
     # ------------------------------------------------------------------ build
@@ -216,9 +220,20 @@ class PanelWindow(QWidget):
         debug(f"entered {square.key} windows={len(square.windows)}")
         self._hover_defers = 0
         self._closing_timer.stop()
-        if self._dragging or self.context.is_open():
+        if (
+            self._dragging
+            or self.context.is_open()
+            or self.context.is_closing()
+            or self._context_after_preview
+        ):
             return
         if square is self.bar._launcher:  # noqa: SLF001
+            return
+        # An app with nothing open has no previews to offer. Leaving another
+        # app's previews up while the pointer rests on an unrelated icon is
+        # what the old panel closed here.
+        if not square.windows and self.preview.is_open():
+            self.preview.close()
             return
         self._dwell_square = square
         self._open_timer.start()
@@ -227,12 +242,39 @@ class PanelWindow(QWidget):
         if self._dwell_square is square:
             self._open_timer.stop()
             self._dwell_square = None
+        # Leaving a square for another square, the bar's own background, or the
+        # menu is not leaving the panel. Only the last one closes the previews.
+        if self.preview.is_open() and not self.pointer_over_panel():
+            self._closing_timer.start()
+
+    def pointer_over_panel(self) -> bool:
+        """Whether the pointer is on the bar or an open preview menu."""
+        position = self.mapFromGlobal(QCursor.pos())
+        if self.bar.geometry().contains(position):
+            return True
+        return self.preview.is_open() and self.preview.geometry().contains(position)
+
+    def pointer_entered_panel(self) -> None:
+        self._closing_timer.stop()
+
+    def pointer_left_panel(self) -> None:
+        # A top-level leave means the pointer is off the whole panel — bar,
+        # menu, previews and gap included. There is nothing left to keep them
+        # up for.
+        self._closing_timer.stop()
         if self.preview.is_open():
             self._closing_timer.start()
 
+    # The bar and the preview menu are widgets; this is the window around them.
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.pointer_entered_panel()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.pointer_left_panel()
+        super().leaveEvent(event)
+
     def square_pressed(self, square: Square) -> None:
-        if self.preview.is_open() and self.preview.key != square.key:
-            self.preview.close()
         self._closing_timer.stop()
 
     def square_clicked(self, square: Square) -> None:
@@ -243,8 +285,10 @@ class PanelWindow(QWidget):
         if self.context.is_open():
             self.close_context()
             return
+        # Clicking the square whose previews are already up leaves them up: the
+        # square you just hovered is the natural way to choose a window from
+        # them, and the old panel did not treat that click as a dismissal.
         if self.preview.is_open() and self.preview.key == square.key:
-            self.preview.close()
             return
         windows = list(square.windows)
         if not windows:
@@ -255,15 +299,47 @@ class PanelWindow(QWidget):
             self.open_preview(square)
 
     def square_context(self, square: Square, at: QPoint) -> None:
-        if self.preview.is_open():
-            self.preview.close(immediate=True)
+        if not self.channel.is_connected():
+            return
         if self.launcher.is_open():
             self.launcher.close_launcher()
         local = self.mapFromGlobal(at)
         if self.context.is_open() and self.context._square is square:  # noqa: SLF001
             self.close_context()
             return
-        if self.context.is_open() or self.context._closing:  # noqa: SLF001
+        if self._context_after_preview:
+            return
+        # The two menus never overlap. If the previews are open (or still
+        # arriving), let the arrival finish, close the previews, and only then
+        # show the context menu.
+        if self.preview.is_opening() and self.preview.isVisible():
+            self._context_after_preview = True
+            self.preview.after_open(
+                lambda: self._close_preview_then_context(square, local)
+            )
+            return
+        if self.preview.is_open():
+            self._context_after_preview = True
+            self._close_preview_then_context(square, local)
+            return
+        # Still waiting for its first preview: there is no arrival on screen to
+        # wait for, so drop it and open the context menu now.
+        self.preview.cancel_pending()
+        self._open_context_now(square, local)
+
+    def _close_preview_then_context(self, square: Square, local: QPoint) -> None:
+        def closed() -> None:
+            self._context_after_preview = False
+            self._open_context_now(square, local)
+
+        self.preview.close(on_done=closed)
+
+    def _open_context_now(self, square: Square, local: QPoint) -> None:
+        # Last line of defence: nothing may put the previews over this menu.
+        self.preview.cancel_pending()
+        if self.preview.is_open() or self.preview.is_opening():
+            return
+        if self.context.is_open() or self.context.is_closing():
             self.context.open_after(square, local)
             return
         self.context.open_for(square, local)
@@ -274,13 +350,17 @@ class PanelWindow(QWidget):
         self._dwell_square = None
         if square is None or self.preview.is_open() and self.preview.key == square.key:
             return
-        if len(square.windows) < 2:
+        if not square.windows:
             return
         self.open_preview(square)
 
     def open_preview(self, square: Square) -> None:
         debug(f"open_preview {square.key}")
-        if self.context.is_open():
+        if (
+            self.context.is_open()
+            or self.context.is_closing()
+            or self._context_after_preview
+        ):
             return
         self.preview.open_for(square, list(square.windows))
 
@@ -330,9 +410,18 @@ class PanelWindow(QWidget):
         self._dragging = False
 
     def ask_session(self, what: str, launcher) -> None:
+        # The launcher's own buttons answer inline; this is the fallback for a
+        # request that did not come from one of them.
         if self.preview.is_open():
             self.preview.close(immediate=True)
         self.session.ask(what, launcher)
+
+    def confirm_session(self, what: str, launcher) -> None:
+        if self.preview.is_open():
+            self.preview.close(immediate=True)
+        if launcher is not None:
+            launcher.close_launcher()
+        self.session.begin_closing(what)
 
     # ------------------------------------------------------------- compositor
 
@@ -391,20 +480,25 @@ class PanelWindow(QWidget):
         self.windows = list(windows)
         self.bar.sync(self.windows)
         keys = {window.app_id or f"#{window.id}" for window in self.windows}
+        # Pinned apps are on the bar with or without windows, so a right-click
+        # menu opened on one stays while it has nothing open.
+        bar_keys = set(keys)
+        bar_keys.update(self.layout_conf.pinned_without_windows(list(keys)))
         if self.preview.is_open():
             if self.preview.key in keys:
                 square = self.square_for(self.preview.key)
                 if square is not None:
                     self.preview.update_windows(square.windows, square)
             else:
-                self.preview.close(immediate=True)
+                # The app has left the bar: fade its cells away rather than
+                # making the menu vanish between frames. The menu closes itself
+                # when the last cell has gone.
+                self.preview.update_windows([])
         if self.context.is_open() and self.context._square is not None:  # noqa: SLF001
-            if self.context._square.key not in keys:  # noqa: SLF001
+            if self.context._square.key not in bar_keys:  # noqa: SLF001
                 self.context.close_now()
         if self.switcher.is_shown():
             self.switcher.set_titles(self.windows)
-        if self.session.is_open():
-            self.session.closing(())
         self.update_mask()
 
     def set_accent(self, accent: theme.Accent) -> None:

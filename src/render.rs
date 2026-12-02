@@ -17,7 +17,7 @@ use smithay::{
         LayerSurface,
         layer_map_for_output,
         space::{
-            ConstrainBehavior, ConstrainReference, Space, SpaceRenderElements,
+            ConstrainBehavior, ConstrainReference, Space, SpaceElement, SpaceRenderElements,
             constrain_space_element,
         },
     },
@@ -32,8 +32,8 @@ use crate::{
     dim,
     drawing::{CLEAR_COLOR, CLEAR_COLOR_FULLSCREEN, PointerRenderElement},
     shell::{
-        FullscreenSurface, SNAP_PREVIEW_ALPHA, SnapPreviewState, WindowElement, preview_color,
-        WindowRenderElement,
+        FullscreenSurface, SNAP_PREVIEW_ALPHA, SnapPreviewState, WindowElement, WindowRenderElement,
+        is_panel_window, preview_color,
     },
 };
 
@@ -171,6 +171,54 @@ fn snap_preview(
     Some((Rectangle::new(rect.loc - geo.loc, rect.size), alpha))
 }
 
+/// Render the space in two batches around the dim.
+///
+/// The desktop's own panel is an ordinary toplevel, not a layer-shell Top
+/// surface, so a single space list puts it behind the dim together with the
+/// applications. Its launcher, context menu, notifications and the session
+/// question are all drawn in that window, which made every one of them come up
+/// underneath the darkening. Splitting the list lets the panel stay lit while
+/// the applications behind it dim; the order within each batch is unchanged.
+fn space_elements_around_dim<R>(
+    renderer: &mut R,
+    space: &Space<WindowElement>,
+    output: &Output,
+    geometry: &Rectangle<i32, Logical>,
+    scale: Scale<f64>,
+) -> (
+    Vec<OutputRenderElements<R, WindowRenderElement<R>>>,
+    Vec<OutputRenderElements<R, WindowRenderElement<R>>>,
+)
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let mut panels = Vec::new();
+    let mut windows = Vec::new();
+    for element in space.elements_for_output(output).rev() {
+        let Some(location) = space.element_location(element) else {
+            continue;
+        };
+        let render_location = location - SpaceElement::geometry(element).loc - geometry.loc;
+        let elements: Vec<WindowRenderElement<R>> = AsRenderElements::<R>::render_elements(
+            element,
+            renderer,
+            render_location.to_physical_precise_round(scale),
+            scale,
+            1.0,
+        );
+        let target = if is_panel_window(element) {
+            &mut panels
+        } else {
+            &mut windows
+        };
+        target.extend(elements.into_iter().map(|element| {
+            OutputRenderElements::Space(SpaceRenderElements::Element(Wrap::from(element)))
+        }));
+    }
+    (panels, windows)
+}
+
 #[profiling::function]
 pub fn output_elements<R>(
     output: &Output,
@@ -277,23 +325,23 @@ where
         let (above, below) = layers_around_windows(output, false);
         output_render_elements.extend(layer_elements(renderer, output, &above));
 
-        if dim_alpha > 0.0 {
-            output_render_elements
-                .push(OutputRenderElements::Solid(dim::element(output, dim_alpha)));
-        }
-
+        // The dim darkens the applications, but not the panel: its menus and
+        // notifications are drawn in the panel's window, and putting the whole
+        // space behind the dim made them come up under it. The panel's own
+        // elements go in front of the dim, everything else behind.
         if let Some(geometry) = space.output_geometry(output) {
             let scale = Scale::from(output.current_scale().fractional_scale());
-            output_render_elements.extend(
-                space
-                    .render_elements_for_region(renderer, &geometry, scale, 1.0)
-                    .into_iter()
-                    .map(|element| {
-                        OutputRenderElements::Space(SpaceRenderElements::Element(Wrap::from(
-                            element,
-                        )))
-                    }),
-            );
+            let (panels, windows) =
+                space_elements_around_dim(renderer, space, output, &geometry, scale);
+            output_render_elements.extend(panels);
+            if dim_alpha > 0.0 {
+                output_render_elements
+                    .push(OutputRenderElements::Solid(dim::element(output, dim_alpha)));
+            }
+            output_render_elements.extend(windows);
+        } else if dim_alpha > 0.0 {
+            output_render_elements
+                .push(OutputRenderElements::Solid(dim::element(output, dim_alpha)));
         }
 
         output_render_elements.extend(layer_elements(renderer, output, &below));

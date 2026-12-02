@@ -776,6 +776,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let _ = xwm.raise_window(surface);
                 }
                 keyboard.set_focus(self, Some(window.into()), serial);
+                // A click focuses and raises the window, but the panel is
+                // furniture: it must not end up underneath what was clicked.
+                self.keep_panel_on_top();
                 return;
             }
 

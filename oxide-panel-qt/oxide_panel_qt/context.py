@@ -31,6 +31,7 @@ class ContextMenu(ShieldedSurface):
         self.rows.setSpacing(2)
         self._square = None
         self._queued: tuple[object, QPoint] | None = None
+        self._pin_button: QPushButton | None = None
 
     # ------------------------------------------------------------- lifecycle
 
@@ -54,6 +55,9 @@ class ContextMenu(ShieldedSurface):
         self.plate.resize(width, height)
         self.place(QPoint(x, y))
         self.open_at()
+
+    def is_closing(self) -> bool:
+        return self._closing
 
     def close_now(self) -> None:
         self._fade_serial += 1
@@ -91,6 +95,7 @@ class ContextMenu(ShieldedSurface):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+        self._pin_button = None
         for action, label, icon, asset in self.panel.bar.context_rows(square):
             button = QPushButton(self.plate)
             button.setObjectName("ContextRow")
@@ -105,6 +110,8 @@ class ContextMenu(ShieldedSurface):
             button.clicked.connect(
                 lambda _checked=False, a=action, s=square: self._acted(a, s)
             )
+            if action in ("pin", "unpin"):
+                self._pin_button = button
             self.rows.addWidget(button)
 
     def _acted(self, action: str, square) -> None:
@@ -114,6 +121,30 @@ class ContextMenu(ShieldedSurface):
         elif action in ("pin", "unpin"):
             self.panel.layout_conf.toggle_pin(square.key)
             self.panel.bar.sync(self.panel.windows)
+            # Update the row that was pressed instead of rebuilding the menu
+            # from inside that button's own click handler. Replacing the sender
+            # there is what tore the menu apart.
+            pinned = self.panel.layout_conf.is_pinned(square.key)
+            if self._pin_button is not None:
+                self._pin_button.setText(
+                    "Unpin from panel" if pinned else "Pin to panel"
+                )
+                self._pin_button.setIcon(
+                    QIcon(
+                        images.asset_pixmap(
+                            "unpin.svg" if pinned else "pin.svg", ICON_SIZE
+                        )
+                    )
+                )
+                # "Pin to panel" and "Unpin from panel" are not the same
+                # width; let the plate grow (or shrink) to the new row instead
+                # of clipping the label.
+                self.plate.layout().activate()
+                hint = self.plate.sizeHint()
+                self.plate.resize(
+                    max(self.plate.width(), hint.width()), max(1, hint.height())
+                )
+            return
         elif action == "launch":
             self.panel.channel.send(f"launch\t{square.key}")
         self.panel.close_context()

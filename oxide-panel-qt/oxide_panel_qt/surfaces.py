@@ -19,7 +19,8 @@ from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 from . import easings
 from .animation import Animate, Driver
 
-MENU_SLIDE = 10
+MENU_SLIDE = 20
+SLIDE_MS = 220
 
 
 class ShieldedSurface(QWidget):
@@ -62,6 +63,23 @@ class ShieldedSurface(QWidget):
     def set_content(self, widget: QWidget) -> None:
         self._content = widget
         widget.setGraphicsEffect(self._effect)
+
+    def _refresh_effect(self) -> None:
+        """Give the content a fresh effect at its current size.
+
+        Qt caches the effect's source at the size it had when the effect was
+        installed. These surfaces are built once and resized when they open, so
+        an old effect can leave the part of the plate that grew without a
+        source: the plate paints on the left and stops early while its buttons
+        carry on. Re-creating it after the resize costs one effect and removes
+        that whole class of half-painted popups.
+        """
+        if self._content is None:
+            return
+        self._content.setGraphicsEffect(None)
+        self._effect = QGraphicsOpacityEffect(self._content)
+        self._effect.setOpacity(1.0)
+        self._content.setGraphicsEffect(self._effect)
 
     def place(self, point: QPoint) -> None:
         self._resting = QPoint(point)
@@ -129,37 +147,45 @@ class ShieldedSurface(QWidget):
     def fade_in(self, duration: int = 180) -> None:
         self._closing = False
         self._effect.setOpacity(0.0)
-        self._fade(0.0, 1.0, duration, easings.ease_in_out)
+        self._fade(0.0, 1.0, duration, easings.ease_out)
 
     def fade_out(self, duration: int = 180, on_done=None) -> None:
         self._closing = True
-        self._fade(self._effect.opacity(), 0.0, duration, easings.ease_in_out, on_done)
+        self._fade(self._effect.opacity(), 0.0, duration, easings.ease_in, on_done)
 
     def open_at(self) -> None:
         """Show with a fade and the panel's slide in from its edge."""
         self._closing = False
+        self._refresh_effect()
         self._effect.setOpacity(0.0)
         self.show()
         self.raise_()
         self.panel.update_mask()
-        self._fade(0.0, 1.0, 180, easings.ease_in_out)
-        distance = MENU_SLIDE if self.panel.panel_position == "top" else -MENU_SLIDE
+        # Popups are small plates on a full-output transparent window. A full
+        # frame on open means a plate resized for this showing cannot inherit
+        # stale pixels from whatever was in that part of the window before.
+        self._fade(0.0, 1.0, SLIDE_MS, easings.ease_out)
+        # Tucked under the bar first, then slid out of it — the old panel's
+        # direction on both edges.
+        distance = -MENU_SLIDE if self.panel.panel_position == "top" else MENU_SLIDE
         self._slide = distance
         self._apply_position()
-        self._move(0, 180, easings.ease_out)
+        self._move(0, SLIDE_MS, easings.ease_out)
 
-    def close_surface(self, duration: int = 180) -> None:
+    def close_surface(self, duration: int = SLIDE_MS) -> None:
         if not self.isVisible():
             return
         self._closing = True
+        # A surface on its way out accelerates away; that is the old panel's
+        # cubic ease-in, not the fade-in played backwards.
         self._fade(
             self._effect.opacity(),
             0.0,
             duration,
-            easings.ease_in_out,
+            easings.ease_out,
             on_done=self._hidden,
         )
-        distance = MENU_SLIDE if self.panel.panel_position == "top" else -MENU_SLIDE
+        distance = -MENU_SLIDE if self.panel.panel_position == "top" else MENU_SLIDE
         self._move(distance, duration, easings.ease_in)
 
     def _hidden(self) -> None:

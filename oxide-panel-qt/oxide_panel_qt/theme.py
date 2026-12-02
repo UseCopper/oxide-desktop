@@ -99,13 +99,13 @@ QLabel#Clock {{
 /* The app menu opened by a right click: the bar's fill, the same radius. */
 QFrame#ContextMenu {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {BAR_PANEL_ALPHA});
-    border: 1px solid rgba(255, 255, 255, {MENU_EDGE_ALPHA});
+    border: 1px solid rgba(255, 255, 255, 0.07);
     border-radius: {MENU_RADIUS}px;
-    padding: 5px;
+    padding: 4px;
 }}
 QPushButton#ContextRow {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
-    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border: none;
     border-radius: {CELL_RADIUS}px;
     padding: 7px 10px;
     text-align: left;

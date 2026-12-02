@@ -12,8 +12,12 @@
 //! render pass.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, AtomicUsize, Ordering},
+    },
 };
 
 use gtk4::{gio, glib, prelude::*};
@@ -33,6 +37,20 @@ pub const NAME: &str = "org.oxide.Desktop";
 const PATH: &str = "/org/oxide/Desktop";
 const INTERFACE: &str = "org.oxide.Desktop";
 
+/// The name media players use to ask the desktop not to blank.
+///
+/// This is the interface a screensaver service provides on every freedesktop
+/// desktop. Players that support idle-inhibit use the Wayland protocol, but the
+/// ones that do not — Firefox among them — call this over D-Bus instead of
+/// leaving the compositor to guess from their window contents.
+pub const SCREENSAVER_NAME: &str = "org.freedesktop.ScreenSaver";
+
+/// Both spellings are in the wild: the screensaver historically exported
+/// `/ScreenSaver`, while Chromium and `xdg-desktop-portal-gtk` ask
+/// `/org/freedesktop/ScreenSaver`. A service that exports only one of them
+/// misses half the players.
+const SCREENSAVER_PATHS: [&str; 2] = ["/ScreenSaver", "/org/freedesktop/ScreenSaver"];
+
 /// A change the compositor has been asked to make to itself.
 #[derive(Debug, Clone)]
 pub enum Change {
@@ -46,6 +64,8 @@ pub enum Change {
     DisplayMode { output: String, mode: String },
     /// Make one display the first in the layout.
     DisplayPrimary { output: String },
+    /// A client asked the screensaver to count it as user activity.
+    Activity,
 }
 
 const INTROSPECTION: &str = r#"
@@ -100,20 +120,136 @@ const INTROSPECTION: &str = r#"
 </node>
 "#;
 
+/// The screensaver interface players call to say "I am playing something".
+///
+/// `Inhibit` and `UnInhibit` are the pair Firefox, Chromium and the Inhibit
+/// portal use. The rest is the rest of the historical interface: apps call
+/// `SimulateUserActivity` to reset the idle timer, and a few read the state
+/// back. Keeping the whole surface means a player cannot be told the
+/// screensaver does not exist just because it asked a question first.
+const SCREENSAVER_INTROSPECTION: &str = r#"
+<node>
+  <interface name="org.freedesktop.ScreenSaver">
+    <method name="Inhibit">
+      <arg type="s" direction="in" name="application_name"/>
+      <arg type="s" direction="in" name="reason"/>
+      <arg type="u" direction="out" name="cookie"/>
+    </method>
+    <method name="UnInhibit">
+      <arg type="u" direction="in" name="cookie"/>
+    </method>
+    <method name="Throttle">
+      <arg type="s" direction="in" name="application_name"/>
+      <arg type="s" direction="in" name="reason"/>
+      <arg type="u" direction="out" name="cookie"/>
+    </method>
+    <method name="UnThrottle">
+      <arg type="u" direction="in" name="cookie"/>
+    </method>
+    <method name="SimulateUserActivity"/>
+    <method name="GetActive">
+      <arg type="b" direction="out" name="active"/>
+    </method>
+    <method name="SetActive">
+      <arg type="b" direction="in" name="active"/>
+      <arg type="b" direction="out" name="ok"/>
+    </method>
+    <method name="GetActiveTime">
+      <arg type="u" direction="out" name="seconds"/>
+    </method>
+    <method name="GetSessionIdleTime">
+      <arg type="u" direction="out" name="seconds"/>
+    </method>
+    <method name="Lock"/>
+    <signal name="ActiveChanged">
+      <arg type="b" name="active"/>
+    </signal>
+  </interface>
+</node>
+"#;
+
+/// The idle inhibitors clients have asked the screensaver for.
+///
+/// A cookie belongs to the bus name that asked for it: an old inhibitor cannot
+/// be cancelled by a different client, and a client that disconnects takes its
+/// inhibitors with it instead of keeping the screen on forever.
+#[derive(Debug)]
+pub struct Inhibits {
+    inner: Mutex<InhibitsInner>,
+    active: AtomicUsize,
+    next_cookie: AtomicU32,
+}
+
+#[derive(Debug, Default)]
+struct InhibitsInner {
+    /// Cookie → the unique bus name that asked for it.
+    cookies: HashMap<u32, String>,
+}
+
+impl Inhibits {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(InhibitsInner::default()),
+            active: AtomicUsize::new(0),
+            next_cookie: AtomicU32::new(1),
+        }
+    }
+
+    /// How many inhibitors are alive. The compositor reads this per frame, so
+    /// it is a counter rather than a lock around the map.
+    pub fn active(&self) -> usize {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    fn add(&self, owner: &str) -> u32 {
+        let cookie = self.next_cookie.fetch_add(1, Ordering::Relaxed);
+        let cookie = if cookie == 0 { 1 } else { cookie };
+        let mut inner = self.lock();
+        inner.cookies.insert(cookie, owner.to_string());
+        self.active.store(inner.cookies.len(), Ordering::SeqCst);
+        cookie
+    }
+
+    fn remove(&self, cookie: u32, owner: &str) {
+        let mut inner = self.lock();
+        if inner
+            .cookies
+            .get(&cookie)
+            .is_some_and(|holder| holder == owner)
+        {
+            inner.cookies.remove(&cookie);
+            self.active.store(inner.cookies.len(), Ordering::SeqCst);
+        }
+    }
+
+    /// Drop every inhibitor a bus name holds, which is what a disconnect means.
+    fn release(&self, owner: &str) {
+        let mut inner = self.lock();
+        inner.cookies.retain(|_, holder| holder != owner);
+        self.active.store(inner.cookies.len(), Ordering::SeqCst);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, InhibitsInner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 /// Offer the service on the session bus. The sender wakes the compositor.
 pub fn start(
     sender: Sender<Change>,
     appearance: Appearance,
     displays: Arc<Mutex<String>>,
     media_playing: Arc<std::sync::atomic::AtomicBool>,
+    inhibits: Arc<Inhibits>,
 ) {
     let state = Arc::new(Mutex::new(appearance));
     let spawned = std::thread::Builder::new()
         .name("oxide-desktop-dbus".to_string())
         .spawn(move || {
             let context = glib::MainContext::new();
-            let _ = context
-                .with_thread_default(|| serve(sender, state, displays, media_playing, &context));
+            let _ = context.with_thread_default(|| {
+                serve(sender, state, displays, media_playing, inhibits, &context)
+            });
         });
     if let Err(err) = spawned {
         tracing::warn!(%err, "desktop: could not start the settings service");
@@ -125,6 +261,7 @@ fn serve(
     state: Arc<Mutex<Appearance>>,
     displays: Arc<Mutex<String>>,
     media_playing: Arc<std::sync::atomic::AtomicBool>,
+    inhibits: Arc<Inhibits>,
     context: &glib::MainContext,
 ) {
     let connection = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
@@ -147,6 +284,7 @@ fn serve(
     };
     let handled = state.clone();
     let displays_handled = displays.clone();
+    let settings_sender = sender.clone();
     let registration = connection
         .register_object(PATH, &interface)
         .method_call(
@@ -154,7 +292,7 @@ fn serve(
                 handle(
                     &handled,
                     &displays_handled,
-                    &sender,
+                    &settings_sender,
                     method,
                     parameters,
                     invocation,
@@ -175,22 +313,147 @@ fn serve(
         |_, _| tracing::warn!("desktop: the settings name was lost to another owner"),
     );
 
-    // The node owns the interface info the registration borrows, so it lives as
-    // long as the loop does.
+    // The screensaver interface. Players that do not use idle-inhibit say "I am
+    // playing a video" here, and say it again when they stop; the compositor
+    // treats their inhibitor as activity rather than guessing from how busy a
+    // window looks. Firefox calls this directly.
+    let screen_saver_node = match gio::DBusNodeInfo::for_xml(SCREENSAVER_INTROSPECTION) {
+        Ok(node) => node,
+        Err(err) => {
+            tracing::warn!(%err, "desktop: bad screensaver introspection");
+            return;
+        }
+    };
+    let Some(screen_saver_interface) = screen_saver_node.lookup_interface(SCREENSAVER_NAME)
+    else {
+        tracing::warn!("desktop: the screensaver interface is missing");
+        return;
+    };
+    for path in SCREENSAVER_PATHS {
+        let inhibited = inhibits.clone();
+        let activity = sender.clone();
+        if let Err(err) = connection
+            .register_object(path, &screen_saver_interface)
+            .method_call(
+                move |_connection, owner, _path, _interface, method, parameters, invocation| {
+                    screen_saver_call(&inhibited, &activity, owner, method, parameters, invocation);
+                },
+            )
+            .build()
+        {
+            tracing::warn!(%err, %path, "desktop: could not register the screensaver object");
+        }
+    }
+
+    // Whether the name is ours decides nothing in this process, but it is worth
+    // saying in the log: when another desktop's screensaver owns it, players'
+    // inhibitors are delivered there instead, which is what happens when Oxide
+    // runs nested inside a full session.
+    gio::bus_own_name_on_connection(
+        &connection,
+        SCREENSAVER_NAME,
+        gio::BusNameOwnerFlags::NONE,
+        |_, _| tracing::info!("desktop: the screensaver name is ours"),
+        |_, _| tracing::debug!("desktop: the screensaver name belongs to another service"),
+    );
+
+    // A client that disconnects without UnInhibit must not keep the screen on
+    // forever: its cookies belong to its unique bus name, which is what
+    // disappears from `NameOwnerChanged`.
+    let released = inhibits.clone();
+    let _name_owner_subscription = connection.subscribe_to_signal(
+        Some("org.freedesktop.DBus"),
+        Some("org.freedesktop.DBus"),
+        Some("NameOwnerChanged"),
+        Some("/org/freedesktop/DBus"),
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |signal| {
+            if let Some((_, old_owner, _)) = signal.parameters.get::<(String, String, String)>()
+                && !old_owner.is_empty()
+            {
+                released.release(&old_owner);
+            }
+        },
+    );
+
+    // The nodes own the interface info the registrations borrow, so they live
+    // as long as the loop does.
     let _node = node;
+    let _screen_saver_node = screen_saver_node;
 
     // What is playing, for the idle timers. A player that says "Playing" over
-    // MPRIS is the one thing that should keep the screen on while hands are
-    // still, so the answer is polled here, away from the compositor's frames.
+    // MPRIS is one thing that should keep the screen on while hands are still,
+    // so the answer is polled here, away from the compositor's frames.
     let watcher_connection = connection.clone();
     let watcher_media = media_playing.clone();
-    glib::timeout_add_seconds_local(2, move || {
-        let playing = mpris_playing(&watcher_connection);
-        watcher_media.store(playing, std::sync::atomic::Ordering::SeqCst);
-        glib::ControlFlow::Continue
-    });
+    // Attach to the context this thread actually runs, not the process-wide
+    // default one: `timeout_add_seconds_local` uses the global default context,
+    // which nobody iterates here, so the poll would never fire.
+    let poll = glib::source::timeout_source_new_seconds(
+        2,
+        Some("oxide-desktop-media-poll"),
+        glib::Priority::DEFAULT,
+        move || {
+            watcher_media.store(mpris_playing(&watcher_connection), Ordering::SeqCst);
+            glib::ControlFlow::Continue
+        },
+    );
+    poll.attach(Some(context));
 
     glib::MainLoop::new(Some(context), false).run();
+}
+
+/// Answer a call on the screensaver interface.
+///
+/// `Inhibit` is the one that matters: while at least one is alive the screen is
+/// being watched, and the idle clock is refreshed. The remaining calls are the
+/// rest of the convention, answered so a player does not decide the service is
+/// broken halfway through.
+fn screen_saver_call(
+    inhibits: &Inhibits,
+    activity: &Sender<Change>,
+    owner: Option<&str>,
+    method: &str,
+    parameters: glib::Variant,
+    invocation: gio::DBusMethodInvocation,
+) {
+    let owner = owner.unwrap_or_default();
+    match method {
+        "Inhibit" | "Throttle" => {
+            let cookie = inhibits.add(owner);
+            if let Some((app, reason)) = parameters.get::<(String, String)>() {
+                tracing::info!(app, reason, cookie, "desktop: screen blanking inhibited");
+            }
+            invocation.return_value(Some(&(cookie,).to_variant()));
+        }
+        "UnInhibit" | "UnThrottle" => {
+            if let Some((cookie,)) = parameters.get::<(u32,)>() {
+                inhibits.remove(cookie, owner);
+                tracing::info!(cookie, "desktop: screen blanking inhibitor released");
+            }
+            invocation.return_value(None);
+        }
+        "SimulateUserActivity" => {
+            let _ = activity.send(Change::Activity);
+            invocation.return_value(None);
+        }
+        "SetActive" => invocation.return_value(Some(&false.to_variant())),
+        "GetActive" => invocation.return_value(Some(&false.to_variant())),
+        "GetActiveTime" | "GetSessionIdleTime" => {
+            invocation.return_value(Some(&0u32.to_variant()));
+        }
+        "Lock" => invocation.return_value(None),
+        _ => invocation.return_value(None),
+    }
+}
+
+/// Whether a player's `org.mpris.MediaPlayer2.Player` properties say playing.
+fn playing(properties: &std::collections::HashMap<String, glib::Variant>) -> bool {
+    properties
+        .get("PlaybackStatus")
+        .and_then(|value| value.get::<String>())
+        .is_some_and(|status| status == "Playing")
 }
 
 /// Whether any media player on the bus says it is playing right now.
@@ -215,30 +478,30 @@ fn mpris_playing(connection: &gio::DBusConnection) -> bool {
         if !name.starts_with("org.mpris.MediaPlayer2.") {
             continue;
         }
+        // `GetAll` hands back `a{sv}` directly, so the strings inside are
+        // plain variants instead of a variant wrapped in a tuple. Asking for
+        // `PlaybackStatus` with `Properties.Get` and then reading the reply as
+        // `(String,)` never matched the string inside, so every player looked
+        // stopped and the screen blanked during playback.
         let Ok(status) = connection.call_sync(
             Some(name.as_str()),
             "/org/mpris/MediaPlayer2",
             "org.freedesktop.DBus.Properties",
-            "Get",
-            Some(&(
-                "org.mpris.MediaPlayer2.Player",
-                "PlaybackStatus",
-            )
-                .to_variant()),
-            Some(glib::VariantTy::new("(v)").expect("valid")),
+            "GetAll",
+            Some(&("org.mpris.MediaPlayer2.Player",).to_variant()),
+            Some(glib::VariantTy::new("(a{sv})").expect("valid")),
             gio::DBusCallFlags::NONE,
             500,
             gio::Cancellable::NONE,
         ) else {
             continue;
         };
-        let Some((boxed,)) = status.get::<(glib::Variant,)>() else {
+        let Some((properties,)) = status
+            .get::<(std::collections::HashMap<String, glib::Variant>,)>()
+        else {
             continue;
         };
-        let Some((playing,)) = boxed.get::<(String,)>() else {
-            continue;
-        };
-        if playing == "Playing" {
+        if playing(&properties) {
             return true;
         }
     }
@@ -461,6 +724,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.backend_data.set_primary_display(&output);
                 self.refresh_display_summary();
             }
+            Change::Activity => {
+                let now = std::time::Instant::now();
+                self.last_activity = now;
+                self.idle_suspended = false;
+                if let Some(screensaver) = self.screensaver.as_mut() {
+                    screensaver.wake(now);
+                }
+            }
         }
     }
 }
@@ -506,5 +777,42 @@ mod tests {
             );
         }
         assert!(interface.lookup_signal("AppearanceChanged").is_some());
+    }
+
+    #[test]
+    fn an_mpris_property_sheet_says_when_it_is_playing() {
+        let mut properties = std::collections::HashMap::new();
+        properties.insert("PlaybackStatus".to_string(), "Playing".to_variant());
+        assert!(playing(&properties));
+
+        properties.insert("PlaybackStatus".to_string(), "Paused".to_variant());
+        assert!(!playing(&properties));
+
+        properties.clear();
+        assert!(!playing(&properties));
+    }
+
+    #[test]
+    fn a_screensaver_inhibitor_belongs_to_the_client_that_asked() {
+        let inhibits = Inhibits::new();
+        let first = inhibits.add(":1.10");
+        let second = inhibits.add(":1.20");
+        assert_eq!(inhibits.active(), 2);
+        assert_ne!(first, second);
+
+        // Another client cannot release a cookie it does not own.
+        inhibits.remove(first, ":1.20");
+        assert_eq!(inhibits.active(), 2);
+
+        inhibits.remove(first, ":1.10");
+        assert_eq!(inhibits.active(), 1);
+
+        // A disconnect releases every inhibitor that client held, and nothing
+        // belonging to anyone else.
+        let third = inhibits.add(":1.30");
+        inhibits.release(":1.20");
+        assert_eq!(inhibits.active(), 1);
+        inhibits.remove(third, ":1.30");
+        assert_eq!(inhibits.active(), 0);
     }
 }

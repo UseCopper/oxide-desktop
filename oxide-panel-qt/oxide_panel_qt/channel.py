@@ -44,7 +44,12 @@ class Channel(QObject):
         self._reconnect.setSingleShot(True)
         self._reconnect.setInterval(RECONNECT_INTERVAL_MS)
         self._reconnect.timeout.connect(self._connect)
-        self._connect()
+        # Connect once the event loop is running, not here. The socket is
+        # usually there already, so connecting from the constructor emits
+        # `connected` before the panel has had a chance to connect it: the
+        # first connection's `reserve` and `accent` were never sent, and the
+        # compositor kept the bar's strip for the windows to tile over.
+        QTimer.singleShot(0, self._connect)
 
     # ------------------------------------------------------------- lifecycle
 
@@ -94,6 +99,9 @@ class Channel(QObject):
         self._schedule_reconnect()
 
     # ------------------------------------------------------------------ send
+
+    def is_connected(self) -> bool:
+        return self._socket is not None
 
     def send(self, message: str) -> None:
         if self._socket is None:

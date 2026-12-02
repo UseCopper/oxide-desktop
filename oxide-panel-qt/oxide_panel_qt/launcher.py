@@ -18,23 +18,28 @@ from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QSpacerItem,
     QVBoxLayout,
     QWidget,
 )
 
 from . import desktop, easings, images
-from .surfaces import MENU_SLIDE, ShieldedSurface
+from .animation import Animate
+from .surfaces import MENU_SLIDE, SLIDE_MS, ShieldedSurface
 
 LAUNCHER_WIDTH = 360
 LAUNCHER_HEIGHT = 560
 ICON_SIZE = 18
 LAUNCHER_GAP = 6
 ACTION_ICON = 18
+CONFIRM_FADE_MS = 180
 
 
 class SearchField(QLineEdit):
@@ -63,6 +68,10 @@ class SearchField(QLineEdit):
             self.navigate.emit(-1)
             return
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # Super+Return is a combination for whatever it means; it is not a
+            # click on the row under the selection.
+            if event.modifiers() & Qt.KeyboardModifier.MetaModifier:
+                return
             self.activated.emit()
             return
         super().keyPressEvent(event)
@@ -73,14 +82,21 @@ class Launcher(ShieldedSurface):
         super().__init__(panel, driver, parent)
         self.plate = QFrame(self)
         self.plate.setObjectName("Launcher")
-        self.plate.setFixedSize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT)
+        self.plate.setFixedWidth(LAUNCHER_WIDTH)
+        self.plate.resize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT)
         self.set_content(self.plate)
         self._build()
         self._rows: list[QPushButton] = []
+        self._apps_signature: tuple | None = None
         self._picked = -1
         self._filtered: list = []
         self._launcher = None
         self._closing = False
+        self._confirmation: str | None = None
+        self._action_button: QPushButton | None = None
+        self._confirm_effect: QGraphicsOpacityEffect | None = None
+        self._confirm_serial = 0
+        self._confirm_height = 0
 
     def wants_keyboard(self) -> bool:
         return True
@@ -88,7 +104,10 @@ class Launcher(ShieldedSurface):
     def _build(self) -> None:
         outer = QVBoxLayout(self.plate)
         outer.setContentsMargins(8, 8, 8, 8)
-        outer.setSpacing(6)
+        outer.setSpacing(0)
+        # Explicit gaps keep the base menu untouched while the answer grows:
+        # layout spacing would appear for the first frame of the growth and
+        # push everything above it up by one frame.
 
         self.search = SearchField(self.plate)
         self.search.setObjectName("LauncherSearch")
@@ -98,6 +117,9 @@ class Launcher(ShieldedSurface):
         self.search.activated.connect(self._activate_picked)
         self.search.taken_back.connect(self.close_launcher)
         outer.addWidget(self.search)
+        outer.addItem(
+            QSpacerItem(0, 6, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        )
 
         self.scroll = QScrollArea(self.plate)
         self.scroll.setWidgetResizable(True)
@@ -113,8 +135,16 @@ class Launcher(ShieldedSurface):
         self.empty = QLabel("No applications match", self.plate)
         self.empty.setObjectName("LauncherEmpty")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # It takes the list's place, so the foot stays on the bottom edge
+        # whether the list has rows or not.
+        self.empty.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.empty.hide()
         outer.addWidget(self.empty)
+        outer.addItem(
+            QSpacerItem(0, 6, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        )
 
         footer = QWidget(self.plate)
         footer.setObjectName("LauncherFooter")
@@ -135,7 +165,9 @@ class Launcher(ShieldedSurface):
         logout.setIconSize(QSize(ACTION_ICON, ACTION_ICON))
         logout.setToolTip("Log out")
         logout.setFlat(True)
-        logout.clicked.connect(lambda: self.panel.ask_session("logout", self))
+        logout.clicked.connect(
+            lambda _checked=False, button=logout: self._action_pressed("logout", button)
+        )
         foot.addWidget(logout)
         power = QPushButton(footer)
         power.setObjectName("LauncherAction")
@@ -143,9 +175,54 @@ class Launcher(ShieldedSurface):
         power.setIconSize(QSize(ACTION_ICON, ACTION_ICON))
         power.setToolTip("Shut down")
         power.setFlat(True)
-        power.clicked.connect(lambda: self.panel.ask_session("shutdown", self))
+        power.clicked.connect(
+            lambda _checked=False, button=power: self._action_pressed("shutdown", button)
+        )
         foot.addWidget(power)
         outer.addWidget(footer)
+
+        self.confirm_widget = QWidget(self.plate)
+        self.confirm_widget.setObjectName("LauncherConfirm")
+        self.confirm_widget.setAttribute(
+            Qt.WidgetAttribute.WA_StyledBackground, True
+        )
+        confirm = QVBoxLayout(self.confirm_widget)
+        confirm.setContentsMargins(12, 14, 12, 12)
+        confirm.setSpacing(10)
+        separator = QFrame(self.confirm_widget)
+        separator.setObjectName("HeaderSeparator")
+        separator.setFixedHeight(1)
+        confirm.addWidget(separator)
+        self.confirm_question = QLabel(self.confirm_widget)
+        self.confirm_question.setObjectName("DialogQuestion")
+        self.confirm_question.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        confirm.addWidget(self.confirm_question)
+        answers = QWidget(self.confirm_widget)
+        answers_row = QHBoxLayout(answers)
+        answers_row.setContentsMargins(0, 0, 0, 0)
+        answers_row.setSpacing(10)
+        self.confirm_cancel = QPushButton("Cancel", answers)
+        self.confirm_cancel.setObjectName("DialogButton")
+        self.confirm_cancel.setFlat(True)
+        self.confirm_cancel.clicked.connect(
+            lambda _checked=False: self._cancel_confirmation()
+        )
+        answers_row.addWidget(self.confirm_cancel)
+        answers_row.addStretch(1)
+        self.confirm_button = QPushButton("Log out", answers)
+        self.confirm_button.setObjectName("DialogButton")
+        self.confirm_button.setProperty("kind", "confirm")
+        self.confirm_button.clicked.connect(
+            lambda _checked=False: self._confirm_action()
+        )
+        answers_row.addWidget(self.confirm_button)
+        confirm.addWidget(answers)
+        self.confirm_widget.hide()
+        outer.addWidget(self.confirm_widget)
+        self.growth_widget = QWidget(self.plate)
+        self.growth_widget.setFixedHeight(0)
+        self.growth_widget.hide()
+        outer.addWidget(self.growth_widget)
 
     @staticmethod
     def _user_name() -> str:
@@ -170,34 +247,47 @@ class Launcher(ShieldedSurface):
     def open_launcher(self) -> None:
         if self.is_open():
             return
+        if not self.panel.channel.is_connected():
+            # A menu that cannot start anything is worse than no menu.
+            return
         self._closing = False
+        if self._confirmation is not None:
+            self._cancel_confirmation(animate=False)
+        self.growth_widget.setFixedHeight(0)
+        self.growth_widget.hide()
+        self.plate.resize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT)
         self._rebuild()
         self.search.clear()
         self._filter("")
         self._place()
-        self.show()
-        self.raise_()
-        self.panel.update_mask()
+        # The menu comes out of the bar and fades in, as it did before the port.
+        self.open_at()
         self.panel.tooltips_suppressed(True)
-        self.fade_in(180)
         self.search.setFocus(Qt.FocusReason.OtherFocusReason)
         self.panel.grab_keyboard(True)
 
     def close_launcher(self) -> None:
         if not self.is_open() or self._closing:
             return
+        self._cancel_confirmation(animate=False)
+        try:
+            ready = self._effect is not None and self._effect.isEnabled()
+        except RuntimeError:
+            ready = False
+        if not ready:
+            self._restore_plate_effect()
         self._closing = True
         self.panel.grab_keyboard(False)
         self.panel.tooltips_suppressed(False)
-        distance = MENU_SLIDE if self.panel.panel_position == "top" else -MENU_SLIDE
+        distance = -MENU_SLIDE if self.panel.panel_position == "top" else MENU_SLIDE
         self._fade(
             self._effect.opacity(),
             0.0,
-            180,
-            easings.ease_in_out,
+            SLIDE_MS,
+            easings.ease_in,
             on_done=self._hidden,
         )
-        self._move(distance, 180, easings.ease_in)
+        self._move(distance, SLIDE_MS, easings.ease_in)
 
     def dismissed(self) -> None:
         self.close_launcher()
@@ -206,24 +296,188 @@ class Launcher(ShieldedSurface):
         bar = self.panel.bar_rect()
         x = 10
         if self.panel.panel_position == "bottom":
-            y = bar.top() - LAUNCHER_HEIGHT - LAUNCHER_GAP
+            y = bar.top() - self.plate.height() - LAUNCHER_GAP
         else:
             y = bar.bottom() + 1 + LAUNCHER_GAP
         self.place(QPoint(x, y))
 
+    # ------------------------------------------------------- session answers
+
+    def _action_pressed(self, what: str, button: QPushButton) -> None:
+        if self._confirmation is not None:
+            return
+        self._confirmation = what
+        self._action_button = button
+        button.setEnabled(False)
+        self.confirm_question.setText(
+            "Log out now?" if what == "logout" else "Shut down now?"
+        )
+        self.confirm_button.setText("Log out" if what == "logout" else "Shut down")
+
+        # An empty widget grows with the plate, so the app list keeps its size
+        # and the new space stays empty until the answer fades in.
+        self.confirm_widget.show()
+        self.confirm_widget.adjustSize()
+        self.confirm_widget.layout().activate()
+        self._confirm_height = self.confirm_widget.height()
+        self.confirm_widget.hide()
+        self.growth_widget.show()
+        self.growth_widget.setFixedHeight(0)
+
+        self._confirm_serial += 1
+        serial = self._confirm_serial
+        self._fade_serial += 1
+
+        if self._effect is not None:
+            self._effect.setEnabled(False)
+
+        def grow(eased: float) -> None:
+            if serial == self._confirm_serial:
+                height = round(self._confirm_height * eased)
+                self.growth_widget.setFixedHeight(height)
+                self.plate.resize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT + height)
+
+        def grown() -> None:
+            if serial != self._confirm_serial:
+                return
+            self.growth_widget.setFixedHeight(0)
+            self.growth_widget.hide()
+            self.confirm_widget.show()
+            effect = QGraphicsOpacityEffect(self.confirm_widget)
+            effect.setOpacity(0.0)
+            self.confirm_widget.setGraphicsEffect(effect)
+            self._confirm_effect = effect
+            Animate(
+                self.driver,
+                CONFIRM_FADE_MS,
+                lambda t: t,
+                lambda t: effect.setOpacity(t) if serial == self._confirm_serial else None,
+                on_done=lambda: self._restore_plate_effect()
+                if serial == self._confirm_serial
+                else None,
+            )
+
+        Animate(self.driver, SLIDE_MS, easings.ease_out, grow, on_done=grown)
+
+    def _restore_plate_effect(self) -> None:
+        if self._confirm_effect is not None:
+            self.confirm_widget.setGraphicsEffect(None)
+            self._confirm_effect = None
+        # Removing an effect deletes it, so the plate gets a fresh one.
+        self._effect = QGraphicsOpacityEffect(self.plate)
+        self._effect.setOpacity(1.0)
+        self.plate.setGraphicsEffect(self._effect)
+
+    def _cancel_confirmation(self, animate: bool = True) -> None:
+        if self._confirmation is None:
+            return
+        self._confirmation = None
+        self._confirm_serial += 1
+        serial = self._confirm_serial
+
+        if not animate:
+            if self._confirm_effect is not None:
+                self.confirm_widget.setGraphicsEffect(None)
+                self._confirm_effect = None
+            self.confirm_widget.hide()
+            self.growth_widget.setFixedHeight(0)
+            self.growth_widget.hide()
+            if self._action_button is not None:
+                self._action_button.setEnabled(True)
+            self._action_button = None
+            self.plate.resize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT)
+            self._place()
+            self._restore_plate_effect()
+            return
+
+        effect = self._confirm_effect
+        if effect is None:
+            if self._effect is not None:
+                self._effect.setEnabled(False)
+            effect = QGraphicsOpacityEffect(self.confirm_widget)
+            effect.setOpacity(1.0)
+            self.confirm_widget.setGraphicsEffect(effect)
+            self._confirm_effect = effect
+
+        def fade_out(t: float) -> None:
+            if serial == self._confirm_serial:
+                effect.setOpacity(1.0 - t)
+
+        def faded() -> None:
+            if serial != self._confirm_serial:
+                return
+            effect.setOpacity(0.0)
+            self.confirm_widget.setGraphicsEffect(None)
+            self._confirm_effect = None
+            self.confirm_widget.hide()
+            self.growth_widget.setFixedHeight(self._confirm_height)
+            self.growth_widget.show()
+            if self._action_button is not None:
+                self._action_button.setEnabled(True)
+            self._action_button = None
+
+            def shrink(eased: float) -> None:
+                if serial == self._confirm_serial:
+                    height = round(self._confirm_height * (1.0 - eased))
+                    self.growth_widget.setFixedHeight(height)
+                    self.plate.resize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT + height)
+
+            def shrunk() -> None:
+                if serial != self._confirm_serial:
+                    return
+                self.growth_widget.setFixedHeight(0)
+                self.growth_widget.hide()
+                self.plate.resize(LAUNCHER_WIDTH, LAUNCHER_HEIGHT)
+                self._place()
+                self._restore_plate_effect()
+
+            Animate(self.driver, SLIDE_MS, easings.ease_in, shrink, on_done=shrunk)
+
+        Animate(
+            self.driver,
+            CONFIRM_FADE_MS,
+            lambda t: t,
+            fade_out,
+            on_done=faded,
+        )
+
+    def _confirm_action(self) -> None:
+        what = self._confirmation
+        if what is None:
+            return
+        self._cancel_confirmation(animate=False)
+        self.panel.confirm_session(what, self)
+
     # ----------------------------------------------------------------- list
 
     def _rebuild(self) -> None:
+        # Keep the rows when the list has not changed. Replacing every button
+        # while the menu is hidden leaves the plate's cached opacity effect
+        # source stale, and the second open draws backgrounds without their
+        # icons or labels.
+        apps = desktop.apps()
+        signature = tuple((app.id, app.label(), app.icon) for app in apps)
+        if self._rows and signature == self._apps_signature:
+            return
+        self._apps_signature = signature
         while self.rows_layout.count():
             item = self.rows_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
         self._rows = []
-        for app in desktop.apps():
+        for app in apps:
             button = QPushButton(app.label())
             button.setObjectName("LauncherRow")
             button.setFlat(True)
+            # The label must not make the row wider than the launcher. Left to
+            # its size hint, a long application name widened the scrolled
+            # widget past the viewport, and the next open's
+            # `ensureWidgetVisible` scrolled horizontally — pushing every row's
+            # icon and text out of view behind a blank strip.
+            button.setSizePolicy(
+                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+            )
             button.setIcon(QIcon(images.icon_pixmap(app.icon, ICON_SIZE)))
             button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
             button.setStyleSheet("text-align: left;")
@@ -238,12 +492,12 @@ class Launcher(ShieldedSurface):
         self._filtered = list(self._rows)
 
     def _filter(self, text: str) -> None:
-        needle = text.strip().casefold()
+        needle = text.strip().lower()
         self._filtered = []
         for button in self._rows:
             app_id = button.property("app_id") or ""
             label = desktop.label(app_id)
-            visible = not needle or needle in label.casefold()
+            visible = not needle or needle in label.lower()
             button.setVisible(visible)
             if visible:
                 self._filtered.append(button)
@@ -264,10 +518,13 @@ class Launcher(ShieldedSurface):
                 button.style().polish(button)
         self._picked = index
         self.scroll.ensureWidgetVisible(self._filtered[index], 0, 40)
+        # The list never scrolls sideways; a stale horizontal offset puts the
+        # rows' icons and labels off the left edge of the viewport.
+        self.scroll.horizontalScrollBar().setValue(0)
 
     def _move_selection(self, step: int) -> None:
         if self._filtered:
-            self._pick((self._picked + step) % len(self._filtered))
+            self._pick(max(0, min(self._picked + step, len(self._filtered) - 1)))
 
     def _activate_picked(self) -> None:
         if 0 <= self._picked < len(self._filtered):

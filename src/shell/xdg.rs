@@ -35,7 +35,7 @@ use crate::{
 
 use super::{
     SnapZone,
-    FullscreenSurface, PointerMoveSurfaceGrab, PointerResizeSurfaceGrab, ResizeData,
+    FullscreenSurface, PointerMoveSurfaceGrab, PointerResizeSurfaceGrab, ResizeData, ResizeEdge,
     ResizeGrabState, ResizeState, SurfaceData, WindowElement, advance_resize_configure,
     centered_in, place_new_window, place_new_window_over_parent, work_area_under,
 };
@@ -1500,25 +1500,71 @@ pub(crate) fn handle_toplevel_commit(space: &mut Space<WindowElement>, surface: 
         animation.resolve_content(geometry, Instant::now());
     }
 
-    // Advance the resize pipeline immediately: if the latest intended size
-    // differs from the size that was just committed, request it now instead of
-    // waiting for another pointer frame.
+    // Read the *committed* resize state (if any) and snapshot the committed
+    // geometry atomically with the buffer. The displayed frame is always taken
+    // from this snapshot, so a request can never advance what is drawn. This
+    // covers the in-progress state and the final ack/commit states.
+    let resize = with_states(window.wl_surface().as_deref()?, |states| {
+        let data = states.data_map.get::<RefCell<SurfaceData>>()?;
+        let mut data = data.borrow_mut();
+        match &mut data.resize_state {
+            ResizeState::Resizing(resize)
+            | ResizeState::WaitingForFinalAck(resize, _)
+            | ResizeState::WaitingForCommit(resize) => {
+                resize.committed_size = geometry;
+                Some(*resize)
+            }
+            ResizeState::NotResizing => None,
+        }
+    });
+
+    let new_loc: Option<Point<Option<i32>, Logical>> = resize
+        .filter(|resize| resize.edges.intersects(ResizeEdge::TOP_LEFT))
+        .map(|resize| {
+            let loc = resize.initial_window_location;
+            let size = resize.initial_window_size;
+
+            // The edge opposite the one being dragged stays fixed.
+            let new_x = resize
+                .edges
+                .intersects(ResizeEdge::LEFT)
+                .then_some(loc.x + (size.w - geometry.w));
+
+            let new_y = resize
+                .edges
+                .intersects(ResizeEdge::TOP)
+                .then_some(loc.y + (size.h - geometry.h));
+
+            (new_x, new_y).into()
+        });
+
+    if let Some(new_loc) = new_loc {
+        let mut window_loc = space.element_location(&window)?;
+        if let Some(new_x) = new_loc.x {
+            window_loc.x = new_x;
+        }
+        if let Some(new_y) = new_loc.y {
+            window_loc.y = new_y;
+        }
+
+        if new_loc.x.is_some() || new_loc.y.is_some() {
+            // If TOP or LEFT side of the window got resized, we have to move it
+            space.relocate_element(&window, window_loc);
+        }
+    }
+
+    // Advance the serialized resize pipeline immediately: if the latest intended
+    // size differs from the size that was just committed, request it now instead
+    // of waiting for another pointer frame. This runs for every resize edge.
     advance_resize_configure(&window, space);
 
-    // The final commit has landed when it carries the size the hand released
-    // at. Until then the frame keeps showing that size instead of snapping back
-    // to whatever buffer arrived in between.
+    // The final commit has landed; leave the resize state so the displayed
+    // geometry becomes the plain committed geometry.
     if let Some(surface) = window.wl_surface() {
         with_states(&surface, |states| {
             if let Some(data) = states.data_map.get::<RefCell<SurfaceData>>() {
                 let mut data = data.borrow_mut();
-                let finished = match &data.resize_state {
-                    ResizeState::WaitingForCommit(resize) => {
-                        geometry == resize.last_window_size
-                    }
-                    _ => false,
-                };
-                if finished {
+                if matches!(data.resize_state, ResizeState::WaitingForCommit(_)) {
                     data.resize_state = ResizeState::NotResizing;
                 }
             }

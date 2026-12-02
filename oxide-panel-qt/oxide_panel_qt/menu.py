@@ -14,13 +14,11 @@ cards in). Everything runs on the panel's 16 ms clock.
 
 from __future__ import annotations
 
-import time
-
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
+from PySide6.QtWidgets import QWidget
 
-from . import easings, theme
+from . import easings, images, theme
 from .animation import Driver, phase_value
 
 # Geometry, from the old panel.
@@ -36,55 +34,21 @@ MENU_EDGE_GAP = 8
 TITLE_INSET = 7
 
 # Time, from the old panel.
-MENU_FADE_MS = 180
+MENU_FADE_MS = 220
 CELL_MORPH_MS = 220
-CELL_FADE_MS = 140
+CELL_FADE_MS = 180
+# A card leaving the row fades where it stands, then its neighbours slide
+# over the gap. Same timings as the bar's app squares, so a window closing in
+# the menu reads exactly like an app closing between two others on the bar.
+SLOT_FADE_MS = 140
+SLOT_SLIDE_MS = 250
 PREVIEW_REFRESH_MS = 33
-REVEAL_FALLBACK_MS = 600
-MENU_SLIDE = 10
+REVEAL_FALLBACK_MS = 250
+MENU_SLIDE = 20
 EXCHANGE_WAIT_TICKS = 12
 REQUEST_SIZE = (360, 118)
 
-CLOSE_XBM = bytes(
-    [
-        0x03,
-        0xFF,
-        0x87,
-        0xFF,
-        0xCE,
-        0xFD,
-        0xFC,
-        0xFC,
-        0x78,
-        0xFC,
-        0x78,
-        0xFC,
-        0xFC,
-        0xFC,
-        0xCE,
-        0xFD,
-        0x87,
-        0xFF,
-        0x03,
-        0xFF,
-    ]
-)
-CLOSE_SIZE = 10
-
-
-def glyph_pixels(pattern: bytes, size: int) -> list[tuple[int, int]]:
-    """The set pixels of a 1-bit XBM, bit 0 first — the compositor's own glyph."""
-    bytes_per_row = (size + 7) // 8
-    pixels: list[tuple[int, int]] = []
-    for y in range(size):
-        for x in range(size):
-            index = y * bytes_per_row + x // 8
-            if index < len(pattern) and pattern[index] >> (x % 8) & 1:
-                pixels.append((x, y))
-    return pixels
-
-
-CLOSE_PIXELS = glyph_pixels(CLOSE_XBM, CLOSE_SIZE)
+CLOSE_SIZE = 12
 
 
 def preview_width(width: int, height: int) -> int:
@@ -149,6 +113,36 @@ def menu_left(icon_center: int, bar_width: int, menu_width: int) -> int:
     return max(MENU_EDGE_GAP, min(icon_center - menu_width // 2, furthest))
 
 
+def closing_card_positions(
+    old_order: list[int],
+    old_cells: list[QRect],
+    old_left: int,
+    new_order: list[int],
+    new_cells: list[QRect],
+    new_left: int,
+) -> dict[int, tuple[int, int]]:
+    """Where each surviving card starts and ends when a closing row settles.
+
+    Both ends are in screen space. The menu itself moves while the cards slide
+    (it narrows and re-centres under its icon), and interpolating the cards in
+    the same space as the surface is what stops a card from drifting with the
+    plate instead of staying put under the pointer.
+    """
+    starts = {
+        identifier: old_left + old_cells[index].x()
+        for index, identifier in enumerate(old_order)
+    }
+    ends = {
+        identifier: new_left + new_cells[index].x()
+        for index, identifier in enumerate(new_order)
+    }
+    return {
+        identifier: (starts[identifier], ends[identifier])
+        for identifier in new_order
+        if identifier in starts
+    }
+
+
 def _rounded_plate(rect: QRect, above: bool) -> QPainterPath:
     path = QPainterPath()
     radius = theme.MENU_RADIUS
@@ -206,6 +200,18 @@ class Stage:
     EXCHANGING = "switch-exchange"
     WIDENING = "switch-widening"
     FADING_IN = "switch-fade-in"
+    # A card (or several) has finished fading; the surface closes the gap it
+    # left with an ease-out width motion before anything else happens.
+    TRIMMING = "trimming"
+
+
+def window_title(window) -> str:
+    """The title shown for a window, falling back to its app id, then "Window"."""
+    if window.title:
+        return window.title
+    if window.app_id:
+        return window.app_id
+    return "Window"
 
 
 class Entry:
@@ -225,7 +231,7 @@ class Entry:
 
     def __init__(self, window) -> None:
         self.id = window.id
-        self.title = window.title
+        self.title = window_title(window)
         self.focused = window.focused
         self.image: QImage | None = None
         # A window's shape is known from its preview, so the first guess is one
@@ -291,6 +297,8 @@ class PreviewMenu(QWidget):
         self._left_to = 0
         self._width_elapsed = 0.0
         self._width_override: int | None = None
+        self._trim_positions: dict[int, tuple[int, int]] = {}
+        self._trim_value = 0.0
         self._plate = QRect()
         self._cells: list[QRect] = []
         self._hover_cell = -1
@@ -299,13 +307,12 @@ class PreviewMenu(QWidget):
         self._opacity = 1.0
         self._slide = 0
         self._closing = False
-        self._effect = QGraphicsOpacityEffect(self)
-        self._effect.setOpacity(1.0)
-        self.setGraphicsEffect(self._effect)
-        self._last_tick = 0.0
         self._refresh_elapsed = 0.0
         self._reveal_elapsed = 0.0
-        self._canvas_ready = False
+        self._ticking = False
+        self._opening = False
+        self._after_open = None
+        self._close_callbacks: list = []
 
     # ------------------------------------------------------------- lifecycle
 
@@ -343,23 +350,64 @@ class PreviewMenu(QWidget):
         self._ask_images(wanted=True)
         self._wake()
 
-    def close(self, immediate: bool = False) -> None:
+    def is_opening(self) -> bool:
+        return bool(getattr(self, "_waiting_for_reveal", False)) or self._opening
+
+    def is_closing(self) -> bool:
+        return self._closing
+
+    def after_open(self, action) -> None:
+        """Run `action` once the arrival (reveal, slide, fade) has landed."""
+        if self.is_opening():
+            self._after_open = action
+        else:
+            action()
+
+    def cancel_pending(self) -> bool:
+        """Drop a menu that is still waiting to reveal; False if none was."""
+        if not getattr(self, "_waiting_for_reveal", False):
+            return False
+        self._waiting_for_reveal = False
+        self._opening = False
+        self._after_open = None
+        self.entries.clear()
+        self.order.clear()
+        self._cells = []
+        self._plate = QRect()
+        return True
+
+    def close(self, immediate: bool = False, on_done=None) -> None:
         if getattr(self, "_waiting_for_reveal", False):
             self._waiting_for_reveal = False
+            self._opening = False
+            self._after_open = None
+            if on_done is not None:
+                on_done()
             return
         if not self.isVisible():
+            if on_done is not None:
+                on_done()
+            return
+        if on_done is not None:
+            self._close_callbacks.append(on_done)
+        if self._closing:
             return
         self._closing = True
+        self._opening = False
+        self._after_open = None
         if immediate:
             self.hide()
             self._opacity = 1.0
-            self._effect.setOpacity(1.0)
+            self.update()
             self.panel.update_mask()
             self.panel.tooltips_suppressed(False)
             self._closing = False
+            callbacks, self._close_callbacks = self._close_callbacks, []
+            for callback in callbacks:
+                callback()
             return
         start = self._opacity
-        end_slide = MENU_SLIDE if self.panel_position() == "top" else -MENU_SLIDE
+        end_slide = -MENU_SLIDE
         start_slide = self._slide
         from .animation import Animate
 
@@ -369,48 +417,81 @@ class PreviewMenu(QWidget):
             easings.ease_in,
             lambda value: self._set_slide(round(start_slide + (end_slide - start_slide) * value)),
         )
-        self._fade(start, 0.0, MENU_FADE_MS, on_done=self._closed)
+        self._fade(start, 0.0, MENU_FADE_MS, easings.ease_in, on_done=self._closed)
 
     def _closed(self) -> None:
+        if not self._closing:
+            return
         self.hide()
         self._opacity = 1.0
-        self._effect.setOpacity(1.0)
         self._closing = False
         self.panel.update_mask()
         self.panel.tooltips_suppressed(False)
+        callbacks, self._close_callbacks = self._close_callbacks, []
+        for callback in callbacks:
+            callback()
 
     def update_windows(self, windows: list, square=None) -> None:
+        # A trim in flight is only the surface catching up with the cards that
+        # are already gone. Finish it before deciding what the new list means.
+        if self.stage == Stage.TRIMMING:
+            self._width_override = None
+            self._trim_positions = {}
+            self._trim_value = 0.0
+            self.stage = Stage.IDLE
         if self.stage != Stage.IDLE:
             if square is not None:
                 self._pending = (square.key, list(windows), self._icon_center(square))
             return
         # Keep the entries already on show; aim the survivors, grow the new
-        # ones, fade out the ones whose window is gone.
+        # ones, fade out the ones whose window is gone. A cell already fading
+        # is not restarted: a snapshot every frame would otherwise keep it
+        # opaque for ever.
         seen = {window.id for window in windows}
-        for identifier in list(self.order):
-            entry = self.entries.get(identifier)
-            if entry is not None and identifier not in seen:
-                entry.motion = Motion.FADING_OUT
-                entry.elapsed = 0.0
-        order: list[int] = []
         for window in windows:
             entry = self.entries.get(window.id)
             if entry is None:
                 entry = Entry(window)
                 self.entries[window.id] = entry
             else:
-                entry.title = window.title
+                entry.title = window_title(window)
                 entry.focused = window.focused
             if entry.motion == Motion.SETTLED:
                 entry.reaim()
-            order.append(window.id)
-        self.order = order
-        for identifier in list(self.entries):
-            if identifier not in self.order and self.entries[identifier].motion == Motion.SETTLED:
+
+        # Leave the order alone while cards fade. Rebuilding it from the new
+        # window list moved every survivor left a frame before the departure
+        # had faded, so the row jumped under a card that was still on screen.
+        for identifier in list(self.order):
+            entry = self.entries.get(identifier)
+            if (
+                entry is not None
+                and identifier not in seen
+                and entry.motion not in (Motion.FADING_OUT, Motion.SHRINKING)
+            ):
+                entry.motion = Motion.FADING_OUT
+                entry.elapsed = 0.0
+
+        order = [
+            identifier
+            for identifier in self.order
+            if identifier in self.entries
+            and (
+                identifier in seen
+                or self.entries[identifier].motion
+                in (Motion.FADING_OUT, Motion.SHRINKING)
+            )
+        ]
+        for window in windows:
+            if window.id not in order:
+                order.append(window.id)
+        for identifier, entry in self.entries.items():
+            if identifier not in order and entry.motion == Motion.SETTLED:
                 # A window that left while the same app stayed open.
-                self.entries[identifier].motion = Motion.FADING_OUT
-                self.entries[identifier].elapsed = 0.0
-                self.order.append(identifier)
+                entry.motion = Motion.FADING_OUT
+                entry.elapsed = 0.0
+                order.append(identifier)
+        self.order = order
         self._ask_images()
         self._wake()
 
@@ -425,6 +506,40 @@ class PreviewMenu(QWidget):
             self._waited = 0
         elif stage == Stage.WIDENING:
             self._width_elapsed = 0.0
+
+    def _begin_trim(
+        self, old_order: list[int], old_cells: list[QRect], old_left: int
+    ) -> None:
+        """Close the row over the cards that have just finished fading.
+
+        The card is already gone; its neighbours must not jump into the gap.
+        Their screen-space start and end are recorded here, and `_relayout`
+        interpolates between them for the length of the slide. The surface
+        narrows and re-centres on the same clock, which is the bar's slot
+        closing motion.
+        """
+        surface = self._layout_surface()
+        self._width_from = self.width()
+        self._width_to = surface.width()
+        self._left_from = self.x()
+        self._left_to = menu_left(
+            getattr(self, "_icon", 0),
+            self.panel.window_size().width(),
+            self._width_to,
+        )
+        self._trim_positions = closing_card_positions(
+            old_order,
+            old_cells,
+            old_left,
+            list(self.order),
+            list(self._cells),
+            self._left_to,
+        )
+        self._trim_value = 0.0
+        self._width_override = self._width_from
+        self._left_current = self._left_from
+        self._width_elapsed = 0.0
+        self.stage = Stage.TRIMMING
 
     def _swap_in_pending(self) -> None:
         if self._pending is None:
@@ -449,11 +564,13 @@ class PreviewMenu(QWidget):
             if entry is None:
                 entry = Entry(window)
                 self.entries[window.id] = entry
-            entry.title = window.title
+            entry.title = window_title(window)
             entry.focused = window.focused
             entry.snap_to_full()
             entry.alpha = 1.0 if settled else 0.0
-            entry.motion = Motion.SETTLED if settled else Motion.SETTLED
+            # The switch stage animates the surface and the cards together, so
+            # the entries themselves start settled.
+            entry.motion = Motion.SETTLED
             entry.elapsed = 0.0
             self.order.append(window.id)
         self._cells = []
@@ -497,7 +614,7 @@ class PreviewMenu(QWidget):
             self.panel.window_size().width(),
             surface.width(),
         )
-        if self.stage == Stage.WIDENING:
+        if self.stage in (Stage.WIDENING, Stage.TRIMMING):
             left = self._left_current
         top = self.panel.bar_rect().bottom() + 1
         above = self.panel.panel_position == "bottom"
@@ -508,6 +625,13 @@ class PreviewMenu(QWidget):
         gap = 0 if above else MENU_GAP
         self._plate = QRect(0, gap, surface.width(), surface.height() - MENU_GAP)
         self.setGeometry(left, top, surface.width(), surface.height())
+        if self.stage == Stage.TRIMMING and self._trim_positions:
+            for identifier, cell in zip(self.order, self._cells):
+                position = self._trim_positions.get(identifier)
+                if position is None:
+                    continue
+                start, end = position
+                cell.moveLeft(round(start + (end - start) * self._trim_value - left))
         if self.isVisible():
             self.panel.update_mask()
 
@@ -521,10 +645,13 @@ class PreviewMenu(QWidget):
         if index < 0 or index >= len(self._cells):
             return False
         cell = self._cells[index]
+        width = min(TITLEBAR_HEIGHT, cell.width())
+        # Same rectangle the paint uses (`cell.right() - width + 1`), so the
+        # highlight and the click never disagree by a pixel.
         close = QRect(
-            cell.right() - min(TITLEBAR_HEIGHT, cell.width()),
+            cell.right() - width + 1,
             cell.top(),
-            min(TITLEBAR_HEIGHT, cell.width()),
+            width,
             TITLEBAR_HEIGHT,
         )
         return close.contains(position)
@@ -558,11 +685,18 @@ class PreviewMenu(QWidget):
     # -------------------------------------------------------------- the clock
 
     def _wake(self) -> None:
+        # One tick callback, ever. Every snapshot used to add another copy,
+        # and each copy advanced fades and morphs again — the animations ran
+        # at two or three times their intended speed after a few updates.
+        if self._ticking:
+            return
+        self._ticking = True
         self.driver.add(self._tick)
 
     def _tick(self, dt: float) -> bool:
         if not self.isVisible():
             if not getattr(self, "_waiting_for_reveal", False):
+                self._ticking = False
                 return False
             self._reveal_elapsed += dt
             self._refresh_elapsed += dt
@@ -574,6 +708,8 @@ class PreviewMenu(QWidget):
         stepped = dt > 0
         width_step = dt / (CELL_MORPH_MS / 1000.0)
         fade_step = dt / (CELL_FADE_MS / 1000.0)
+        slot_fade_step = dt / (SLOT_FADE_MS / 1000.0)
+        slide_step = dt / (SLOT_SLIDE_MS / 1000.0)
         moving = False
 
         stage = self.stage
@@ -634,6 +770,27 @@ class PreviewMenu(QWidget):
                 self.stage = Stage.IDLE
             else:
                 moving = True
+        elif stage == Stage.TRIMMING:
+            self._width_elapsed = min(1.0, self._width_elapsed + slide_step)
+            value, arrived = phase_value(easings.ease_out, self._width_elapsed)
+            self._trim_value = value
+            self._width_override = round(
+                self._width_from + (self._width_to - self._width_from) * value
+            )
+            self._left_current = round(
+                self._left_from + (self._left_to - self._left_from) * value
+            )
+            if arrived:
+                self._width_override = None
+                self._trim_positions = {}
+                self._trim_value = 0.0
+                self.stage = Stage.IDLE
+                if not self.order and not self.entries:
+                    self.close()
+                    self._ticking = False
+                    return False
+            else:
+                moving = True
         else:
             # Incremental motion: a cell growing in, fading out, shrinking away.
             gone: list[int] = []
@@ -641,11 +798,12 @@ class PreviewMenu(QWidget):
                 entry = self.entries.get(identifier)
                 if entry is None:
                     continue
-                step = (
-                    fade_step
-                    if entry.motion in (Motion.FADING_IN, Motion.FADING_OUT)
-                    else width_step
-                )
+                if entry.motion == Motion.FADING_OUT:
+                    step = slot_fade_step
+                elif entry.motion == Motion.FADING_IN:
+                    step = fade_step
+                else:
+                    step = width_step
                 entry.elapsed = min(1.0, entry.elapsed + step)
                 out, out_done = phase_value(easings.ease_out, entry.elapsed)
                 fade_out, fade_done = phase_value(easings.ease_in_out, entry.elapsed)
@@ -671,19 +829,24 @@ class PreviewMenu(QWidget):
                 elif entry.motion == Motion.FADING_OUT:
                     entry.alpha = 1.0 - fade_out
                     if fade_done:
-                        entry.motion = Motion.SHRINKING
-                        entry.elapsed = 0.0
-                        entry.start = entry.width
-                        entry.end = 0.0
-                elif entry.motion == Motion.SHRINKING:
-                    entry.width = width_at
-                    if out_done:
                         gone.append(identifier)
                 if entry.motion != Motion.SETTLED:
                     moving = True
-            for identifier in gone:
-                self.entries.pop(identifier, None)
-                self.order = [item for item in self.order if item != identifier]
+            if gone:
+                # Keep the old row shape while the cards fade. Capture it now:
+                # once they are gone, the survivors must slide from where they
+                # stood to where the closing row puts them, not jump there.
+                old_order = list(self.order)
+                old_cells = list(self._cells)
+                old_left = self.x()
+                self._hover_cell = -1
+                self._hover_close = False
+                self._pressed_cell = -1
+                for identifier in gone:
+                    self.entries.pop(identifier, None)
+                    self.order = [item for item in self.order if item != identifier]
+                self._begin_trim(old_order, old_cells, old_left)
+                moving = True
 
         self._relayout()
         if moving or self._closing:
@@ -709,6 +872,11 @@ class PreviewMenu(QWidget):
         self._reveal()
 
     def _reveal(self) -> None:
+        # The context menu owns the screen until it closes. A preview that was
+        # waiting for its first image must not appear over it.
+        if self.panel.context.is_open() or self.panel.context.is_closing():
+            self.cancel_pending()
+            return
         self._waiting_for_reveal = False
         # Every window on show was open before the click, so there is no arrival
         # to animate: the row is simply there, at its settled widths.
@@ -721,13 +889,15 @@ class PreviewMenu(QWidget):
             entry.motion = Motion.SETTLED
             entry.elapsed = 0.0
         self._opacity = 0.0
-        self._effect.setOpacity(0.0)
-        self._slide = MENU_SLIDE if self.panel_position() == "top" else -MENU_SLIDE
+        # `top` is added under the bar and `bottom` subtracted above it, so the
+        # same negative slide tucks the surface behind its bar on either edge.
+        self._slide = -MENU_SLIDE
         self._relayout()
         self.show()
         self.raise_()
         self.panel.update_mask()
         self.panel.tooltips_suppressed(True)
+        self._opening = True
         self._animate_open()
 
     # ------------------------------------------------------------ open/close
@@ -751,12 +921,19 @@ class PreviewMenu(QWidget):
         Animate(
             self.driver,
             MENU_FADE_MS,
-            easings.ease_in_out,
+            easings.ease_out,
             self._set_opacity,
+            on_done=self._open_finished,
         )
 
-    def _slide_value(self) -> int:
-        return self._slide
+    def _open_finished(self) -> None:
+        if not self._opening:
+            return
+        self._opening = False
+        action = self._after_open
+        self._after_open = None
+        if action is not None:
+            action()
 
     def _set_slide(self, value: int) -> None:
         self._slide = value
@@ -764,18 +941,20 @@ class PreviewMenu(QWidget):
 
     def _set_opacity(self, value: float) -> None:
         self._opacity = value
-        self._effect.setOpacity(value)
+        self.update()
         if value <= 0.01 and self._closing:
             self._closed()
 
-    def _fade(self, start: float, end: float, duration: int, on_done=None) -> None:
+    def _fade(
+        self, start: float, end: float, duration: int, curve=easings.ease_in_out, on_done=None
+    ) -> None:
         from .animation import Animate
 
         span = end - start
         Animate(
             self.driver,
             duration,
-            easings.ease_in_out,
+            curve,
             lambda value: self._set_opacity(start + span * value),
             on_done=on_done,
         )
@@ -837,6 +1016,7 @@ class PreviewMenu(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setOpacity(self._opacity)
         above = self.panel_position() == "bottom"
         painter.fillPath(_rounded_plate(self._plate, above), theme.bar_colour())
         painter.setPen(QPen(theme.white(theme.MENU_EDGE_ALPHA), 1))
@@ -850,7 +1030,7 @@ class PreviewMenu(QWidget):
             if entry is None or cell.width() <= 0 or entry.alpha <= 0.01:
                 continue
             painter.save()
-            painter.setOpacity(entry.alpha)
+            painter.setOpacity(entry.alpha * self._opacity)
             self._paint_card(
                 painter,
                 cell,
@@ -924,12 +1104,22 @@ class PreviewMenu(QWidget):
             if close_hover:
                 painter.fillRect(close, theme.white(theme.CLOSE_HOVER_FILL_ALPHA))
             colour = theme.CLOSE_HOVER if close_hover else theme.CLOSE_IDLE
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor.fromRgbF(*colour, 1.0))
-            glyph_x = close.center().x() - CLOSE_SIZE // 2 + 1
-            glyph_y = close.center().y() - CLOSE_SIZE // 2
-            for x, y in CLOSE_PIXELS:
-                painter.drawRect(QRect(glyph_x + x, glyph_y + y, 1, 1))
+            icon = images.asset_pixmap("close.svg", CLOSE_SIZE)
+            if not icon.isNull():
+                # Tint by opacity: the Material glyph is drawn once in the
+                # panel's text colour, and the close square's state is carried
+                # by how bright it is.
+                painter.setOpacity((1.0 if close_hover else 0.72) * self._opacity)
+                painter.drawPixmap(
+                    close.center().x() - icon.width() // 2,
+                    close.center().y() - icon.height() // 2,
+                    icon,
+                )
+                painter.setOpacity(entry.alpha * self._opacity)
+            else:
+                painter.setPen(QPen(QColor.fromRgbF(*colour, 1.0), 1.4))
+                painter.drawLine(close.left() + 5, close.top() + 5, close.right() - 4, close.bottom() - 4)
+                painter.drawLine(close.right() - 4, close.top() + 5, close.left() + 5, close.bottom() - 4)
         painter.restore()
 
         painter.setPen(

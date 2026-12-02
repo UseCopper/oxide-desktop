@@ -70,7 +70,7 @@ pip install --user -e .
 oxide-settings info
 ```
 
-The GUI is a separate project in `../oxide-settings-gui`.
+The GUI is a separate project in `../oxide-settings-qt`.
 
 ## The oxide-desktop contract
 

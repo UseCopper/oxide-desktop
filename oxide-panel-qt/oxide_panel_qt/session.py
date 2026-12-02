@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
+    QSpacerItem,
     QVBoxLayout,
     QWidget,
 )
@@ -33,12 +35,12 @@ from .surfaces import ShieldedSurface
 ANYWAY_DELAY_MS = 3000
 ICON_SIZE = 18
 MENU_FADE_MS = 180
-PLATE_WIDTH = 440
 
 
 @dataclass
 class ClosingApp:
     app_id: str
+    windows: list[int]
     name: str
     status: QLabel
     row: QFrame
@@ -52,10 +54,10 @@ class SessionDialog(ShieldedSurface):
         self.set_content(self.plate)
         self._state = "none"
         self._action: str | None = None
-        self._apps: dict[int, ClosingApp] = {}
+        self._apps: dict[str, ClosingApp] = {}
         self._launcher = None
         self._size_serial = 0
-        self._content_serial = 0
+        self._content_effect: QGraphicsOpacityEffect | None = None
         self._build()
         self._anyway = QTimer(self)
         self._anyway.setSingleShot(True)
@@ -67,15 +69,15 @@ class SessionDialog(ShieldedSurface):
 
     def _build(self) -> None:
         outer = QVBoxLayout(self.plate)
-        outer.setContentsMargins(18, 12, 18, 12)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self.content_widget = QWidget(self.plate)
-        self._content_effect = QGraphicsOpacityEffect(self.content_widget)
-        self._content_effect.setOpacity(1.0)
-        self.content_widget.setGraphicsEffect(self._content_effect)
         inner = QVBoxLayout(self.content_widget)
-        inner.setContentsMargins(0, 0, 0, 0)
-        inner.setSpacing(14)
+        # The padding belongs to the content, not the plate's layout: the
+        # content then covers the whole plate interior, which keeps its opacity
+        # effect aligned at fractional display scales.
+        inner.setContentsMargins(18, 12, 18, 12)
+        inner.setSpacing(18)
         self.question = QLabel("Log out now?", self.content_widget)
         self.question.setObjectName("DialogQuestion")
         self.question.setAlignment(Qt.AlignmentFlag.AlignHCenter)
@@ -92,6 +94,7 @@ class SessionDialog(ShieldedSurface):
         row = QHBoxLayout(answers)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
+        self.answers_row = row
         self.cancel = QPushButton("Cancel", answers)
         self.cancel.setObjectName("DialogButton")
         self.cancel.setFlat(True)
@@ -101,10 +104,39 @@ class SessionDialog(ShieldedSurface):
         self.confirm.setProperty("kind", "confirm")
         self.confirm.clicked.connect(self._confirmed)
         row.addWidget(self.cancel)
-        row.addStretch(1)
+        # The space between the answers goes when the answer at the end of it
+        # does, so a lone Cancel is centred rather than sitting on the left.
+        self.answer_gap = QSpacerItem(
+            0, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+        )
+        row.addItem(self.answer_gap)
         row.addWidget(self.confirm)
         inner.addWidget(answers)
         outer.addWidget(self.content_widget)
+
+    # ----------------------------------------------------------- one effect
+
+    def _put_effect_on_content(self) -> QGraphicsOpacityEffect:
+        """Move the surface's effect from the plate to its inner content.
+
+        Two nested QGraphicsOpacityEffects make Qt refuse to paint the plate.
+        Only one is alive at a time; the plate's is reattached afterwards.
+        """
+        self.plate.setGraphicsEffect(None)
+        effect = QGraphicsOpacityEffect(self.content_widget)
+        effect.setOpacity(1.0)
+        self.content_widget.setGraphicsEffect(effect)
+        self._content_effect = effect
+        return effect
+
+    def _restore_plate_effect(self) -> None:
+        if self._content_effect is not None:
+            self.content_widget.setGraphicsEffect(None)
+            self._content_effect = None
+        # Removing an effect deletes it, so the plate gets a fresh one.
+        self._effect = QGraphicsOpacityEffect(self.plate)
+        self._effect.setOpacity(1.0)
+        self.plate.setGraphicsEffect(self._effect)
 
     # ------------------------------------------------------------- lifecycle
 
@@ -118,24 +150,82 @@ class SessionDialog(ShieldedSurface):
         self.confirm.setText("Log out" if what == "logout" else "Shut down")
         self.confirm.setVisible(True)
         self.confirm.setEnabled(True)
-        self._content_effect.setOpacity(1.0)
+        self._layout_answers(two=True)
         # Show first, then measure: a layout that has never been activated
         # (which is every hidden widget) reports a size hint that ignores the
         # stylesheet's padding, and resizing to that clipped the answers.
         self.show()
         self.raise_()
+        self._effect.setOpacity(1.0)
+        hint = self._measured_size()
+        self.plate.resize(hint)
         self.plate.layout().activate()
         self.content_widget.layout().activate()
-        hint = self.plate.sizeHint()
-        self.plate.resize(max(PLATE_WIDTH, hint.width()), max(1, hint.height()))
+        # The activated layout can report a different answer width at a
+        # fractional scale. Re-measure before the effect captures its source.
+        hint = self._measured_size()
+        self.plate.resize(hint)
+        self.plate.layout().activate()
+        self.content_widget.layout().activate()
+        # Recreate the effect only after the plate has its final size: an
+        # effect built at the old size paints the grown plate offset at
+        # fractional scales.
+        self._refresh_effect()
+        self._effect.setOpacity(1.0)
         self._center()
         self.panel.update_mask()
         self.panel.tooltips_suppressed(True)
         self._effect.setOpacity(0.0)
-        self._fade(0.0, 1.0, MENU_FADE_MS, easings.ease_in_out)
+        self._fade(0.0, 1.0, MENU_FADE_MS, easings.ease_out)
         self.cancel.setFocus(Qt.FocusReason.OtherFocusReason)
         self.panel.grab_keyboard(True)
         self.panel.channel.send("dim\t1")
+
+    def begin_closing(self, what: str) -> None:
+        """Open straight into the closing-apps question, confirmed elsewhere."""
+        self._action = what
+        self._launcher = None
+        self._apps.clear()
+        self._clear_apps()
+        self.question.setText(
+            "Logging out" if what == "logout" else "Shutting down"
+        )
+        self.confirm.setVisible(False)
+        self.confirm.setEnabled(False)
+        self._layout_answers(two=False)
+        self._fill_closing()
+        self._apps_widget_visible(False)
+        self._shape_for_closing(anyway=False)
+
+        self.show()
+        self.raise_()
+        self._effect.setOpacity(1.0)
+        hint = self._measured_size()
+        self.plate.resize(hint)
+        self.plate.layout().activate()
+        self.content_widget.layout().activate()
+        hint = self._measured_size()
+        self.plate.resize(hint)
+        self.plate.layout().activate()
+        self.content_widget.layout().activate()
+        self._refresh_effect()
+        self._effect.setOpacity(1.0)
+        self._center()
+        self.panel.update_mask()
+        self.panel.tooltips_suppressed(True)
+        self.panel.grab_keyboard(True)
+        self.panel.channel.send("dim\t1")
+        self._start_closing()
+
+    def _start_closing(self) -> None:
+        self._state = "closing"
+        message = "logout" if self._action == "logout" else "shutdown"
+        self.panel.channel.send(message)
+        self._apps_widget_visible(True)
+        target = self._measured_size()
+        self._apps_widget_visible(False)
+        self._transition_to(target, then=self._closing_revealed)
+        self._anyway.start()
 
     def cancel_session(self) -> None:
         if self._state == "closing":
@@ -146,6 +236,9 @@ class SessionDialog(ShieldedSurface):
         if not self.is_open():
             return
         self._state = "none"
+        self._size_serial += 1
+        if self._content_effect is not None:
+            self._restore_plate_effect()
         self.panel.grab_keyboard(False)
         self.panel.tooltips_suppressed(False)
         self.panel.channel.send("dim\t0")
@@ -154,7 +247,7 @@ class SessionDialog(ShieldedSurface):
             self._effect.opacity(),
             0.0,
             MENU_FADE_MS,
-            easings.ease_in_out,
+            easings.ease_in,
             on_done=self._hidden,
         )
 
@@ -166,15 +259,10 @@ class SessionDialog(ShieldedSurface):
     def _confirmed(self) -> None:
         if self._state == "asking":
             self._launcher_close()
-            self._state = "closing"
-            message = "logout" if self._action == "logout" else "shutdown"
-            self.panel.channel.send(message)
             self._fill_closing()
-            self._apps_widget_visible(False)
             self._shape_for_closing(anyway=False)
-            target = self._measured_size()
-            self._transition_to(target, then=self._closing_revealed)
-            self._anyway.start()
+            self._apps_widget_visible(False)
+            self._start_closing()
         elif self._state == "closing":
             self.panel.channel.send("force")
             self._close()
@@ -190,26 +278,15 @@ class SessionDialog(ShieldedSurface):
             return
         self.confirm.setVisible(True)
         self.confirm.setEnabled(True)
-        self.confirm.setGraphicsEffect(None)
+        self._layout_answers(two=True)
         target = self._measured_size()
-        # The plate grows to fit the answer, and only the answer fades in.
+        # The plate grows to fit the answer. The answer is not given its own
+        # opacity effect: effects inside the plate's own fade recurse and make
+        # Qt refuse to paint the dialog.
         self._resize_to(target)
-        self._answer_effect = QGraphicsOpacityEffect(self.confirm)
-        self._answer_effect.setOpacity(0.0)
-        self.confirm.setGraphicsEffect(self._answer_effect)
-        serial = self._content_serial + 1
-        self._content_serial = serial
-
-        def value(t: float) -> None:
-            if serial != self._content_serial:
-                return
-            self._answer_effect.setOpacity(t)
-
-        Animate(self.driver, MENU_FADE_MS, lambda t: t, value)
 
     def _closing_revealed(self) -> None:
         self._apps_widget_visible(True)
-        self._fade_content_in()
 
     # ----------------------------------------------------------- closing list
 
@@ -226,17 +303,24 @@ class SessionDialog(ShieldedSurface):
 
     def _fill_closing(self) -> None:
         self._clear_apps()
+        # One app is one row, however many of its windows are in the way — the
+        # old panel grouped by app id, not by window.
+        groups: dict[str, list] = {}
         for window in self.panel.windows:
-            key = window.app_id or f"#{window.id}"
+            groups.setdefault(window.app_id or "", []).append(window)
+        for key, windows in groups.items():
+            entry = desktop.lookup(key) if key else None
+            label = entry.label() if entry is not None else windows[0].title
+            icon_name = entry.icon if entry is not None else desktop.FALLBACK_ICON
             row = QFrame(self.apps_widget)
             row.setObjectName("DialogAppRow")
             line = QHBoxLayout(row)
             line.setContentsMargins(10, 7, 10, 7)
             line.setSpacing(8)
             icon = QLabel(row)
-            icon.setPixmap(images.icon_pixmap(desktop.icon(key), ICON_SIZE))
+            icon.setPixmap(images.icon_pixmap(icon_name, ICON_SIZE))
             line.addWidget(icon)
-            name = QLabel(desktop.label(key), row)
+            name = QLabel(label, row)
             name.setObjectName("DialogApp")
             line.addWidget(name, 1)
             status = QLabel("Quitting", row)
@@ -245,7 +329,9 @@ class SessionDialog(ShieldedSurface):
             status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             line.addWidget(status)
             self.apps.addWidget(row)
-            self._apps[window.id] = ClosingApp(key, desktop.label(key), status, row)
+            self._apps[key] = ClosingApp(
+                key, [window.id for window in windows], label, status, row
+            )
 
     def _shape_for_closing(self, anyway: bool) -> None:
         self.question.setText(
@@ -256,27 +342,40 @@ class SessionDialog(ShieldedSurface):
         )
         self.confirm.setVisible(anyway)
         self.confirm.setEnabled(anyway)
+        self._layout_answers(two=anyway)
+
+    def _layout_answers(self, two: bool) -> None:
+        """Two answers at the row's ends, or one on its own in the middle."""
+        if two:
+            if self.answers_row.indexOf(self.answer_gap) < 0:
+                self.answers_row.insertItem(1, self.answer_gap)
+            self.answers_row.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        else:
+            if self.answers_row.indexOf(self.answer_gap) >= 0:
+                self.answers_row.removeItem(self.answer_gap)
+            self.answers_row.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
     def closing(self, ids: tuple[int, ...]) -> None:
-        for identifier, app in self._apps.items():
-            if identifier in ids:
-                app.status.setText("Quitting")
-                app.status.setProperty("state", "quitting")
+        for app in self._apps.values():
+            if any(identifier in ids for identifier in app.windows):
+                self._set_status(app, "Quitting", "quitting")
             else:
-                app.status.setText("Quitted")
-                app.status.setProperty("state", "quitted")
-                app.row.setProperty("state", "quitted")
-            self._repolish(app)
+                self._set_status(app, "Quitted", "quitted")
 
     def refusing(self, ids: tuple[int, ...]) -> None:
-        for identifier, app in self._apps.items():
-            if identifier in ids:
-                app.status.setText("Not quitting")
-                app.status.setProperty("state", "refusing")
+        for app in self._apps.values():
+            if any(identifier in ids for identifier in app.windows):
+                self._set_status(app, "Not quitting", "refusing")
             else:
-                app.status.setText("Quitted")
-                app.status.setProperty("state", "quitted")
-            self._repolish(app)
+                self._set_status(app, "Quitted", "quitted")
+
+    @classmethod
+    def _set_status(cls, app: ClosingApp, word: str, state: str) -> None:
+        """Set the word and the row state, clearing the other states first."""
+        app.status.setText(word)
+        app.status.setProperty("state", state)
+        app.row.setProperty("state", "quitted" if state == "quitted" else "")
+        cls._repolish(app)
 
     @staticmethod
     def _repolish(app: ClosingApp) -> None:
@@ -289,10 +388,34 @@ class SessionDialog(ShieldedSurface):
     def _measured_size(self):
         from PySide6.QtCore import QSize
 
+        # The style is applied after these widgets are built; force it to
+        # settle before asking for metrics, or the plate is measured with the
+        # previous font and the answers hang over its right edge.
+        self.plate.ensurePolished()
+        self.content_widget.ensurePolished()
+        self.question.ensurePolished()
+        self.cancel.ensurePolished()
+        self.confirm.ensurePolished()
         self.plate.layout().activate()
-        hint = self.plate.sizeHint()
-        width = max(PLATE_WIDTH, hint.width())
-        return QSize(width, max(1, hint.height()))
+        self.content_widget.layout().activate()
+        hint = self.plate.sizeHint().expandedTo(self.plate.minimumSizeHint())
+        # The answers row is the widest thing in the plate. Trusting only the
+        # plate's hint has clipped it before, because the hint does not
+        # necessarily include the frame's border or the style's button padding.
+        margins = self.plate.layout().contentsMargins()
+        content_margins = self.content_widget.layout().contentsMargins()
+        answers = self.answers_row.sizeHint().width()
+        needed = (
+            answers
+            + margins.left()
+            + margins.right()
+            + content_margins.left()
+            + content_margins.right()
+            + 2  # the plate's 1px border on each side
+        )
+        if hint.width() < needed:
+            hint.setWidth(needed)
+        return QSize(max(1, hint.width()), max(1, hint.height()))
 
     def _resize_to(self, target, animate: bool = True) -> None:
         start = self.plate.size()
@@ -320,55 +443,66 @@ class SessionDialog(ShieldedSurface):
                 on_done=lambda: apply(target.width(), target.height()))
 
     def _transition_to(self, target, then=None) -> None:
-        """Fade the old shape out linearly while the plate eases to the new size."""
-        start = self.plate.size()
+        """Fade the content out, ease the plate to its new size, fade it in.
+
+        The three steps are sequential: a shape change reads as one action only
+        when the old content is gone before the plate moves and the new content
+        arrives after it has landed.
+        """
+        effect = self._put_effect_on_content()
+        self._fade_serial += 1
         self._size_serial += 1
         serial = self._size_serial
-        self._content_serial += 1
-        content_serial = self._content_serial
+        start = self.plate.size()
         span = target - start
 
-        def value(t: float) -> None:
+        def fade_out(t: float) -> None:
+            if serial == self._size_serial:
+                effect.setOpacity(1.0 - t)
+
+        def resize_then_fade_in() -> None:
             if serial != self._size_serial:
                 return
-            self.plate.resize(
-                max(1, round(start.width() + span.width() * easings.ease_in_out(t))),
-                max(1, round(start.height() + span.height() * easings.ease_in_out(t))),
-            )
-            self._center()
-            if content_serial == self._content_serial:
-                self._content_effect.setOpacity(1.0 - t)
+            effect.setOpacity(0.0)
 
-        def done() -> None:
-            if serial != self._size_serial:
-                return
-            self.plate.resize(target.width(), target.height())
-            self._center()
-            self._content_effect.setOpacity(0.0)
-            if then is not None:
-                then()
+            def resize(eased: float) -> None:
+                if serial != self._size_serial:
+                    return
+                self.plate.resize(
+                    max(1, round(start.width() + span.width() * eased)),
+                    max(1, round(start.height() + span.height() * eased)),
+                )
+                self._center()
 
-        # Linear in time for the content (the old panel's "a curve on the way
-        # out is a curve nobody sees"); the plateau size is on the smoothstep.
-        Animate(self.driver, MENU_FADE_MS, lambda t: t, value, on_done=done)
+            def resized() -> None:
+                if serial != self._size_serial:
+                    return
+                self.plate.resize(target.width(), target.height())
+                self._center()
 
-    def _fade_content_in(self) -> None:
-        self._content_serial += 1
-        serial = self._content_serial
+                def fade_in(t: float) -> None:
+                    if serial == self._size_serial:
+                        effect.setOpacity(t)
 
-        def value(t: float) -> None:
-            if serial != self._content_serial:
-                return
-            self._content_effect.setOpacity(t)
+                def faded_in() -> None:
+                    if serial != self._size_serial:
+                        return
+                    self._restore_plate_effect()
+                    if then is not None:
+                        then()
 
-        Animate(self.driver, MENU_FADE_MS, lambda t: t, value)
+                Animate(self.driver, MENU_FADE_MS, lambda t: t, fade_in, on_done=faded_in)
+
+            Animate(self.driver, MENU_FADE_MS, easings.ease_out, resize, on_done=resized)
+
+        Animate(self.driver, MENU_FADE_MS, lambda t: t, fade_out, on_done=resize_then_fade_in)
 
     def _center(self) -> None:
         window = self.panel.window_size()
         self.place(
             QPoint(
                 (window.width() - self.plate.width()) // 2,
-                (window.height() - self.plate.height()) // 2 - 30,
+                (window.height() - self.plate.height()) // 2,
             )
         )
 

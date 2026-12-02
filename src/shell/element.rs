@@ -1023,18 +1023,63 @@ where
                 .unwrap_or(frame_size);
 
             let mut vec: Vec<WindowRenderElement<R>> = Vec::new();
-            push_crossfade_snapshot(
-                &mut vec,
-                renderer,
-                &snapshot,
-                location,
-                display_size,
-                alpha,
-                progress,
-            );
-            let window_elements: Vec<WaylandSurfaceRenderElement<R>> =
-                AsRenderElements::render_elements(&self.0, renderer, location, scale, alpha);
-            extend_scaled(&mut vec, window_elements, location, committed_size, display_size);
+            let surface = self.0.wl_surface();
+            if let Some(surface) = surface.as_ref() {
+                // Popups are the client's own surfaces. They belong in front of
+                // the crossfade snapshot and outside the content stretch: a
+                // popup opened while the window animates was otherwise painted
+                // underneath the frozen frame, with the resize transform applied
+                // to its UI as though it were part of the window content.
+                for (popup, popup_offset) in PopupManager::popups_for_surface(surface) {
+                    let offset = (self.0.geometry().loc + popup_offset - popup.geometry().loc)
+                        .to_physical_precise_round(scale);
+                    vec.extend(render_elements_from_surface_tree::<
+                        R,
+                        WindowRenderElement<R>,
+                    >(
+                        renderer,
+                        popup.wl_surface(),
+                        location + offset,
+                        scale,
+                        alpha,
+                        Kind::Unspecified,
+                    ));
+                }
+
+                push_crossfade_snapshot(
+                    &mut vec,
+                    renderer,
+                    &snapshot,
+                    location,
+                    display_size,
+                    alpha,
+                    progress,
+                );
+                let window_elements: Vec<WaylandSurfaceRenderElement<R>> =
+                    render_elements_from_surface_tree::<R, WaylandSurfaceRenderElement<R>>(
+                        renderer,
+                        surface,
+                        location,
+                        scale,
+                        alpha,
+                        Kind::Unspecified,
+                    );
+                extend_scaled(&mut vec, window_elements, location, committed_size, display_size);
+            } else {
+                // X11 has no Wayland popup tree; keep its whole-window render.
+                push_crossfade_snapshot(
+                    &mut vec,
+                    renderer,
+                    &snapshot,
+                    location,
+                    display_size,
+                    alpha,
+                    progress,
+                );
+                let window_elements: Vec<WaylandSurfaceRenderElement<R>> =
+                    AsRenderElements::render_elements(&self.0, renderer, location, scale, alpha);
+                extend_scaled(&mut vec, window_elements, location, committed_size, display_size);
+            }
             let center =
                 visibility_pivot.unwrap_or_else(|| window_origin + decorated_center(display_size, scale));
             vec = scale_elements_about(vec, center, visibility_scale);
