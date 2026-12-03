@@ -133,7 +133,7 @@ class Square(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
         path = QPainterPath()
-        path.addRoundedRect(rect, 8, 8)
+        path.addRect(rect)
 
         if self.windows and any(window.focused for window in self.windows):
             painter.fillPath(path, self.bar.panel.accent.rgba(theme.TASK_FOCUSED_ALPHA))
@@ -180,7 +180,7 @@ class Square(QWidget):
         else:
             x = (self.width() - total) / 2
             for _ in range(count):
-                painter.drawEllipse(
+                painter.drawRect(
                     QRectF(x, centre_y - DOT_SIZE / 2, DOT_SIZE, DOT_SIZE)
                 )
                 x += pitch
