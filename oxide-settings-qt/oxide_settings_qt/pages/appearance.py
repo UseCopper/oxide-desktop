@@ -95,18 +95,18 @@ class ColorSwatch(QAbstractButton):
         if not self.color.isValid():
             self.color = QColor("#d8d8d8")
         self.setCheckable(True)
-        self.setFixedSize(34, 26)
+        self.setFixedSize(34, 20)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
         painter.setBrush(self.color)
-        painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 5, 5)
+        painter.drawRect(self.rect().adjusted(2, 2, -2, -2))
         if self.isChecked():
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor("#ffffff"), 2))
-            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 6, 6)
+            painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
         painter.end()
 
 

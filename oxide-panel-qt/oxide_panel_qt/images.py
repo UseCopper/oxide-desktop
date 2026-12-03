@@ -130,9 +130,7 @@ def _placeholder(size: int) -> QPixmap:
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(Qt.GlobalColor.gray)
     margin = size * 0.2
-    painter.drawRoundedRect(
-        QRectF(margin, margin, size - 2 * margin, size - 2 * margin), 3, 3
-    )
+    painter.drawRect(QRectF(margin, margin, size - 2 * margin, size - 2 * margin))
     painter.end()
     return pixmap
 

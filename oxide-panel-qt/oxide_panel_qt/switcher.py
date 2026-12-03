@@ -255,7 +255,7 @@ class Switcher(ShieldedSurface):
         if self._plate.width() > 0:
             painter.setPen(QPen(theme.white(theme.MENU_EDGE_ALPHA), 1))
             painter.setBrush(theme.bar_colour())
-            painter.drawRoundedRect(self._plate, theme.MENU_RADIUS, theme.MENU_RADIUS)
+            painter.drawRect(self._plate)
         for index, card in enumerate(self.cards):
             self._paint_card(painter, index, card)
 

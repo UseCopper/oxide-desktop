@@ -22,7 +22,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QIcon, QImageReader, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImageReader, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -200,7 +200,7 @@ class Row(QFrame):
             plate = QColor(255, 255, 255)
             plate.setAlphaF(0.08 * self._hover)
             painter.setBrush(plate)
-            painter.drawRoundedRect(self.rect().adjusted(0, 1, 0, -1), 8, 8)
+            painter.drawRect(self.rect().adjusted(0, 1, 0, -1))
             painter.end()
         super().paintEvent(event)
 
@@ -218,8 +218,11 @@ class Switch(QAbstractButton):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setCheckable(True)
-        self.setFixedSize(42, 24)
-        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedSize(40, 22)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._hover = False
         self._offset = 0.0
         self._animation = QVariantAnimation(self)
         self._animation.setDuration(130)
@@ -227,7 +230,15 @@ class Switch(QAbstractButton):
         self.toggled.connect(self._toggled)
 
     def sizeHint(self) -> QSize:
-        return QSize(42, 24)
+        return QSize(40, 22)
+
+    def enterEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        self._hover = False
+        self.update()
 
     def _toggled(self, checked: bool) -> None:
         self._animation.stop()
@@ -248,14 +259,22 @@ class Switch(QAbstractButton):
             track.setAlphaF(0.65)
         else:
             track = QColor(255, 255, 255, 38)
-        painter.setPen(Qt.NoPen)
+        brighten = self._hover
+        border = QColor(255, 255, 255)
+        border.setAlphaF(0.38 if brighten else 0.12)
+        painter.setPen(QPen(border, 1))
         painter.setBrush(track)
-        painter.drawRoundedRect(self.rect(), self.height() / 2, self.height() / 2)
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
-        knob = self.height() - 6
-        x = 3 + self._offset * (self.width() - knob - 6)
-        painter.setBrush(QColor("#1a1a1a"))
-        painter.drawEllipse(int(x), 3, knob, knob)
+        x = 3 + self._offset * 18
+        role = (
+            QPalette.ColorRole.HighlightedText
+            if self.isChecked()
+            else QPalette.ColorRole.Text
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self.palette().color(role))
+        painter.drawRect(int(x), 3, 14, 14)
         painter.end()
 
 
@@ -279,10 +298,10 @@ class Slider(QSlider):
         self.committed.emit(self.value())
 
     def _set_from_x(self, x: float) -> None:
-        # The visual thumb is deliberately only 4px wide, so make the whole
-        # track the hit area instead of requiring a grab of the thin line.
-        span = max(1, self.width() - 8)
-        ratio = min(1.0, max(0.0, (x - 4) / span))
+        # The thumb is a 16px square, so the track between its centre positions
+        # starts and ends 8px in from each edge.
+        span = max(1, self.width() - 16)
+        ratio = min(1.0, max(0.0, (x - 8) / span))
         self.setValue(
             round(self.minimum() + ratio * (self.maximum() - self.minimum()))
         )
@@ -517,7 +536,7 @@ class MenuDelegate(QStyledItemDelegate):
         if colour is not None:
             painter.setPen(Qt.NoPen)
             painter.setBrush(colour)
-            painter.drawRoundedRect(plate, 6, 6)
+            painter.drawRect(plate)
         painter.setPen(QColor("#e8e8e8") if not selected else QColor("#ffffff"))
         text_rect = plate.adjusted(10, 0, -10, 0)
         text = str(index.data(Qt.DisplayRole) or "")
@@ -691,7 +710,7 @@ class DropdownRow(Row):
         popup.setStyleSheet(
             "QFrame#ComboBoxPopup { background-color: #2b2b2b;"
             " border: 1px solid rgba(255, 255, 255, 0.12);"
-            " border-radius: 10px; }"
+            " border-radius: 0; }"
         )
         self.add_suffix(self.combo)
         self.set_action(lambda: self.combo.showPopup())
@@ -840,9 +859,7 @@ class SignalMeter(QWidget):
             painter.setBrush(
                 QColor(255, 255, 255, 210) if index < filled else QColor(255, 255, 255, 46)
             )
-            painter.drawRoundedRect(
-                index * 5, 14 - height, 3, height, 1, 1
-            )
+            painter.drawRect(index * 5, 14 - height, 3, height)
         painter.end()
 
 

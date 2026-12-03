@@ -237,7 +237,7 @@ class SidebarDelegate(QStyledItemDelegate):
             colour = QColor(255, 255, 255)
             colour.setAlphaF(0.07 * self.hover_progress)
             painter.setBrush(colour)
-            painter.drawRoundedRect(option.rect.adjusted(0, 1, 0, -1), 8, 8)
+            painter.drawRect(option.rect.adjusted(0, 1, 0, -1))
             painter.restore()
         super().paint(painter, option, index)
 

@@ -6,7 +6,8 @@ squares, the preview cells, the switcher cards) read the same tuples the
 stylesheet is generated from, which is why a theme change is one call.
 
 These are the old GTK panel's values, kept at the same numbers: the plate's
-fill and alpha, the cells' plate, the radii, the weights, the paddings. A Qt
+fill and alpha, the cells' plate, the weights, the paddings. The shape language
+is sharp: those radii are zero, including the custom-painted cells. A Qt
 stylesheet property is not always the same box as the GTK one it replaces
 (``min-height`` does not include padding here), so the places that differ say
 so where they are.
@@ -29,8 +30,8 @@ MENU_EDGE_ALPHA = 0.16
 CELL_FILL_ALPHA = 0.05
 CELL_EDGE_ALPHA = 0.12
 CELL_EDGE_HOVER_ALPHA = 0.38
-MENU_RADIUS = 8
-CELL_RADIUS = 6
+MENU_RADIUS = 0
+CELL_RADIUS = 0
 TITLE_COLOUR = (0.863, 0.863, 0.863)
 CLOSE_IDLE = (0.55, 0.55, 0.55)
 CLOSE_HOVER = (1.0, 1.0, 1.0)
@@ -38,7 +39,6 @@ CLOSE_HOVER_FILL_ALPHA = 0.12
 MUTED = (0.78, 0.78, 0.78)
 TASK_HOVER_ALPHA = 0.10
 TASK_FOCUSED_ALPHA = 0.28
-ANSWER_HOVER_WASH = 0.20
 TEXT = "#e8e8e8"
 FALLBACK_ICON = "application-x-executable"
 
@@ -79,7 +79,6 @@ def bar_colour(alpha: float = BAR_PANEL_ALPHA) -> QColor:
 
 def stylesheet(accent: Accent) -> str:
     r, g, b = accent.red, accent.green, accent.blue
-    hover = accent.mixed(255, ANSWER_HOVER_WASH)
     return f"""
 QWidget {{
     color: {TEXT};
@@ -96,6 +95,10 @@ QLabel#Clock {{
     font-weight: 500;
     padding: 0 4px;
 }}
+QPushButton:pressed {{
+    margin-top: 2px;
+    margin-bottom: -2px;
+}}
 /* The app menu opened by a right click: the bar's fill, the same radius. */
 QFrame#ContextMenu {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {BAR_PANEL_ALPHA});
@@ -107,7 +110,8 @@ QPushButton#ContextRow {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: none;
     border-radius: {CELL_RADIUS}px;
-    padding: 7px 10px;
+    padding: 0 10px;
+    min-height: 30px;
     text-align: left;
     color: {TEXT};
     font-weight: 500;
@@ -130,9 +134,12 @@ QLineEdit#LauncherSearch {{
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: {CELL_RADIUS}px;
     padding: 0 8px;
-    min-height: 32px;
+    min-height: 36px;
     color: {TEXT};
     selection-background-color: rgb({r}, {g}, {b});
+}}
+QLineEdit#LauncherSearch:hover {{
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
 }}
 QLineEdit#LauncherSearch:focus {{
     border: 1px solid rgba({r}, {g}, {b}, 0.55);
@@ -164,8 +171,8 @@ QPushButton#LauncherAction {{
     border: none;
     border-radius: {CELL_RADIUS}px;
     min-width: 28px;
-    min-height: 28px;
-    padding: 4px;
+    min-height: 30px;
+    padding: 0 4px;
 }}
 QPushButton#LauncherAction:hover {{
     background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
@@ -206,12 +213,13 @@ QPushButton#DialogButton {{
     background: transparent;
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: {CELL_RADIUS}px;
-    padding: 6px 14px;
+    padding: 0 14px;
+    min-height: 30px;
     color: {TEXT};
     font-weight: 500;
 }}
 QPushButton#DialogButton:hover {{
-    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
+    border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
 }}
 QPushButton#DialogButton[kind="confirm"] {{
     background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
@@ -219,7 +227,7 @@ QPushButton#DialogButton[kind="confirm"] {{
     color: #ffffff;
 }}
 QPushButton#DialogButton[kind="confirm"]:hover {{
-    background-color: rgba({hover[0]}, {hover[1]}, {hover[2]}, {TASK_FOCUSED_ALPHA});
+    border-color: rgb({r}, {g}, {b});
 }}
 QPushButton#DialogButton:disabled,
 QPushButton#DialogButton[kind="confirm"]:disabled {{
@@ -264,12 +272,13 @@ QPushButton#NotificationAction {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: {CELL_RADIUS}px;
-    padding: 4px 10px;
+    padding: 0 10px;
+    min-height: 30px;
     color: {TEXT};
     font-weight: 500;
 }}
 QPushButton#NotificationAction:hover {{
-    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
+    border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
 }}
 /* The polkit prompt: the question's plate with a password field in it. */
 QFrame#AuthPlate {{
@@ -298,8 +307,11 @@ QLineEdit#AuthEntry {{
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: {CELL_RADIUS}px;
     padding: 0 8px;
-    min-height: 30px;
+    min-height: 36px;
     color: {TEXT};
+}}
+QLineEdit#AuthEntry:hover {{
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
 }}
 QLineEdit#AuthEntry:focus {{
     border: 1px solid rgba({r}, {g}, {b}, 0.55);
@@ -318,7 +330,7 @@ QScrollBar:vertical {{
 }}
 QScrollBar::handle:vertical {{
     background: rgba(255, 255, 255, 0.22);
-    border-radius: 3px;
+    border-radius: 0;
     min-height: 6px;
 }}
 QScrollBar::handle:vertical:hover {{
