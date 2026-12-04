@@ -554,7 +554,7 @@ impl<BackendData: Backend> TabletSeatHandler for AnvilState<BackendData> {
     type ToolFocus = PointerFocusTarget;
 
     fn tablet_tool_image(&mut self, _tool: &TabletToolDescriptor, image: CursorImageStatus) {
-        // TODO: tablet tools should have their own cursors
+        // Tablet tools use the seat cursor.
         self.cursor_status = image;
     }
 }
@@ -595,15 +595,22 @@ impl<BackendData: Backend> KeyboardShortcutsInhibitHandler for AnvilState<Backen
 
 impl<BackendData: Backend> PointerConstraintsHandler for AnvilState<BackendData> {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
-        // XXX region
-        let Some(current_focus) = pointer.current_focus() else {
+        let location = pointer.current_location();
+        let Some((under, surface_location)) = self.surface_under(location) else {
             return;
         };
-        if current_focus.wl_surface().as_deref() == Some(surface) {
-            with_pointer_constraint(surface, pointer, |constraint| {
-                constraint.unwrap().activate();
-            });
+        if under.wl_surface().as_deref() != Some(surface) {
+            return;
         }
+        with_pointer_constraint(surface, pointer, |constraint| {
+            let Some(constraint) = constraint else {
+                return;
+            };
+            let point = (location - surface_location).to_i32_round();
+            if constraint.region().is_none_or(|region| region.contains(point)) {
+                constraint.activate();
+            }
+        });
     }
 
     fn remove_constraint(

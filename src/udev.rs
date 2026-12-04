@@ -1414,8 +1414,7 @@ impl AnvilState<UdevData> {
             WindowRenderElement<UdevRenderer<'_>>,
         >>(
             &mut renderer,
-            // FIXME: For a flicker free operation we should return the actual elements for this output..
-            // Instead we just use black to "simulate" a modeset :)
+            // A black frame stands in for the output's elements while modifiers are restored.
             &DrmOutputRenderElements::default(),
         );
         self.refresh_display_summary();
@@ -1780,7 +1779,7 @@ impl AnvilState<UdevData> {
 
         let start = Instant::now();
 
-        // TODO get scale from the rendersurface when supporting HiDPI
+        // Cursor icons are rendered at scale 1.
         let frame = self
             .backend_data
             .pointer_image

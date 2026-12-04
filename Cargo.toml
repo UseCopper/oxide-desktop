@@ -37,7 +37,8 @@ udev = "0.9"
 libc = "0.2"
 puffin = { version = "0.3", optional = true }
 tracy-client = { version = "0.19", optional = true }
-gtk4 = { version = "0.11" }
+gio = "0.22"
+glib = "0.22"
 
 [dependencies.smithay]
 git = "https://github.com/Smithay/smithay"

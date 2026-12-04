@@ -45,7 +45,7 @@ for how to run it.
 
 ## Building
 
-Rust 1.85 or newer (the workspace is edition 2024), a C toolchain, `pkg-config`, GTK4,
+Rust 1.85 or newer (the workspace is edition 2024), a C toolchain, `pkg-config`, GLib,
 `libudev`, and the usual EGL/Mesa development packages. The panel and settings app
 are Python: PySide6 (see `oxide-panel-qt/README.md` and `oxide-settings-qt/README.md`).
 

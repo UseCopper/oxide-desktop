@@ -20,7 +20,7 @@ use std::{
     },
 };
 
-use gtk4::{gio, glib, prelude::*};
+use gio::prelude::*;
 use smithay::{
     desktop::Space,
     reexports::calloop::channel::Sender,

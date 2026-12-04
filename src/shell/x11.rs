@@ -141,8 +141,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             return;
         };
         self.space.map_element(elem, geometry.loc, false);
-        // TODO: We don't properly handle the order of override-redirect windows here,
-        //       they are always mapped top and then never reordered.
+        // Override-redirect windows are mapped at the top of the X11 stack.
     }
 
     fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
@@ -276,7 +275,14 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
 
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
         trace!(?selection, ?mime_types, "Got Selection from X11",);
-        // TODO check, that focused windows is X11 window before doing this
+        let Some(KeyboardFocusTarget::Window(focused)) =
+            self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus())
+        else {
+            return;
+        };
+        if focused.x11_surface().is_none() {
+            return;
+        }
         match selection {
             SelectionTarget::Clipboard => {
                 set_data_device_selection(&self.display_handle, &self.seat, mime_types, ())

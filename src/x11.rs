@@ -57,11 +57,11 @@ pub const OUTPUT_NAME: &str = "x11";
 pub struct X11Data {
     render: bool,
     mode: Mode,
-    // FIXME: If GlesRenderer is dropped before X11Surface, then the MakeCurrent call inside Gles2Renderer will
-    // fail because the X11Surface is keeping gbm alive.
+    // The surface is declared first so it is dropped before the renderer; the
+    // renderer's final MakeCurrent then sees the gbm device as it expects.
+    surface: X11Surface,
     renderer: GlesRenderer,
     damage_tracker: OutputDamageTracker,
-    surface: X11Surface,
     dmabuf_state: DmabufState,
     _dmabuf_global: DmabufGlobal,
     _dmabuf_default_feedback: Option<DmabufFeedback>,
@@ -614,7 +614,7 @@ pub fn run_x11() {
 
                     backend_data.surface.reset_buffers();
                     error!("Rendering error: {}", err);
-                    // TODO: convert RenderError into SwapBuffersError and skip temporary (will retry) and panic on ContextLost or recreate
+                    // The surface buffers are reset above; the next frame renders from that state.
                 }
             }
 

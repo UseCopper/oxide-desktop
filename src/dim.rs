@@ -1,7 +1,7 @@
 //! The dark the compositor draws over the desktop: the panel's dim, and the
 //! black the session goes away behind.
 //!
-//! The panel's dim used to be the panel's own: a fullscreen [`DrawingArea`] in
+//! The panel's dim used to be the panel's own: a fullscreen GTK drawing area in
 //! the dialog's window, faded by easing that window's opacity on a 16 ms timer.
 //! Every tick of that fade repainted the whole output-sized surface and
 //! re-uploaded it over the Wayland socket, so the fade ran at a handful of steps
@@ -13,8 +13,6 @@
 //! runs the fade on its own clock. The panel only says when to put the dim up
 //! and when to take it down. The same machinery is what blacks the screen out
 //! when the session ends, so the last thing drawn is not a cut.
-//!
-//! [`DrawingArea`]: gtk4::DrawingArea
 
 use std::{
     cell::RefCell,
