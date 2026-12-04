@@ -168,6 +168,9 @@ class QuickSettings(ShieldedSurface):
             pass
         self.dismissed()
 
+    def dismissed(self) -> None:
+        self.close_surface()
+
 
 class Calendar(ShieldedSurface):
     def __init__(self, panel, driver, parent=None) -> None:
@@ -215,3 +218,6 @@ class Calendar(ShieldedSurface):
             y = bar.bottom() + 1 + MENU_GAP
         self.place(QPoint(window.width() - WIDTH - 10, y))
         super().open_at()
+
+    def dismissed(self) -> None:
+        self.close_surface()
