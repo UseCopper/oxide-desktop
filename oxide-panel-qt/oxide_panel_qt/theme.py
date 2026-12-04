@@ -188,12 +188,15 @@ QWidget#QuickViewport {{
     background: transparent;
 }}
 QPushButton#QuickTopButton, QPushButton#QuickBattery, QPushButton#QuickBack,
-QPushButton#QuickPageToggle, QPushButton#QuickTileArrow {{
+QPushButton#QuickPageToggle {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
-    min-height: 30px;
+    min-height: 36px;
     color: {TEXT};
+}}
+QPushButton#QuickTopButton {{
+    min-width: 36px;
 }}
 QPushButton#QuickBattery {{
     min-width: 72px;
@@ -204,16 +207,24 @@ QWidget#QuickTile {{
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
 }}
-QPushButton#QuickTileMain {{
+QToolButton#QuickTileMain {{
     background: transparent;
     border: none;
-    min-height: 36px;
-    padding: 0 8px;
-    text-align: left;
     color: {TEXT};
+    font-size: 8pt;
+    padding: 1px;
 }}
-QPushButton#QuickTileMain:checked {{
+QToolButton#QuickTileMain:checked {{
     background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
+}}
+QPushButton#QuickTileArrow {{
+    background-color: rgba(255, 255, 255, 0.12);
+    border: none;
+    border-radius: 0;
+    padding: 0;
+}}
+QPushButton#QuickTileArrow[active="true"] {{
+    background-color: rgba({r}, {g}, {b}, 0.55);
 }}
 QListWidget#QuickList {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
@@ -221,7 +232,7 @@ QListWidget#QuickList {{
     border-radius: 0;
 }}
 QSlider#QuickSlider {{
-    min-height: 16px;
+    min-height: 12px;
 }}
 QSlider#QuickSlider::groove:horizontal {{
     height: 4px;
@@ -233,9 +244,9 @@ QSlider#QuickSlider::sub-page:horizontal {{
     border-radius: 0;
 }}
 QSlider#QuickSlider::handle:horizontal {{
-    width: 16px;
-    height: 16px;
-    margin: -6px 0;
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
     background-color: rgb({r}, {g}, {b});
 }}
 QCalendarWidget#CalendarGrid {{
