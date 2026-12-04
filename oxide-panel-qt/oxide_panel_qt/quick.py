@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCalendarWidget,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -125,46 +124,52 @@ class QuickSettings(ShieldedSurface):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
-        self.battery = QPushButton(row)
-        self.battery.setObjectName("QuickBattery")
-        self.battery.setFlat(True)
-        self.battery.clicked.connect(lambda: self._show_page("session"))
-        layout.addWidget(self.battery)
+        avatar = QLabel(row)
+        avatar.setObjectName("QuickUserAvatar")
+        avatar.setPixmap(images.asset_pixmap("person.svg", 16))
+        avatar.setFixedSize(16, 16)
+        layout.addWidget(avatar)
+        self.user_label = QLabel(self._user_name(), row)
+        self.user_label.setObjectName("QuickUser")
+        layout.addWidget(self.user_label, 1)
         layout.addStretch(1)
 
-        gear = QPushButton(row)
-        gear.setObjectName("QuickTopButton")
-        gear.setIcon(images.asset_pixmap("settings.svg", 18))
-        gear.setToolTip("All settings")
-        gear.clicked.connect(self._open_settings)
-        layout.addWidget(gear)
+        self.battery = QPushButton(row)
+        self.battery.setObjectName("QuickBattery")
+        self.battery.clicked.connect(lambda: self._show_page("session"))
+        layout.addWidget(self.battery)
 
-        lock = QPushButton(row)
-        lock.setObjectName("QuickTopButton")
-        lock.setIcon(images.asset_pixmap("lock.svg", 18))
-        lock.setToolTip("Lock")
-        lock.clicked.connect(self._lock)
-        layout.addWidget(lock)
-
-        power = QPushButton(row)
-        power.setObjectName("QuickTopButton")
-        power.setIcon(images.asset_pixmap("power.svg", 18))
-        power.setToolTip("Session")
-        power.clicked.connect(lambda: self._show_page("session"))
-        layout.addWidget(power)
+        for name, icon, tip, action in (
+            ("settings", "settings.svg", "All settings", self._open_settings),
+            ("lock", "lock.svg", "Lock", self._lock),
+            ("session", "power.svg", "Session", lambda: self._show_page("session")),
+        ):
+            button = QPushButton(row)
+            button.setObjectName("QuickTopButton")
+            button.setIcon(images.asset_pixmap(icon, 14))
+            button.setIconSize(QSize(14, 14))
+            button.setToolTip(tip)
+            button.clicked.connect(action)
+            layout.addWidget(button)
         return row
+
+    @staticmethod
+    def _user_name() -> str:
+        import os
+
+        return os.environ.get("USER") or os.environ.get("LOGNAME") or "user"
 
     def _main_page(self) -> QWidget:
         page = QWidget(self.viewport)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(5)
+        layout.setSpacing(4)
 
         volume_row = QWidget(page)
         volume_layout = QHBoxLayout(volume_row)
         volume_layout.setContentsMargins(0, 0, 0, 0)
-        volume_layout.setSpacing(5)
-        volume_layout.addWidget(_icon("volume.svg"))
+        volume_layout.setSpacing(4)
+        volume_layout.addWidget(_icon("volume.svg", 14))
         self.volume = self._slider()
         self.volume.sliderReleased.connect(self._set_volume)
         volume_layout.addWidget(self.volume, 1)
@@ -173,26 +178,40 @@ class QuickSettings(ShieldedSurface):
         volume_layout.addWidget(volume_arrow)
         layout.addWidget(volume_row)
 
-        brightness_row = QWidget(page)
-        self.brightness_row = brightness_row
-        brightness_layout = QHBoxLayout(brightness_row)
-        brightness_layout.setContentsMargins(0, 0, 0, 0)
-        brightness_layout.setSpacing(5)
-        self.brightness_icon = _icon("sun.svg")
-        brightness_layout.addWidget(self.brightness_icon)
-        self.brightness = self._slider()
-        self.brightness.sliderReleased.connect(self._set_brightness)
-        brightness_layout.addWidget(self.brightness, 1)
-        layout.addWidget(brightness_row)
+        self.second_row = QWidget(page)
+        second_layout = QHBoxLayout(self.second_row)
+        second_layout.setContentsMargins(0, 0, 0, 0)
+        second_layout.setSpacing(4)
+        self.second_icon = _icon("sun.svg", 14)
+        second_layout.addWidget(self.second_icon)
+        self.second_slider = self._slider()
+        self.second_slider.sliderReleased.connect(self._set_second)
+        second_layout.addWidget(self.second_slider, 1)
+        self.second_kind = "brightness"
+        layout.addWidget(self.second_row)
 
-        tiles = QGridLayout()
+        tiles = QVBoxLayout()
         tiles.setSpacing(4)
-        self._tile("wifi", "Wi-Fi", "wifi.svg", 0, 0, tiles, self._toggle_wifi, "wifi")
-        self._tile("bluetooth", "Bluetooth", "bluetooth.svg", 0, 1, tiles, self._toggle_bluetooth, "bluetooth")
-        self._tile("power", "Balanced", "bolt.svg", 1, 0, tiles, self._cycle_profile, "power")
-        self._tile("night", "Night Light", "moon.svg", 1, 1, tiles, self._toggle_night, None)
-        self._tile("dark", "Dark Mode", "contrast.svg", 2, 0, tiles, self._toggle_dark, None)
-        self._tile("airplane", "Airplane", "airplane.svg", 2, 1, tiles, self._toggle_airplane, None)
+        for pair in (
+            (
+                ("wifi", "Wi-Fi", "wifi.svg", self._toggle_wifi, "wifi"),
+                ("bluetooth", "Bluetooth", "bluetooth.svg", self._toggle_bluetooth, "bluetooth"),
+            ),
+            (
+                ("power", "Balanced", "bolt.svg", self._cycle_profile, "power"),
+                ("night", "Night Light", "moon.svg", self._toggle_night, None),
+            ),
+            (
+                ("dark", "Dark Mode", "contrast.svg", self._toggle_dark, None),
+                ("airplane", "Airplane", "airplane.svg", self._toggle_airplane, None),
+            ),
+        ):
+            line = QHBoxLayout()
+            line.setSpacing(6)
+            for key, text, icon, action, page_name in pair:
+                line.addWidget(self._tile(key, text, icon, action, page_name))
+            line.addStretch(1)
+            tiles.addLayout(line)
         layout.addLayout(tiles)
         return page
 
@@ -216,15 +235,12 @@ class QuickSettings(ShieldedSurface):
         key: str,
         text: str,
         icon_name: str,
-        row: int,
-        column: int,
-        layout: QGridLayout,
         main_action,
         page: str | None,
-    ) -> None:
+    ) -> QWidget:
         item = QFrame()
         item.setObjectName("QuickTile")
-        item.setFixedSize(96, 84)
+        item.setFixedSize(82, 64)
         line = QHBoxLayout(item)
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(0)
@@ -232,9 +248,9 @@ class QuickSettings(ShieldedSurface):
         main.setText(text)
         main.setObjectName("QuickTileMain")
         main.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        main.setIcon(images.asset_pixmap(icon_name, 18))
-        main.setIconSize(QSize(18, 18))
-        main.setFixedSize(72, 84)
+        main.setIcon(images.asset_pixmap(icon_name, 16))
+        main.setIconSize(QSize(16, 16))
+        main.setFixedSize(64, 64)
         main.setCheckable(True)
         main.clicked.connect(main_action)
         line.addWidget(main)
@@ -242,11 +258,11 @@ class QuickSettings(ShieldedSurface):
         if page is not None:
             arrow = self._arrow()
             arrow.setProperty("active", "false")
-            arrow.setFixedSize(20, 84)
+            arrow.setFixedSize(18, 64)
             arrow.clicked.connect(lambda: self._show_page(page))
             self._tile_arrows[key] = arrow
             line.addWidget(arrow)
-        layout.addWidget(item, row, column, Qt.AlignmentFlag.AlignCenter)
+        return item
 
     def _subpage(self, title: str) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget(self.viewport)
@@ -404,7 +420,7 @@ class QuickSettings(ShieldedSurface):
         if arrow is not None:
             arrow.setProperty("active", "true" if checked else "false")
             size = 28 if checked else 20
-            arrow.setFixedSize(size, 84)
+            arrow.setFixedSize(size, 64)
             arrow.setIconSize(QSize(size - 6, size - 6))
             arrow.style().unpolish(arrow)
             arrow.style().polish(arrow)
@@ -416,7 +432,7 @@ class QuickSettings(ShieldedSurface):
         if name in ("main", "wifi"):
             enabled = _safe(network.wifi_enabled, False)
             self._set_tile(
-                "wifi", enabled, f"Wi-Fi\n{_safe(self._wifi_name, '') or 'No network'}"
+                "wifi", enabled, f"Wi-Fi\n{_safe(self._wifi_name, '') or 'None'}"
             )
             if name == "wifi":
                 self._wifi_toggle.setChecked(enabled)
@@ -466,12 +482,29 @@ class QuickSettings(ShieldedSurface):
                 )
                 self._input_slider.setValue(input_percent)
         has_brightness = _safe(display.brightness) is not None
-        if not has_brightness:
-            self.brightness_row.hide()
+        snapshot = _safe(sound.snapshot)
+        has_mic = snapshot is not None and snapshot.default_input is not None
+        if not has_brightness and not has_mic:
+            self.second_row.hide()
         else:
-            self.brightness_row.show()
-            self.brightness_icon.setPixmap(images.asset_pixmap("sun.svg", 18))
-            self.brightness.setValue(_safe(display.brightness, 0) or 0)
+            self.second_row.show()
+            if has_brightness:
+                self.second_kind = "brightness"
+                self.second_icon.setPixmap(images.asset_pixmap("sun.svg", 14))
+                self.second_slider.setValue(_safe(display.brightness, 0) or 0)
+            else:
+                self.second_kind = "microphone"
+                self.second_icon.setPixmap(images.asset_pixmap("volume.svg", 14))
+                self.second_slider.setValue(
+                    next(
+                        (
+                            device.volume
+                            for device in snapshot.inputs
+                            if device.name == snapshot.default_input
+                        ),
+                        0,
+                    )
+                )
         if name == "main":
             battery = _safe(_battery)
             self.battery.setVisible(battery is not None)
@@ -583,13 +616,20 @@ class QuickSettings(ShieldedSurface):
             )
         )
 
-    def _set_brightness(self) -> None:
-        from oxide_settings import display
+    def _set_second(self) -> None:
+        from oxide_settings import display, sound
 
-        if _safe(display.brightness) is None:
-            self._set_input_volume()
+        if self.second_kind == "brightness":
+            _safe(lambda: display.set_brightness(self.second_slider.value()))
             return
-        _safe(lambda: display.set_brightness(self.brightness.value()))
+        snapshot = _safe(sound.snapshot)
+        if snapshot is None or snapshot.default_input is None:
+            return
+        _safe(
+            lambda: sound.set_volume(
+                sound.INPUT, snapshot.default_input, self.second_slider.value()
+            )
+        )
 
     def _lock(self) -> None:
         import subprocess

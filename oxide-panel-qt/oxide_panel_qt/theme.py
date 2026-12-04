@@ -187,20 +187,31 @@ QLabel#QuickLabel {{
 QWidget#QuickViewport {{
     background: transparent;
 }}
-QPushButton#QuickTopButton, QPushButton#QuickBattery, QPushButton#QuickBack,
+QPushButton#QuickTopButton, QPushButton#QuickBack,
 QPushButton#QuickPageToggle {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
-    min-height: 36px;
+    min-height: 28px;
     color: {TEXT};
 }}
 QPushButton#QuickTopButton {{
-    min-width: 36px;
+    min-width: 28px;
+    max-width: 28px;
+    padding: 0;
 }}
 QPushButton#QuickBattery {{
-    min-width: 72px;
-    text-align: left;
+    background: transparent;
+    border: none;
+    min-height: 28px;
+    color: {TEXT};
+}}
+QLabel#QuickUser {{
+    color: {TEXT};
+    font-size: 9pt;
+}}
+QLabel#QuickUserAvatar {{
+    background: transparent;
 }}
 QWidget#QuickTile {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
@@ -211,8 +222,8 @@ QToolButton#QuickTileMain {{
     background: transparent;
     border: none;
     color: {TEXT};
-    font-size: 8pt;
-    padding: 1px;
+    font-size: 7.5pt;
+    padding: 0;
 }}
 QToolButton#QuickTileMain:checked {{
     background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
