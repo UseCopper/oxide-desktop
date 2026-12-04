@@ -90,10 +90,19 @@ QWidget#PanelWindow {{
 QWidget#Bar {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {BAR_PANEL_ALPHA});
 }}
-QLabel#Clock {{
+QLabel#Clock, QPushButton#ClockButton, QPushButton#QuickButton {{
     color: {TEXT};
     font-weight: 500;
     padding: 0 4px;
+}}
+QPushButton#ClockButton, QPushButton#QuickButton {{
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    min-height: 30px;
+}}
+QPushButton#ClockButton:hover, QPushButton#QuickButton:hover {{
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
 }}
 QPushButton:pressed {{
     margin-top: 2px;
@@ -165,6 +174,72 @@ QWidget#LauncherFooter {{
 QLabel#LauncherUser {{
     color: {TEXT};
     font-weight: 500;
+}}
+QFrame#QuickSettings, QFrame#CalendarPlate {{
+    background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {DIALOG_PANEL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {MENU_EDGE_ALPHA});
+    border-radius: 0;
+}}
+QLabel#QuickLabel {{
+    color: rgba(232, 232, 232, 0.6);
+    font-size: 9pt;
+}}
+QPushButton#QuickTile, QPushButton#QuickSettingsButton {{
+    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border-radius: 0;
+    min-height: 36px;
+    color: {TEXT};
+}}
+QPushButton#QuickTile:checked {{
+    background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
+    border-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
+}}
+QSlider#QuickSlider {{
+    min-height: 16px;
+}}
+QSlider#QuickSlider::groove:horizontal {{
+    height: 4px;
+    background-color: rgba(255, 255, 255, 0.12);
+    border-radius: 0;
+}}
+QSlider#QuickSlider::sub-page:horizontal {{
+    background-color: rgb({r}, {g}, {b});
+    border-radius: 0;
+}}
+QSlider#QuickSlider::handle:horizontal {{
+    width: 16px;
+    height: 16px;
+    margin: -6px 0;
+    background-color: rgb({r}, {g}, {b});
+}}
+QCalendarWidget#CalendarGrid {{
+    background-color: #242424;
+    color: {TEXT};
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border-radius: 0;
+}}
+QCalendarWidget#CalendarGrid QWidget,
+QCalendarWidget#CalendarGrid QTableView {{
+    background-color: #242424;
+    color: {TEXT};
+    selection-background-color: rgb({r}, {g}, {b});
+    selection-color: #ffffff;
+}}
+QCalendarWidget#CalendarGrid QToolButton {{
+    background: transparent;
+    border: none;
+    color: {TEXT};
+}}
+QCalendarWidget#CalendarGrid QHeaderView::section {{
+    background-color: #242424;
+    color: rgba(232, 232, 232, 0.6);
+    border: none;
+}}
+QListWidget#CalendarNotifications {{
+    background-color: transparent;
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border-radius: 0;
 }}
 QPushButton#LauncherAction {{
     background: transparent;

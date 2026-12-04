@@ -12,8 +12,11 @@ Without a running compositor there is nothing to change and nothing to ask;
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import dbus
+
+BACKLIGHT = Path("/sys/class/backlight")
 
 OXIDE = "org.oxide.Desktop"
 OXIDE_PATH = "/org/oxide/Desktop"
@@ -101,3 +104,32 @@ def set_primary(output: str) -> None:
         (output,),
         "(b)",
     )
+
+
+def _backlight() -> Path | None:
+    try:
+        return next(path for path in BACKLIGHT.iterdir() if path.is_dir())
+    except (OSError, StopIteration):
+        return None
+
+
+def brightness() -> int | None:
+    """The first backlight's brightness as a percentage, if there is one."""
+    path = _backlight()
+    if path is None:
+        return None
+    try:
+        current = int((path / "brightness").read_text().strip())
+        maximum = int((path / "max_brightness").read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return round(current * 100 / maximum) if maximum > 0 else None
+
+
+def set_brightness(percent: int) -> None:
+    path = _backlight()
+    if path is None:
+        raise RuntimeError("This machine has no adjustable backlight.")
+    maximum = int((path / "max_brightness").read_text().strip())
+    value = round(maximum * max(0, min(100, percent)) / 100)
+    (path / "brightness").write_text(str(value))

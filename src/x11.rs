@@ -614,7 +614,8 @@ pub fn run_x11() {
 
                     backend_data.surface.reset_buffers();
                     error!("Rendering error: {}", err);
-                    // The surface buffers are reset above; the next frame renders from that state.
+                    // Render errors are logged and the buffers reset; context loss
+                    // is not recovered here.
                 }
             }
 

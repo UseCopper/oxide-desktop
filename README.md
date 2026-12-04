@@ -103,7 +103,7 @@ $XDG_DATA_HOME/oxide/background.{png,jpg,jpeg,webp}
 ## Development
 
 ```sh
-cargo test                    # 204 library tests, no display required
+cargo test                    # 117 library tests, no display required
 cargo test --features udev
 cargo test --features x11
 ```

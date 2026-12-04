@@ -141,7 +141,8 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
             return;
         };
         self.space.map_element(elem, geometry.loc, false);
-        // Override-redirect windows are mapped at the top of the X11 stack.
+        // Override-redirect windows are left at the top of the X11 stack;
+        // Xwayland does not reorder them here.
     }
 
     fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {

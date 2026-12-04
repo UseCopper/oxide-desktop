@@ -1779,7 +1779,7 @@ impl AnvilState<UdevData> {
 
         let start = Instant::now();
 
-        // Cursor icons are rendered at scale 1.
+        // Cursor images are rendered at scale 1; HiDPI cursor scaling is not implemented.
         let frame = self
             .backend_data
             .pointer_image

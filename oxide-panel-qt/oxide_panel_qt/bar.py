@@ -18,9 +18,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtCore import QDateTime, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from . import desktop, easings, images, theme
 from .animation import Animate, Driver, phase_value
@@ -271,9 +271,19 @@ class Bar(QWidget):
         self._order: list[str] = []
         self._launcher = Square(self, "launcher", self)
         self._launcher.setToolTip("Applications")
-        self._clock = QLabel(self)
-        self._clock.setObjectName("Clock")
-        self._clock.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+        self._quick_button = QPushButton(self)
+        self._quick_button.setObjectName("QuickButton")
+        self._quick_button.setFlat(True)
+        self._quick_button.setText("Quick")
+        self._quick_button.setToolTip("Quick settings")
+        if hasattr(self.panel, "open_quick_settings"):
+            self._quick_button.clicked.connect(self.panel.open_quick_settings)
+        self._clock = QPushButton(self)
+        self._clock.setObjectName("ClockButton")
+        self._clock.setFlat(True)
+        self._clock.setToolTip("Calendar")
+        if hasattr(self.panel, "open_calendar"):
+            self._clock.clicked.connect(self.panel.open_calendar)
         self._position_serial: dict[str, int] = {}
         self._alpha_serial: dict[str, int] = {}
         self._press_square: Square | None = None
@@ -304,6 +314,7 @@ class Bar(QWidget):
         self._first_population = True
         self.setProperty("position", panel.panel_position)
         self._clock_width = 0
+        self._right_width = 0
         self._clock_timer = QTimer(self)
         self._clock_timer.setInterval(1000)
         self._clock_timer.timeout.connect(self._tick_clock)
@@ -330,18 +341,23 @@ class Bar(QWidget):
     # ---------------------------------------------------------------- clock
 
     def _tick_clock(self) -> None:
-        from PySide6.QtCore import QDateTime
-
         self._clock.setText(QDateTime.currentDateTime().toString("ddd HH:mm:ss"))
-        width = self._clock.sizeHint().width()
+        clock_width = self._clock.sizeHint().width()
+        quick_width = self._quick_button.sizeHint().width()
         # Only a clock whose width actually changed needs the row relaid out.
         # Doing it every second snapped a slot slide to its end under the
         # pointer on the second it happened to be running.
-        if width != self._clock_width:
-            self._clock_width = width
-            self._clock.setGeometry(
-                self.width() - BAR_PADDING - width, 0, width, self.height()
-            )
+        def place() -> None:
+            clock_x = self.width() - BAR_PADDING - clock_width
+            quick_x = clock_x - 6 - quick_width
+            self._clock.setGeometry(clock_x, 0, clock_width, self.height())
+            self._quick_button.setGeometry(quick_x, 0, quick_width, self.height())
+
+        right_width = clock_width + 6 + quick_width
+        if clock_width != self._clock_width:
+            self._clock_width = clock_width
+            self._right_width = right_width
+            place()
             # A snap while a slot is opening used to put every square at its
             # final place for one frame, then the still-running slide pulled
             # them back. The clock's proportional digits change width now and
@@ -352,9 +368,8 @@ class Bar(QWidget):
             else:
                 self._relayout(animate=False)
         else:
-            self._clock.setGeometry(
-                self.width() - BAR_PADDING - width, 0, width, self.height()
-            )
+            self._right_width = right_width
+            place()
 
     # ---------------------------------------------------------------- sync
 
@@ -600,9 +615,8 @@ class Bar(QWidget):
         positions: dict[str, QPoint] = {}
         x = BAR_PADDING + self._launcher.width() + 8 + TASK_MARGIN
         available = self.width() - BAR_PADDING
-        clock_width = self._clock.sizeHint().width()
         for key in self._order:
-            if x + SQUARE_SIZE > available - clock_width - 8:
+            if x + SQUARE_SIZE > available - self._right_width - 8:
                 break
             positions[key] = QPoint(x, max(0, (self.height() - SQUARE_SIZE) // 2))
             x += SQUARE_SIZE + TASK_GAP
@@ -629,11 +643,11 @@ class Bar(QWidget):
             elif not animate and key != self._drag_key:
                 square.move(final)
         clock_width = self._clock.sizeHint().width()
-        self._clock.setGeometry(
-            self.width() - BAR_PADDING - clock_width,
-            0,
-            clock_width,
-            bar_height,
+        quick_width = self._quick_button.sizeHint().width()
+        clock_x = self.width() - BAR_PADDING - clock_width
+        self._clock.setGeometry(clock_x, 0, clock_width, bar_height)
+        self._quick_button.setGeometry(
+            clock_x - 6 - quick_width, 0, quick_width, bar_height
         )
         if self._drag_square is not None:
             self._place_carried()

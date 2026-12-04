@@ -40,6 +40,7 @@ from .channel import Channel, socket_path
 from .context import ContextMenu
 from .launcher import Launcher
 from .menu import PreviewMenu
+from .quick import Calendar, QuickSettings
 from .session import SessionDialog
 from .surfaces import ShieldedSurface
 from .switcher import Switcher
@@ -107,11 +108,15 @@ class PanelWindow(QWidget):
         self.context = ContextMenu(self, self.driver, self)
         self.launcher = Launcher(self, self.driver, self)
         self.session = SessionDialog(self, self.driver, self)
+        self.quick = QuickSettings(self, self.driver, self)
+        self.calendar = Calendar(self, self.driver, self)
         self.switcher = Switcher(self, self.driver, self)
         self._surfaces: list[ShieldedSurface] = [
             self.context,
             self.launcher,
             self.session,
+            self.quick,
+            self.calendar,
             self.switcher,
         ]
 
@@ -208,6 +213,8 @@ class PanelWindow(QWidget):
             or self.context.is_open()
             or self.launcher.is_open()
             or self.session.is_open()
+            or self.quick.is_open()
+            or self.calendar.is_open()
         )
 
     def tooltips_suppressed(self, suppressed: bool) -> None:
@@ -408,6 +415,32 @@ class PanelWindow(QWidget):
 
     def drag_ended(self, _square: Square) -> None:
         self._dragging = False
+
+    def open_quick_settings(self) -> None:
+        if self.quick.is_open():
+            self.quick.close_surface()
+            return
+        self.preview.close(immediate=True)
+        self.context.close_now()
+        if self.launcher.is_open():
+            self.launcher.close_launcher()
+        if self.calendar.is_open():
+            self.calendar.close_surface()
+        self.quick.open_at()
+        self.tooltips_suppressed(True)
+
+    def open_calendar(self) -> None:
+        if self.calendar.is_open():
+            self.calendar.close_surface()
+            return
+        self.preview.close(immediate=True)
+        self.context.close_now()
+        if self.launcher.is_open():
+            self.launcher.close_launcher()
+        if self.quick.is_open():
+            self.quick.close_surface()
+        self.calendar.open_at()
+        self.tooltips_suppressed(True)
 
     def ask_session(self, what: str, launcher) -> None:
         # The launcher's own buttons answer inline; this is the fallback for a

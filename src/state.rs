@@ -554,7 +554,7 @@ impl<BackendData: Backend> TabletSeatHandler for AnvilState<BackendData> {
     type ToolFocus = PointerFocusTarget;
 
     fn tablet_tool_image(&mut self, _tool: &TabletToolDescriptor, image: CursorImageStatus) {
-        // Tablet tools use the seat cursor.
+        // Tablet tools currently use the seat cursor, not a tool-specific cursor.
         self.cursor_status = image;
     }
 }

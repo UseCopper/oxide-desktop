@@ -258,7 +258,8 @@ where
         _opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), R::Error> {
-        // The atlas digits are drawn into the destination rectangle.
+        // The FPS overlay draws its digits into the destination; renderer src
+        // cropping is not applied.
         let scale = dst.size.to_f64() / self.src().size;
         let value_str = std::cmp::min(self.value, 999).to_string();
         let mut offset: Point<f64, Physical> = Point::from((0.0, 0.0));
