@@ -274,7 +274,13 @@ class Bar(QWidget):
         self._quick_button = QPushButton(self)
         self._quick_button.setObjectName("QuickButton")
         self._quick_button.setFlat(True)
-        self._quick_button.setText("Quick")
+        try:
+            from oxide_settings import power
+
+            has_battery = power.battery() is not None
+        except Exception:  # noqa: BLE001 - no model, no battery row
+            has_battery = False
+        self._quick_button.setIcon(images.status_pixmap(16, has_battery))
         self._quick_button.setToolTip("Quick settings")
         if hasattr(self.panel, "open_quick_settings"):
             self._quick_button.clicked.connect(self.panel.open_quick_settings)

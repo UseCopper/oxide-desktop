@@ -184,16 +184,41 @@ QLabel#QuickLabel {{
     color: rgba(232, 232, 232, 0.6);
     font-size: 9pt;
 }}
-QPushButton#QuickTile, QPushButton#QuickSettingsButton {{
+QWidget#QuickViewport {{
+    background: transparent;
+}}
+QPushButton#QuickTopButton, QPushButton#QuickBattery, QPushButton#QuickBack,
+QPushButton#QuickPageToggle, QPushButton#QuickTileArrow {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
-    min-height: 36px;
+    min-height: 30px;
     color: {TEXT};
 }}
-QPushButton#QuickTile:checked {{
+QPushButton#QuickBattery {{
+    min-width: 72px;
+    text-align: left;
+}}
+QWidget#QuickTile {{
+    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border-radius: 0;
+}}
+QPushButton#QuickTileMain {{
+    background: transparent;
+    border: none;
+    min-height: 36px;
+    padding: 0 8px;
+    text-align: left;
+    color: {TEXT};
+}}
+QPushButton#QuickTileMain:checked {{
     background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
-    border-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
+}}
+QListWidget#QuickList {{
+    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border-radius: 0;
 }}
 QSlider#QuickSlider {{
     min-height: 16px;

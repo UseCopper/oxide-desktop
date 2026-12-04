@@ -135,6 +135,25 @@ def _placeholder(size: int) -> QPixmap:
     return pixmap
 
 
+def status_pixmap(size: int = 18, battery: bool = True) -> QPixmap:
+    """The status icons in one row for the bar's quick-settings button."""
+    key = ("status", size, battery)
+    cached = _asset_cache.get(key)
+    if cached is not None:
+        return cached
+    names = ("wifi.svg", "volume.svg")
+    if battery:
+        names += ("battery.svg",)
+    result = QPixmap(size * len(names), size)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    for index, name in enumerate(names):
+        painter.drawPixmap(index * size, 0, asset_pixmap(name, size))
+    painter.end()
+    _asset_cache[key] = result
+    return result
+
+
 def asset_pixmap(name: str, size: int) -> QPixmap:
     """One of the panel's own glyphs, at `size`."""
     key = (name, size)

@@ -1,28 +1,35 @@
 """The panel's quick settings and the calendar behind the clock.
 
-Both are ordinary shield surfaces: the bar keeps its strip, the new plate adds
-its own rectangle to the window's input mask, and the compositor keeps the dim
-behind the panel while they are up.
+The quick plate is one frame with pages that slide sideways over the whole
+frame, the way the settings window moves between categories. Tiles have two
+answers: the main button changes the setting here, and the arrow opens a page
+inside this panel for the details.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCalendarWidget,
     QFrame,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QListWidget,
     QPushButton,
+    QRadioButton,
     QSlider,
     QVBoxLayout,
+    QWidget,
 )
 
+from . import config, images
 from .surfaces import ShieldedSurface
 
 WIDTH = 360
 MENU_GAP = 6
+HEIGHT = 320
 
 
 def _safe(call, default=None):
@@ -32,6 +39,46 @@ def _safe(call, default=None):
         return default
 
 
+def _pref(key: str, default: str = "") -> str:
+    path = config.config_dir() / "quick.conf"
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            name, separator, value = line.partition("=")
+            if separator and name.strip() == key:
+                return value.strip()
+    except OSError:
+        pass
+    return default
+
+
+def _set_pref(key: str, value: str) -> None:
+    path = config.config_dir() / "quick.conf"
+    values: dict[str, str] = {}
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            name, separator, item = line.partition("=")
+            if separator:
+                values[name.strip()] = item.strip()
+    except OSError:
+        pass
+    values[key] = value
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "".join(f"{name}={item}\n" for name, item in sorted(values.items())),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _icon(name: str, size: int = 18) -> QLabel:
+    label = QLabel()
+    label.setPixmap(images.asset_pixmap(name, size))
+    label.setFixedSize(size, size)
+    return label
+
+
 class QuickSettings(ShieldedSurface):
     def __init__(self, panel, driver, parent=None) -> None:
         super().__init__(panel, driver, parent)
@@ -39,43 +86,113 @@ class QuickSettings(ShieldedSurface):
         self.plate.setObjectName("QuickSettings")
         self.plate.setFixedWidth(WIDTH)
         self.set_content(self.plate)
+        self._current = "main"
+        self._tiles: dict[str, QPushButton] = {}
+        self._animations: list = []
         self._build()
+
+    # ------------------------------------------------------------- structure
 
     def _build(self) -> None:
         outer = QVBoxLayout(self.plate)
         outer.setContentsMargins(12, 12, 12, 12)
         outer.setSpacing(10)
+        outer.addWidget(self._top_row())
+
+        self.viewport = QWidget(self.plate)
+        self.viewport.setObjectName("QuickViewport")
+        self.viewport.setFixedHeight(HEIGHT - 72)
+        outer.addWidget(self.viewport)
+
+        self.pages: dict[str, QWidget] = {
+            "main": self._main_page(),
+            "wifi": self._wifi_page(),
+            "bluetooth": self._bluetooth_page(),
+            "power": self._power_page(),
+            "sound": self._sound_page(),
+            "session": self._session_page(),
+        }
+        for name, page in self.pages.items():
+            page.setGeometry(0, 0, WIDTH - 24, self.viewport.height())
+            page.hide()
+        self.pages["main"].show()
+
+    def _top_row(self) -> QWidget:
+        row = QWidget(self.plate)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self.battery = QPushButton(row)
+        self.battery.setObjectName("QuickBattery")
+        self.battery.setFlat(True)
+        self.battery.clicked.connect(lambda: self._show_page("session"))
+        layout.addWidget(self.battery)
+        layout.addStretch(1)
+
+        gear = QPushButton(row)
+        gear.setObjectName("QuickTopButton")
+        gear.setIcon(images.asset_pixmap("settings.svg", 18))
+        gear.setToolTip("All settings")
+        gear.clicked.connect(self._open_settings)
+        layout.addWidget(gear)
+
+        lock = QPushButton(row)
+        lock.setObjectName("QuickTopButton")
+        lock.setIcon(images.asset_pixmap("lock.svg", 18))
+        lock.setToolTip("Lock")
+        lock.clicked.connect(self._lock)
+        layout.addWidget(lock)
+
+        power = QPushButton(row)
+        power.setObjectName("QuickTopButton")
+        power.setIcon(images.asset_pixmap("power.svg", 18))
+        power.setToolTip("Session")
+        power.clicked.connect(lambda: self._show_page("session"))
+        layout.addWidget(power)
+        return row
+
+    def _main_page(self) -> QWidget:
+        page = QWidget(self.viewport)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        volume_row = QWidget(page)
+        volume_layout = QHBoxLayout(volume_row)
+        volume_layout.setContentsMargins(0, 0, 0, 0)
+        volume_layout.setSpacing(6)
+        volume_layout.addWidget(_icon("volume.svg"))
+        self.volume = self._slider()
+        self.volume.sliderReleased.connect(self._set_volume)
+        volume_layout.addWidget(self.volume, 1)
+        volume_arrow = self._arrow()
+        volume_arrow.clicked.connect(lambda: self._show_page("sound"))
+        volume_layout.addWidget(volume_arrow)
+        layout.addWidget(volume_row)
+
+        brightness_row = QWidget(page)
+        brightness_layout = QHBoxLayout(brightness_row)
+        brightness_layout.setContentsMargins(0, 0, 0, 0)
+        brightness_layout.setSpacing(6)
+        self.brightness_icon = _icon("sun.svg")
+        brightness_layout.addWidget(self.brightness_icon)
+        self.brightness = self._slider()
+        self.brightness.sliderReleased.connect(self._set_brightness)
+        brightness_layout.addWidget(self.brightness, 1)
+        brightness_layout.addWidget(self._arrow())
+        layout.addWidget(brightness_row)
 
         tiles = QGridLayout()
         tiles.setSpacing(6)
-        self.wifi = self._tile("Wi-Fi", 0, 0, tiles)
-        self.bluetooth = self._tile("Bluetooth", 0, 1, tiles)
-        self.airplane = self._tile("Airplane", 0, 2, tiles)
-        self.wifi.clicked.connect(self._toggle_wifi)
-        self.bluetooth.clicked.connect(self._toggle_bluetooth)
-        self.airplane.clicked.connect(self._toggle_airplane)
-        outer.addLayout(tiles)
-
-        outer.addWidget(self._label("Volume"))
-        self.volume = self._slider()
-        self.volume.sliderReleased.connect(self._set_volume)
-        outer.addWidget(self.volume)
-
-        outer.addWidget(self._label("Brightness"))
-        self.brightness = self._slider()
-        self.brightness.sliderReleased.connect(self._set_brightness)
-        outer.addWidget(self.brightness)
-
-        settings = QPushButton("All settings", self.plate)
-        settings.setObjectName("QuickSettingsButton")
-        settings.clicked.connect(self._open_settings)
-        outer.addWidget(settings)
-
-    @staticmethod
-    def _label(text: str) -> QLabel:
-        label = QLabel(text)
-        label.setObjectName("QuickLabel")
-        return label
+        self._tile("wifi", "Wi-Fi", 0, 0, tiles, self._toggle_wifi, "wifi")
+        self._tile("bluetooth", "Bluetooth", 0, 1, tiles, self._toggle_bluetooth, "bluetooth")
+        self._tile("power", "Balanced", 1, 0, tiles, self._cycle_profile, "power")
+        self._tile("night", "Night Light", 1, 1, tiles, self._toggle_night, None)
+        self._tile("dark", "Dark Mode", 2, 0, tiles, self._toggle_dark, None)
+        self._tile("airplane", "Airplane Mode", 2, 1, tiles, self._toggle_airplane, None)
+        layout.addLayout(tiles)
+        return page
 
     @staticmethod
     def _slider() -> QSlider:
@@ -85,33 +202,178 @@ class QuickSettings(ShieldedSurface):
         return slider
 
     @staticmethod
-    def _tile(text: str, row: int, column: int, layout: QGridLayout) -> QPushButton:
-        button = QPushButton(text)
-        button.setObjectName("QuickTile")
-        button.setCheckable(True)
-        layout.addWidget(button, row, column)
+    def _arrow() -> QPushButton:
+        button = QPushButton("›")
+        button.setObjectName("QuickTileArrow")
+        button.setFlat(True)
         return button
 
-    def open_at(self) -> None:
-        from oxide_settings import bluetooth, display, network, sound
+    def _tile(
+        self,
+        key: str,
+        text: str,
+        row: int,
+        column: int,
+        layout: QGridLayout,
+        main_action,
+        page: str | None,
+    ) -> None:
+        item = QWidget()
+        item.setObjectName("QuickTile")
+        line = QHBoxLayout(item)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(0)
+        main = QPushButton(text)
+        main.setObjectName("QuickTileMain")
+        main.setFlat(True)
+        main.setCheckable(True)
+        main.clicked.connect(main_action)
+        line.addWidget(main, 1)
+        self._tiles[key] = main
+        if page is not None:
+            arrow = self._arrow()
+            arrow.clicked.connect(lambda: self._show_page(page))
+            line.addWidget(arrow)
+        layout.addWidget(item, row, column)
 
-        self.wifi.setChecked(_safe(network.wifi_enabled, False))
-        adapters = _safe(bluetooth.adapters, []) or []
-        self.bluetooth.setChecked(
-            bool(adapters) and bool(adapters[0].powered)
+    def _subpage(self, title: str) -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget(self.viewport)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        back = QPushButton("‹  " + title)
+        back.setObjectName("QuickBack")
+        back.setFlat(True)
+        back.clicked.connect(self._back)
+        layout.addWidget(back)
+        return page, layout
+
+    def _wifi_page(self) -> QWidget:
+        page, layout = self._subpage("Wi-Fi")
+        toggle = QPushButton("Wi-Fi")
+        toggle.setObjectName("QuickPageToggle")
+        toggle.setCheckable(True)
+        toggle.clicked.connect(self._toggle_wifi)
+        self._wifi_toggle = toggle
+        layout.addWidget(toggle)
+        networks = QListWidget()
+        networks.setObjectName("QuickList")
+        networks.itemClicked.connect(
+            lambda item: _safe(
+                lambda: __import__(
+                    "oxide_settings.network", fromlist=["connect_wifi"]
+                ).connect_wifi(item.text())
+            )
         )
-        self.bluetooth.setEnabled(bool(adapters))
-        self.airplane.setChecked(_safe(network.airplane_mode, False) or False)
+        self._wifi_networks = networks
+        layout.addWidget(networks)
+        return page
 
-        snapshot = _safe(sound.snapshot)
-        output = snapshot.default_output if snapshot is not None else None
-        percent = next(
-            (device.volume for device in snapshot.outputs if device.name == output),
-            0,
-        ) if snapshot is not None else 0
-        self.volume.setValue(percent)
-        self.brightness.setValue(_safe(display.brightness, 0) or 0)
+    def _bluetooth_page(self) -> QWidget:
+        page, layout = self._subpage("Bluetooth")
+        toggle = QPushButton("Bluetooth")
+        toggle.setObjectName("QuickPageToggle")
+        toggle.setCheckable(True)
+        toggle.clicked.connect(self._toggle_bluetooth)
+        self._bluetooth_toggle = toggle
+        layout.addWidget(toggle)
+        devices = QListWidget()
+        devices.setObjectName("QuickList")
+        devices.itemClicked.connect(
+            lambda item: self._toggle_device(item.text())
+        )
+        self._bluetooth_devices = devices
+        layout.addWidget(devices)
+        return page
 
+    def _power_page(self) -> QWidget:
+        page, layout = self._subpage("Power Mode")
+        group = QButtonGroup(page)
+        self._profile_buttons: dict[str, QRadioButton] = {}
+        for name, label in (
+            ("power-saver", "Power Saver"),
+            ("balanced", "Balanced"),
+            ("performance", "Performance"),
+        ):
+            button = QRadioButton(label)
+            button.setObjectName("QuickPageToggle")
+            button.clicked.connect(lambda _checked=False, mode=name: self._set_profile(mode))
+            group.addButton(button)
+            self._profile_buttons[name] = button
+            layout.addWidget(button)
+        return page
+
+    def _sound_page(self) -> QWidget:
+        page, layout = self._subpage("Sound")
+        layout.addWidget(QLabel("Output"))
+        self._output_slider = self._slider()
+        self._output_slider.sliderReleased.connect(self._set_volume)
+        layout.addWidget(self._output_slider)
+        layout.addWidget(QLabel("Microphone"))
+        self._input_slider = self._slider()
+        self._input_slider.sliderReleased.connect(self._set_input_volume)
+        layout.addWidget(self._input_slider)
+        return page
+
+    def _session_page(self) -> QWidget:
+        page, layout = self._subpage("Session")
+        for text, action in (
+            ("Lock", self._lock),
+            ("Log out", lambda: self._session("logout")),
+            ("Shut down", lambda: self._session("shutdown")),
+            ("Cancel", self.dismissed),
+        ):
+            button = QPushButton(text)
+            button.setObjectName("QuickPageToggle")
+            button.clicked.connect(action)
+            layout.addWidget(button)
+        return page
+
+    # ------------------------------------------------------------ transitions
+
+    def _show_page(self, name: str) -> None:
+        if name == self._current or name not in self.pages:
+            return
+        forward = name != "main"
+        old = self.pages[self._current]
+        new = self.pages[name]
+        width = self.viewport.width()
+        step = width if forward else -width
+
+        self._refresh_page(name)
+        new.setGeometry(step, 0, width, self.viewport.height())
+        new.show()
+        old.raise_()
+        old.show()
+
+        outgoing = QPropertyAnimation(old, b"pos", self.plate)
+        outgoing.setStartValue(QPoint(0, 0))
+        outgoing.setEndValue(QPoint(-step, 0))
+        outgoing.setDuration(220)
+        outgoing.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        incoming = QPropertyAnimation(new, b"pos", self.plate)
+        incoming.setStartValue(QPoint(step, 0))
+        incoming.setEndValue(QPoint(0, 0))
+        incoming.setDuration(220)
+        incoming.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        incoming.finished.connect(
+            lambda: (old.hide(), setattr(self, "_current", name), new.raise_())
+        )
+        self._animations = [outgoing, incoming]
+        outgoing.start()
+        incoming.start()
+
+    def _back(self) -> None:
+        self._show_page("main")
+
+    # ---------------------------------------------------------------- state
+
+    def open_at(self) -> None:
+        self._refresh_page("main")
+        if self._current != "main":
+            self.pages[self._current].hide()
+            self.pages["main"].show()
+            self._current = "main"
         self.plate.adjustSize()
         window = self.panel.window_size()
         bar = self.panel.bar_rect()
@@ -122,26 +384,162 @@ class QuickSettings(ShieldedSurface):
         self.place(QPoint(window.width() - WIDTH - 10, y))
         super().open_at()
 
-    def _toggle_wifi(self, _checked: bool) -> None:
+    def _refresh_page(self, name: str) -> None:
+        from oxide_settings import bluetooth, display, network, power, sound
+
+        if name in ("main", "wifi"):
+            enabled = _safe(network.wifi_enabled, False)
+            self._tiles["wifi"].setChecked(enabled)
+            self._tiles["wifi"].setText(
+                f"Wi-Fi\n{_safe(self._wifi_name, '') or 'Not connected'}"
+            )
+            if name == "wifi":
+                self._wifi_toggle.setChecked(enabled)
+                self._wifi_networks.clear()
+                for item in _safe(lambda: network.wifi_networks(False), []) or []:
+                    label = getattr(item, "ssid", "")
+                    if label:
+                        self._wifi_networks.addItem(str(label))
+        if name in ("main", "bluetooth"):
+            adapters = _safe(bluetooth.adapters, []) or []
+            powered = bool(adapters) and bool(adapters[0].powered)
+            self._tiles["bluetooth"].setChecked(powered)
+            self._tiles["bluetooth"].setText(
+                f"Bluetooth\n{_safe(self._device_name, '') or 'No device'}"
+            )
+            if name == "bluetooth":
+                self._bluetooth_toggle.setChecked(powered)
+                self._bluetooth_devices.clear()
+                for device in _safe(bluetooth.devices, []) or []:
+                    self._bluetooth_devices.addItem(device.name or device.address)
+        if name in ("main", "power"):
+            profiles, active = _safe(power.profiles, ([], None)) or ([], None)
+            label = power.PROFILE_LABELS.get(active or "", active or "Balanced")
+            self._tiles["power"].setChecked(active not in (None, "balanced"))
+            self._tiles["power"].setText(label)
+            if name == "power":
+                for key, button in self._profile_buttons.items():
+                    button.setChecked(key == active)
+        if name in ("main", "sound"):
+            snapshot = _safe(sound.snapshot)
+            output = snapshot.default_output if snapshot is not None else None
+            percent = next(
+                (device.volume for device in snapshot.outputs if device.name == output),
+                0,
+            ) if snapshot is not None else 0
+            self.volume.setValue(percent)
+            self._output_slider.setValue(percent)
+            if name == "sound" and snapshot is not None:
+                input_name = snapshot.default_input
+                input_percent = next(
+                    (device.volume for device in snapshot.inputs if device.name == input_name),
+                    0,
+                )
+                self._input_slider.setValue(input_percent)
+        if name in ("main", "sound", "brightness"):
+            if _safe(display.brightness) is None:
+                self.brightness_icon.setPixmap(images.asset_pixmap("volume.svg", 18))
+                snapshot = _safe(sound.snapshot)
+                if snapshot is not None and snapshot.default_input is not None:
+                    self.brightness.setValue(
+                        next(
+                            (
+                                device.volume
+                                for device in snapshot.inputs
+                                if device.name == snapshot.default_input
+                            ),
+                            0,
+                        )
+                    )
+            else:
+                self.brightness_icon.setPixmap(images.asset_pixmap("sun.svg", 18))
+                self.brightness.setValue(_safe(display.brightness, 0) or 0)
+        if name == "main":
+            battery = _safe(_battery)
+            self.battery.setVisible(battery is not None)
+            if battery is not None:
+                self.battery.setText(f" {battery.percent}%")
+                self.battery.setIcon(images.asset_pixmap("battery.svg", 18))
+            self._tiles["night"].setChecked(_pref("night-light") == "on")
+            self._tiles["dark"].setChecked(_pref("dark-mode") == "on")
+
+    @staticmethod
+    def _wifi_name() -> str:
         from oxide_settings import network
 
-        _safe(lambda: network.set_wifi_enabled(self.wifi.isChecked()))
+        for item in network.wifi_networks(False):
+            if getattr(item, "active", False):
+                return str(getattr(item, "ssid", ""))
+        return ""
 
-    def _toggle_bluetooth(self, _checked: bool) -> None:
+    @staticmethod
+    def _device_name() -> str:
+        from oxide_settings import bluetooth
+
+        devices = bluetooth.devices()
+        for device in devices:
+            if device.connected:
+                return device.name or device.address
+        return devices[0].name if devices else ""
+
+    # --------------------------------------------------------------- actions
+
+    def _toggle_wifi(self, _checked: bool = False) -> None:
+        from oxide_settings import network
+
+        value = not _safe(network.wifi_enabled, False)
+        _safe(lambda: network.set_wifi_enabled(value))
+        self._refresh_page("main")
+
+    def _toggle_bluetooth(self, _checked: bool = False) -> None:
         from oxide_settings import bluetooth
 
         adapters = _safe(bluetooth.adapters, []) or []
-        if adapters:
-            _safe(
-                lambda: bluetooth.set_powered(
-                    adapters[0].path, self.bluetooth.isChecked()
-                )
+        if not adapters:
+            return
+        _safe(
+            lambda: bluetooth.set_powered(
+                adapters[0].path, not bool(adapters[0].powered)
             )
+        )
+        self._refresh_page("main")
 
-    def _toggle_airplane(self, _checked: bool) -> None:
+    def _toggle_device(self, text: str) -> None:
+        from oxide_settings import bluetooth
+
+        for device in _safe(bluetooth.devices, []) or []:
+            if (device.name or device.address) == text:
+                _safe(
+                    lambda: (
+                        bluetooth.disconnect(device.path)
+                        if device.connected
+                        else bluetooth.connect(device.path)
+                    )
+                )
+                break
+
+    def _cycle_profile(self, _checked: bool = False) -> None:
+        self._show_page("power")
+
+    def _set_profile(self, mode: str) -> None:
+        from oxide_settings import power
+
+        _safe(lambda: power.set_profile(mode))
+        self._refresh_page("main")
+
+    def _toggle_night(self, _checked: bool = False) -> None:
+        _set_pref("night-light", "off" if _pref("night-light") == "on" else "on")
+        self._refresh_page("main")
+
+    def _toggle_dark(self, _checked: bool = False) -> None:
+        _set_pref("dark-mode", "off" if _pref("dark-mode") == "on" else "on")
+        self._refresh_page("main")
+
+    def _toggle_airplane(self, _checked: bool = False) -> None:
         from oxide_settings import network
 
-        _safe(lambda: network.set_airplane_mode(self.airplane.isChecked()))
+        enabled = bool(_safe(network.airplane_mode, False))
+        _safe(lambda: network.set_airplane_mode(not enabled))
 
     def _set_volume(self) -> None:
         from oxide_settings import sound
@@ -155,10 +553,38 @@ class QuickSettings(ShieldedSurface):
             )
         )
 
+    def _set_input_volume(self) -> None:
+        from oxide_settings import sound
+
+        snapshot = _safe(sound.snapshot)
+        if snapshot is None or snapshot.default_input is None:
+            return
+        _safe(
+            lambda: sound.set_volume(
+                sound.INPUT, snapshot.default_input, self._input_slider.value()
+            )
+        )
+
     def _set_brightness(self) -> None:
         from oxide_settings import display
 
+        if _safe(display.brightness) is None:
+            self._set_input_volume()
+            return
         _safe(lambda: display.set_brightness(self.brightness.value()))
+
+    def _lock(self) -> None:
+        import subprocess
+
+        try:
+            subprocess.Popen(["loginctl", "lock-session"])
+        except OSError:
+            pass
+        self.dismissed()
+
+    def _session(self, what: str) -> None:
+        self.dismissed()
+        self.panel.session.ask(what, None)
 
     def _open_settings(self) -> None:
         import subprocess
@@ -171,6 +597,12 @@ class QuickSettings(ShieldedSurface):
 
     def dismissed(self) -> None:
         self.close_surface()
+
+
+def _battery():
+    from oxide_settings import power
+
+    return power.battery()
 
 
 class Calendar(ShieldedSurface):

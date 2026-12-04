@@ -71,6 +71,25 @@ class QuickPlacement(unittest.TestCase):
             self._settle()
             self.assertFalse(surface.isVisible())
 
+    def test_tile_arrow_slides_to_a_subpage_and_back(self) -> None:
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+
+        quick._show_page("wifi")
+        self._settle()
+        self.assertEqual(quick._current, "wifi")
+        self.assertTrue(quick.pages["wifi"].isVisible())
+        self.assertFalse(quick.pages["main"].isVisible())
+
+        quick._back()
+        self._settle()
+        self.assertEqual(quick._current, "main")
+
     def test_bottom_bar_plates_open_above_the_bar(self) -> None:
         panel = Panel("bottom")
         panel.show()
