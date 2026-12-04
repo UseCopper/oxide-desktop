@@ -115,8 +115,9 @@ class QuickSettings(ShieldedSurface):
         self.plate.adjustSize()
         window = self.panel.window_size()
         bar = self.panel.bar_rect()
-        y = bar.top() - self.plate.height() - MENU_GAP
         if self.panel.panel_position == "bottom":
+            y = bar.top() - self.plate.height() - MENU_GAP
+        else:
             y = bar.bottom() + 1 + MENU_GAP
         self.place(QPoint(window.width() - WIDTH - 10, y))
         super().open_at()
@@ -213,8 +214,9 @@ class Calendar(ShieldedSurface):
         self.plate.adjustSize()
         window = self.panel.window_size()
         bar = self.panel.bar_rect()
-        y = bar.top() - self.plate.height() - MENU_GAP
         if self.panel.panel_position == "bottom":
+            y = bar.top() - self.plate.height() - MENU_GAP
+        else:
             y = bar.bottom() + 1 + MENU_GAP
         self.place(QPoint(window.width() - WIDTH - 10, y))
         super().open_at()
