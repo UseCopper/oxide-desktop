@@ -12,6 +12,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt
 from PySide6.QtWidgets import (
     QCalendarWidget,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -247,8 +248,8 @@ class QuickSettings(ShieldedSurface):
         button.setText(text)
         button.setObjectName("QuickTileMain")
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        button.setIcon(images.asset_pixmap(icon_name, 16))
-        button.setIconSize(QSize(16, 16))
+        button.setIcon(images.asset_pixmap(icon_name, 24))
+        button.setIconSize(QSize(24, 24))
         button.setFixedSize(64, 64)
         button.setCheckable(True)
         button.clicked.connect(action)
@@ -327,11 +328,21 @@ class QuickSettings(ShieldedSurface):
 
     def _sound_page(self) -> QWidget:
         page, layout = self._subpage("Sound")
+        layout.setSpacing(4)
         layout.addWidget(QLabel("Output"))
+        self._output_combo = QComboBox()
+        self._output_combo.setObjectName("QuickCombo")
+        self._output_combo.currentIndexChanged.connect(self._set_default_output)
+        layout.addWidget(self._output_combo)
         self._output = self._slider()
         self._output.sliderReleased.connect(self._set_volume)
         layout.addWidget(self._output)
+
         layout.addWidget(QLabel("Microphone"))
+        self._input_combo = QComboBox()
+        self._input_combo.setObjectName("QuickCombo")
+        self._input_combo.currentIndexChanged.connect(self._set_default_input)
+        layout.addWidget(self._input_combo)
         self._input = self._slider()
         self._input.sliderReleased.connect(self._set_input)
         layout.addWidget(self._input)
@@ -406,6 +417,31 @@ class QuickSettings(ShieldedSurface):
         self.place(QPoint(window.width() - WIDTH - 10, y))
         super().open_at()
 
+    @staticmethod
+    def _fill_combo(combo: QComboBox, devices: list, default: str | None) -> None:
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Default")
+        for device in devices:
+            combo.addItem(device.description or device.name, device.name)
+        index = combo.findData(default or "")
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _set_default_output(self, index: int) -> None:
+        from oxide_settings import sound
+
+        name = self._output_combo.itemData(index)
+        if name:
+            _safe(lambda: sound.set_default(sound.OUTPUT, name))
+
+    def _set_default_input(self, index: int) -> None:
+        from oxide_settings import sound
+
+        name = self._input_combo.itemData(index)
+        if name:
+            _safe(lambda: sound.set_default(sound.INPUT, name))
+
     def _set_tile(self, key: str, checked: bool, text: str | None = None) -> None:
         self._tiles[key].setChecked(checked)
         if text is not None:
@@ -426,7 +462,8 @@ class QuickSettings(ShieldedSurface):
         if name in ("main", "wifi"):
             enabled = _safe(network.wifi_enabled, False)
             active = _safe(self._active_wifi, "")
-            self._set_tile("wifi", enabled, f"Wi-Fi\n{active or 'None'}")
+            self._set_tile("wifi", enabled, "Wi-Fi")
+            self._tiles["wifi"].setToolTip(active or "Wi-Fi off")
             if name == "wifi":
                 self._wifi_toggle.setChecked(enabled)
                 self._wifi_networks.clear()
@@ -438,7 +475,8 @@ class QuickSettings(ShieldedSurface):
             adapters = _safe(bluetooth.adapters, []) or []
             powered = bool(adapters) and bool(adapters[0].powered)
             connected = _safe(self._connected_device, "")
-            self._set_tile("bluetooth", powered, f"Bluetooth\n{connected or 'None'}")
+            self._set_tile("bluetooth", powered, "Bluetooth")
+            self._tiles["bluetooth"].setToolTip(connected or "Bluetooth off")
             if name == "bluetooth":
                 self._bluetooth_toggle.setChecked(powered)
                 self._bluetooth_devices.clear()
@@ -471,6 +509,12 @@ class QuickSettings(ShieldedSurface):
             self.volume.setValue(percent)
             self._output.setValue(percent)
             if name == "sound" and snapshot is not None:
+                self._fill_combo(
+                    self._output_combo, snapshot.outputs, snapshot.default_output
+                )
+                self._fill_combo(
+                    self._input_combo, snapshot.inputs, snapshot.default_input
+                )
                 input_name = snapshot.default_input
                 self._input.setValue(
                     next(

@@ -188,7 +188,7 @@ QWidget#QuickViewport {{
     background: transparent;
 }}
 QPushButton#QuickTopButton, QPushButton#QuickBack,
-QPushButton#QuickPageToggle {{
+QPushButton#QuickPageToggle, QComboBox#QuickCombo {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
