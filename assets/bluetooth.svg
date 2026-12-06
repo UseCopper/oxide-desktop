@@ -1,3 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8e8e8" stroke-width="2" stroke-linejoin="miter">
-  <path d="M8 6l8 6-8 6V6zM8 6l8 12"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8e8e8" stroke-width="2" stroke-linejoin="miter" stroke-linecap="round">
+  <!--
+    The Bluetooth rune (ᛒ): one vertical stem with two diagonals crossing it.
+    The lower diagonals meet at the bottom of the stem and the upper ones at
+    the top, so the shape reads as a glyph and not as a paper aeroplane.
+  -->
+  <path d="M8 7.5 16 16.5 12 20V4l4 3.5L8 16.5"/>
 </svg>

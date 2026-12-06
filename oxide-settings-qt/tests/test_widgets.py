@@ -200,5 +200,53 @@ class CollapsibleSection(unittest.TestCase):
             )
 
 
+class SliderRowLive(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_callback_fires_while_dragging_not_after_release(self) -> None:
+        from oxide_settings_qt.widgets import SliderRow
+
+        row = SliderRow("Volume", minimum=0, maximum=100, step=1)
+        seen: list[float] = []
+        row.connect_changed(seen.append)
+        row.show()
+        self.app.processEvents()
+        # A user drag updates the label at once; the backend hears the
+        # latest value on the next tick, all on the GUI thread.
+        row.slider.setValue(70)
+        self.app.processEvents()
+        self.assertEqual(row.value_label.text(), "70")
+        self.assertEqual(seen, [])
+        wait(self.app, 0.08)
+        self.assertEqual(seen, [70.0])
+        # Programmatic syncs stay silent and cancel pending drags.
+        row.slider.setValue(71)
+        row.set_value(30)
+        wait(self.app, 0.08)
+        self.assertEqual(seen, [70.0])
+
+    def test_release_does_not_call_back_twice(self) -> None:
+        from oxide_settings_qt.widgets import SliderRow
+
+        row = SliderRow("Volume", minimum=0, maximum=100, step=1)
+        seen: list[float] = []
+        row.connect_changed(seen.append)
+        row.show()
+        self.app.processEvents()
+        for value in (20, 30, 40):
+            row.slider.setValue(value)
+            self.app.processEvents()
+        wait(self.app, 0.08)
+        # Rapid pixels coalesce to the latest value: one backend call.
+        self.assertEqual(seen, [40.0])
+        # Release fires sliderReleased, which must not deliver it again.
+        row.slider.sliderReleased.emit()
+        self.app.processEvents()
+        wait(self.app, 0.25)
+        self.assertEqual(seen, [40.0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -325,7 +325,9 @@ class Slider(QSlider):
         if event.button() == Qt.LeftButton and self.isSliderDown():
             self._set_from_x(event.position().x())
             self.setSliderDown(False)
-            self._commit()
+            # No explicit _commit(): releasing the slider emits
+            # sliderReleased, which is already connected to it. Calling it
+            # here too would commit the release twice.
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -448,6 +450,13 @@ class SliderRow(Row):
         self._fmt = fmt or (lambda value: str(round(value)))
         self._callback: Callable[[float], None] | None = None
         self._block = False
+        # Coalesces drags: the label updates on every pixel, but the backend
+        # only hears the latest value at most once per tick, on this thread.
+        self._pending: float | None = None
+        self._coalesce = QTimer(self)
+        self._coalesce.setSingleShot(True)
+        self._coalesce.setInterval(40)
+        self._coalesce.timeout.connect(self._flush_pending)
 
         holder = QWidget()
         layout = QHBoxLayout(holder)
@@ -475,6 +484,10 @@ class SliderRow(Row):
         index = max(0, min(self._steps, index))
         self._block = True
         try:
+            # A programmatic reset wins over a queued drag: the pending value
+            # would move the thumb back right after this refresh.
+            self._pending = None
+            self._coalesce.stop()
             self.slider.setValue(index)
             self.value_label.setText(self._fmt(value))
         finally:
@@ -485,10 +498,26 @@ class SliderRow(Row):
 
     def _value_changed(self, index: int) -> None:
         self.value_label.setText(self._fmt(self._value(index)))
+        # Live: the label follows every pixel, while the backend only hears
+        # the latest value at most once per tick. Programmatic syncs stay
+        # blocked, and everything runs on the GUI thread.
+        if self._block or self._callback is None:
+            return
+        self._pending = self._value(index)
+        self._coalesce.start()
 
-    def _committed(self, index: int) -> None:
-        if not self._block and self._callback is not None:
-            self._callback(self._value(index))
+    def _flush_pending(self) -> None:
+        if self._block or self._callback is None or self._pending is None:
+            self._pending = None
+            return
+        value, self._pending = self._pending, None
+        self._callback(value)
+
+    def _committed(self, _index: int) -> None:
+        # Values already reached the callback live through _value_changed;
+        # calling it again here would apply the release twice. The commit
+        # path stays wired as the settled-value signal.
+        return
 
 
 class MenuDelegate(QStyledItemDelegate):

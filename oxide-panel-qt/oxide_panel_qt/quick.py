@@ -3,14 +3,27 @@
 The quick plate is one frame with pages that slide sideways over the whole
 frame, the way the settings window moves between categories. The main page is
 deliberately small: a status row, the two controls this machine actually has,
-and six square tiles. Everything with more detail has its own page with a back
-button; the tile arrow opens it, the tile button changes the setting here.
+and five grid tiles. Each tile puts the icon on the left, its label (and any
+subtext, like the connected network) in the middle, and a subpage arrow on the
+right. Everything with more detail has its own page with a back button; the
+arrow opens it, the rest of the row changes the setting here.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    QSize,
+    Qt,
+    QVariantAnimation,
+    QAbstractAnimation,
+)
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
+    QAbstractButton,
+    QButtonGroup,
     QCalendarWidget,
     QComboBox,
     QFrame,
@@ -18,19 +31,49 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QPushButton,
-    QRadioButton,
+    QSizePolicy,
     QSlider,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from . import config, images
+from . import config, images, tasks, theme
 from .surfaces import ShieldedSurface
 
 WIDTH = 360
 MENU_GAP = 6
-HEIGHT = 276
+# Every page carries its own header, so the whole plate (headers included)
+# slides as one. The viewport fits the main page exactly: status row, slider
+# rows, then three evenly spaced tile rows. A machine without a backlight
+# simply has no second slider row.
+PLATE_MARGIN = 12
+PLATE_EDGE_GAP = 10
+# The plate frame's own outline (see QFrame#QuickSettings in theme.py): page
+# and viewport widths must subtract it as well as the layout margins, or the
+# pages end up wider than the viewport and their right edge gets clipped.
+PLATE_BORDER = 1
+STATUS_HEIGHT = 30
+HEADER_HEIGHT = 30
+SLIDER_ROW_HEIGHT = 40
+TILE_HEIGHT = 56
+TILE_GAP = 12
+PAGE_SPACING = 10
+GRID_ROWS = 3
+# Pages that carry their own plate size. Everything else uses the full
+# plate; the registry is per-page so more menus can shrink later.
+COMPACT_WIDTH = {"session": 300}
+VIEWPORT_NO_BACKLIGHT = (
+    STATUS_HEIGHT
+    + PAGE_SPACING
+    + SLIDER_ROW_HEIGHT
+    + PAGE_SPACING
+    + GRID_ROWS * TILE_HEIGHT
+    + (GRID_ROWS - 1) * TILE_GAP
+)
+VIEWPORT_FULL = VIEWPORT_NO_BACKLIGHT + SLIDER_ROW_HEIGHT + PAGE_SPACING
+# A tile is a button plus a fixed-width arrow strip. The strip never changes
+# width when the tile turns on: only its colour does, so the grid stays put.
+TILE_ARROW_WIDTH = 22
 
 
 def _safe(call, default=None):
@@ -38,6 +81,40 @@ def _safe(call, default=None):
         return call()
     except Exception:  # noqa: BLE001 - a missing daemon is not a broken panel
         return default
+
+
+def _warm_settings_imports() -> None:
+    """Import every settings backend the workers touch.
+
+    Must run on the GUI thread before any background work is submitted: a
+    first import writes bytecode, and two threads doing that at once crash
+    the interpreter. Afterwards every worker import is a cache hit.
+
+    This also covers the bus bindings: network, bluetooth and power reach
+    D-Bus through a lazily-imported `gi`, and first-importing that from a
+    worker thread while the GUI thread is inside Qt segfaults (PySide's
+    import hook is not safe against concurrent Qt activity). The settings
+    package stays import-light on purpose; the panel opts into warming
+    because it is the one using worker threads.
+    """
+    from oxide_settings import (  # noqa: F401 - warmed for worker threads
+        bluetooth,
+        display,
+        network,
+        power,
+        sound,
+    )
+
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        gi.require_version("GLib", "2.0")
+        from gi.repository import Gio, GLib  # noqa: F401 - warmed, see above
+    except (ImportError, ValueError):
+        # No bus bindings installed: the daemon reads already degrade to
+        # their defaults through _safe, same as a missing daemon.
+        pass
 
 
 def _pref(key: str, default: str = "") -> str:
@@ -80,30 +157,290 @@ def _icon(name: str, size: int = 14) -> QLabel:
     return label
 
 
+class QuickCombo(QComboBox):
+    """A device dropdown that stays inside the narrow quick-settings plate.
+
+    A stock QComboBox sizes its popup to the longest item, which here is far
+    wider than the 344px plate and hangs off the edge. The view is pinned to
+    the combo's own width, and the popup is a small dark plate like the menu
+    it belongs to (styled in theme.py).
+    """
+
+    def showPopup(self) -> None:  # noqa: N802 - Qt API
+        super().showPopup()
+        # Qt sizes the popup from the model's longest item and ignores the
+        # view's fixed width. Pin the popup itself to the combo's width so it
+        # stays inside the plate.
+        popup = self.view().window()
+        if popup is not self:
+            popup.setFixedWidth(self.width())
+
+
+class QuickTile(QFrame):
+    """One grid row: a main button plus a separate arrow button.
+
+    Two outlined buttons with a gap between them: the body (icon, title,
+    subtext) toggles the setting, the arrow opens the detail page.
+    """
+
+    def __init__(
+        self,
+        key: str,
+        title: str,
+        icon_name: str,
+        action,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("QuickTile")
+        self.key = key
+        self._action = action
+
+        line = QHBoxLayout(self)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(0)
+
+        # A real button: it presses down, release-outside cancels, and Space
+        # activates it when focused. The labels stay mouse-transparent so
+        # every click lands on the button itself. The :pressed margin rule
+        # cannot move a custom layout, so the whole tile dips while held and
+        # the icon and labels ride along with it as one piece.
+        self.body = QPushButton(self)
+        self.body.setObjectName("QuickTileBody")
+        self.body.setCheckable(True)
+        # A button with a layout gets a Fixed vertical policy; the body must
+        # fill the row instead.
+        self.body.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
+        self.body.clicked.connect(lambda: self._action())
+        self.body.pressed.connect(self._press_tile)
+        self.body.released.connect(self._release_tile)
+        self._press_dy = 0
+        self._press_base = QPoint()
+        body_line = QHBoxLayout(self.body)
+        body_line.setContentsMargins(12, 1, 10, 1)
+        body_line.setSpacing(10)
+
+        icon = QLabel(self.body)
+        icon.setObjectName("QuickTileIcon")
+        icon.setPixmap(images.asset_pixmap(icon_name, 20))
+        icon.setFixedSize(20, 20)
+        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        body_line.addWidget(icon)
+
+        text = QWidget(self.body)
+        text.setObjectName("QuickTileText")
+        text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        # A box exactly as tall as its labels: a taller box makes Qt spread the
+        # extra space between the title and its subtext.
+        text.setFixedHeight(16)
+        self.text_widget = text
+        text_layout = QVBoxLayout(text)
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(0)
+        self.title_label = QLabel(title, text)
+        self.title_label.setObjectName("QuickTileTitle")
+        self.title_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.title_label.setFixedHeight(16)
+        self.title_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self.subtitle_label = QLabel(text)
+        self.subtitle_label.setObjectName("QuickTileSub")
+        self.subtitle_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.subtitle_label.setFixedHeight(12)
+        self.subtitle_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self.subtitle_label.hide()
+        text_layout.addWidget(self.title_label)
+        text_layout.addWidget(self.subtitle_label)
+        body_line.addWidget(text, 1, Qt.AlignmentFlag.AlignVCenter)
+        line.addWidget(self.body, 1)
+
+    def set_checked(self, checked: bool) -> None:
+        self.body.setChecked(checked)
+
+    def _press_tile(self) -> None:
+        # Only the main button dips, content riding along with it; the arrow
+        # stays put. The generic pressed margins are neutralized below so the
+        # frame cannot drift apart from its content mid-press.
+        if self._press_dy == 0:
+            self._press_base = self.body.pos()
+            self.body.move(self._press_base + QPoint(0, 2))
+            self._press_dy = 2
+
+    def _release_tile(self) -> None:
+        if self._press_dy:
+            self.body.move(self._press_base)
+            self._press_dy = 0
+
+    def set_title(self, text: str) -> None:
+        self.title_label.setText(text)
+
+    def set_subtitle(self, text: str) -> None:
+        self.subtitle_label.setText(text)
+        self.subtitle_label.setVisible(bool(text))
+        self.text_widget.setFixedHeight(28 if text else 16)
+
+
+class QuickSwitch(QAbstractButton):
+    """The panel's switch: Oxide Settings' 130ms sliding knob, painted here.
+
+    A QVariantAnimation drives a float from 0 to 1 and paintEvent draws the
+    knob at ``x = 3 + offset * 18``. Colours snap at toggle time; only the
+    knob moves, the same way Settings' Switch behaves.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(40, 22)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._hover = False
+        self._offset = 0.0
+        self._animation = QVariantAnimation(self)
+        self._animation.setDuration(130)
+        self._animation.valueChanged.connect(self._animate)
+        self.toggled.connect(self._toggled)
+
+    def _toggled(self, checked: bool) -> None:
+        self._animation.stop()
+        self._animation.setStartValue(self._offset)
+        self._animation.setEndValue(1.0 if checked else 0.0)
+        self._animation.start()
+
+    def _animate(self, value: float) -> None:
+        self._offset = float(value)
+        self.update()
+
+    def set_checked(self, checked: bool) -> None:
+        # A sync from the daemon must move the knob but must not fire the
+        # app's callback again (that would toggle the daemon recursively).
+        if self.isChecked() == checked:
+            return
+        blocked = self.blockSignals(True)
+        self.setChecked(checked)
+        self.blockSignals(blocked)
+        self._toggled(checked)
+
+    def enterEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        self._hover = False
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        accent = theme.Accent.parse(config.accent_hex())
+        if self.isChecked():
+            track = accent.rgba(0.65)
+        else:
+            track = QColor(255, 255, 255, 38)
+        border = QColor(255, 255, 255)
+        border.setAlphaF(0.38 if self._hover else 0.12)
+        painter.setPen(QPen(border, 1))
+        painter.setBrush(track)
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+        # Centred in the 22px track: (22 - 14) / 2 = 4px on both sides.
+        x = 3 + self._offset * 18
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255) if self.isChecked() else QColor(232, 232, 232))
+        painter.drawRect(int(x), 4, 14, 14)
+        painter.end()
+
+
+class QuickRadio(QAbstractButton):
+    """Oxide Settings' radio dot, repainted for the panel.
+
+    A 22x22 painted indicator: a dim ring at rest, an accent ring with a
+    filled accent dot when checked. Transparent to the mouse so the whole
+    row handles clicks.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(22, 22)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        accent = theme.Accent.parse(config.accent_hex())
+        rect = self.rect().adjusted(2, 2, -2, -2)
+        if self.isChecked():
+            color = accent.rgba(1.0)
+            painter.setPen(QPen(color, 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(rect)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawEllipse(rect.adjusted(5, 5, -5, -5))
+        else:
+            color = QColor(255, 255, 255, 140 if self.underMouse() else 76)
+            painter.setPen(QPen(color, 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(rect)
+        painter.end()
+
+
 class QuickSettings(ShieldedSurface):
     def __init__(self, panel, driver, parent=None) -> None:
         super().__init__(panel, driver, parent)
+        # Plates are built on the GUI thread, so warm every settings backend
+        # here: a first import compiles bytecode, and racing that against a
+        # worker thread segfaults the interpreter. Every background read and
+        # write below then hits an already-imported module.
+        _warm_settings_imports()
         self.plate = QFrame(self)
         self.plate.setObjectName("QuickSettings")
         self.plate.setFixedWidth(WIDTH)
         self.set_content(self.plate)
         self._current = "main"
-        self._tiles: dict[str, QToolButton] = {}
+        self._page_serial = 0
+        self._tiles: dict[str, QuickTile] = {}
         self._arrows: dict[str, QPushButton] = {}
         self._animations: list = []
+        # Refresh generations: only the latest background read may paint.
+        # Sliders write through the coalescing writer below instead, so a
+        # drag applies the newest value without ever blocking the GUI thread.
+        self._refresh_serial = 0
+        self._last_state: dict | None = None
+        self._writer = tasks.CoalescingWriter()
+        # Last known default devices, refreshed with every snapshot. Slider
+        # drags write through these names without paying for a snapshot.
+        self._live_target: dict[str, str | None] = {}
         self._build()
+        # The first open must show real values, not the sliders' construction
+        # defaults. Warm the cache while the menu is still hidden; opening
+        # later paints this snapshot instantly and only corrects it in the
+        # background.
+        self._prefetch_state()
 
     # ------------------------------------------------------------- structure
 
     def _build(self) -> None:
         outer = QVBoxLayout(self.plate)
-        outer.setContentsMargins(8, 8, 8, 8)
-        outer.setSpacing(6)
-        outer.addWidget(self._status_row())
+        outer.setContentsMargins(PLATE_MARGIN, PLATE_MARGIN, PLATE_MARGIN, PLATE_MARGIN)
+        outer.setSpacing(0)
 
+        # Each page carries its own header, so headers slide with their page
+        # and never need a second animation.
         self.viewport = QWidget(self.plate)
         self.viewport.setObjectName("QuickViewport")
-        self.viewport.setFixedHeight(HEIGHT - 52)
+        self.viewport.setFixedHeight(VIEWPORT_NO_BACKLIGHT)
         outer.addWidget(self.viewport)
 
         self.pages: dict[str, QWidget] = {
@@ -115,15 +452,19 @@ class QuickSettings(ShieldedSurface):
             "session": self._session_page(),
         }
         for name, page in self.pages.items():
-            page.setGeometry(0, 0, WIDTH - 16, self.viewport.height())
+            page.setGeometry(
+                0, 0, self._content_width(WIDTH), self.viewport.height()
+            )
             page.hide()
         self.pages["main"].show()
 
-    def _status_row(self) -> QWidget:
-        row = QWidget(self.plate)
+    def _status_row(self, parent: QWidget) -> QWidget:
+        row = QWidget(parent)
+        row.setObjectName("QuickStatusRow")
+        row.setFixedHeight(STATUS_HEIGHT)
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(8)
 
         avatar = QLabel(row)
         avatar.setObjectName("QuickUserAvatar")
@@ -137,13 +478,15 @@ class QuickSettings(ShieldedSurface):
 
         self.battery = QPushButton(row)
         self.battery.setObjectName("QuickBattery")
-        self.battery.clicked.connect(lambda: self._show_page("session"))
+        self.battery.setMinimumWidth(44)
+        self.battery.clicked.connect(lambda: self._show_page("power"))
         layout.addWidget(self.battery)
 
         for icon, tip, action in (
             ("settings.svg", "All settings", self._open_settings),
             ("lock.svg", "Lock", self._lock),
-            ("power.svg", "Session", lambda: self._show_page("session")),
+            ("logout.svg", "Log out", lambda: self._ask_confirm("logout")),
+            ("power.svg", "Shut down", lambda: self._ask_confirm("shutdown")),
         ):
             button = QPushButton(row)
             button.setObjectName("QuickTopButton")
@@ -164,52 +507,39 @@ class QuickSettings(ShieldedSurface):
         page = QWidget(self.viewport)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(PAGE_SPACING)
+        layout.addWidget(self._status_row(page))
 
-        volume = QWidget(page)
-        volume_layout = QHBoxLayout(volume)
-        volume_layout.setContentsMargins(0, 0, 0, 0)
-        volume_layout.setSpacing(4)
-        volume_layout.addWidget(_icon("volume.svg"))
         self.volume = self._slider()
-        self.volume.sliderReleased.connect(self._set_volume)
-        volume_layout.addWidget(self.volume, 1)
-        arrow = self._arrow()
-        arrow.clicked.connect(lambda: self._show_page("sound"))
-        volume_layout.addWidget(arrow)
-        layout.addWidget(volume)
+        self.volume.valueChanged.connect(self._set_volume)
+        layout.addWidget(self._slider_strip(page, "volume.svg", self.volume, "sound"))
 
-        self.backlight_row = QWidget(page)
-        backlight_layout = QHBoxLayout(self.backlight_row)
-        backlight_layout.setContentsMargins(0, 0, 0, 0)
-        backlight_layout.setSpacing(4)
-        backlight_layout.addWidget(_icon("sun.svg"))
         self.backlight = self._slider()
-        self.backlight.sliderReleased.connect(self._set_backlight)
-        backlight_layout.addWidget(self.backlight, 1)
+        self.backlight.valueChanged.connect(self._set_backlight)
+        self.backlight_row = self._slider_strip(page, "sun.svg", self.backlight)
         layout.addWidget(self.backlight_row)
 
         grid = QVBoxLayout()
-        grid.setSpacing(4)
+        # Air between rows keeps each button's bottom outline separate from
+        # the next row's top outline.
+        grid.setSpacing(TILE_GAP)
         for row in (
             (
                 ("wifi", "Wi-Fi", "wifi.svg", self._toggle_wifi, "wifi"),
                 ("bluetooth", "Bluetooth", "bluetooth.svg", self._toggle_bluetooth, "bluetooth"),
             ),
             (
-                ("power", "Balanced", "bolt.svg", self._cycle_profile, "power"),
+                ("power", "Power Mode", "bolt.svg", self._cycle_profile, "power"),
                 ("night", "Night Light", "moon.svg", self._toggle_night, None),
             ),
             (
-                ("dark", "Dark Mode", "contrast.svg", self._toggle_dark, None),
-                ("airplane", "Airplane", "airplane.svg", self._toggle_airplane, None),
+                ("airplane", "Airplane Mode", "airplane.svg", self._toggle_airplane, None),
             ),
         ):
             line = QHBoxLayout()
-            line.setSpacing(6)
+            line.setSpacing(TILE_GAP)
             for spec in row:
-                line.addWidget(self._tile(*spec))
-            line.addStretch(1)
+                line.addWidget(self._tile(*spec), 1)
             grid.addLayout(line)
         layout.addLayout(grid)
         return page
@@ -220,6 +550,73 @@ class QuickSettings(ShieldedSurface):
         slider.setObjectName("QuickSlider")
         slider.setRange(0, 100)
         return slider
+
+    def _slider_strip(
+        self, parent: QWidget, icon_name: str, slider: QSlider, page: str | None = None
+    ) -> QWidget:
+        """A slider row: a framed main button, plus a joined arrow button.
+
+        With an arrow the two are connected split buttons: no gap between
+        them, the main frame drops its right border and the arrow's left
+        border becomes the divider. Without an arrow the main frame stands
+        alone with all four borders.
+        """
+        wrap = QWidget(parent)
+        wrap.setObjectName("QuickSliderSplit")
+        wrap.setFixedHeight(SLIDER_ROW_HEIGHT)
+        line = QHBoxLayout(wrap)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(0)
+
+        main = QFrame(wrap)
+        main.setObjectName("QuickSliderRow")
+        main.setFixedHeight(SLIDER_ROW_HEIGHT)
+        main_line = QHBoxLayout(main)
+        # Room for the thumb at the row's right edge; with an arrow the gap
+        # to the arrow does it, without one the margin does.
+        main_line.setContentsMargins(12, 1, 10 if page is not None else 12, 1)
+        main_line.setSpacing(10)
+        main_line.addWidget(_icon(icon_name, 16))
+        main_line.addWidget(slider, 1)
+        line.addWidget(main, 1)
+
+        if page is not None:
+            arrow = QPushButton(wrap)
+            arrow.setObjectName("QuickSliderArrow")
+            arrow.setIcon(images.asset_pixmap("chevron-right.svg", 14))
+            arrow.setIconSize(QSize(14, 14))
+            arrow.setFixedSize(20, SLIDER_ROW_HEIGHT)
+            arrow.setToolTip("Sound")
+            arrow.clicked.connect(lambda: self._show_page(page))
+            line.addWidget(arrow)
+        return wrap
+
+    def _page_header(
+        self, parent: QWidget, title: str, switch: QuickSwitch | None = None
+    ) -> QWidget:
+        """Back arrow, title, and optional toggle for one subpage."""
+        row = QWidget(parent)
+        row.setObjectName("QuickPageHeader")
+        row.setFixedHeight(HEADER_HEIGHT)
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(10)
+        back = QPushButton(row)
+        back.setObjectName("QuickBack")
+        back.setIcon(images.asset_pixmap("chevron-left.svg", 14))
+        back.setIconSize(QSize(14, 14))
+        back.setToolTip("Back")
+        # 28px content + 1px borders = 30px total: matches the header row, so
+        # no outline gets clipped.
+        back.setFixedSize(30, 30)
+        back.clicked.connect(self._back)
+        line.addWidget(back)
+        label = QLabel(title, row)
+        label.setObjectName("QuickSubTitle")
+        line.addWidget(label, 1)
+        if switch is not None:
+            line.addWidget(switch)
+        return row
 
     @staticmethod
     def _arrow() -> QPushButton:
@@ -237,54 +634,35 @@ class QuickSettings(ShieldedSurface):
         action,
         page: str | None,
     ) -> QWidget:
-        item = QFrame()
-        item.setObjectName("QuickTile")
-        item.setFixedSize(82, 64)
-        line = QHBoxLayout(item)
-        line.setContentsMargins(0, 0, 0, 0)
-        line.setSpacing(0)
-
-        button = QToolButton(item)
-        button.setText(text)
-        button.setObjectName("QuickTileMain")
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        button.setIcon(images.asset_pixmap(icon_name, 24))
-        button.setIconSize(QSize(24, 24))
-        button.setFixedSize(64, 64)
-        button.setCheckable(True)
-        button.clicked.connect(action)
-        line.addWidget(button)
-        self._tiles[key] = button
+        item = QuickTile(key, text, icon_name, action, self.viewport)
+        item.setFixedHeight(TILE_HEIGHT)
+        self._tiles[key] = item
 
         if page is not None:
             arrow = self._arrow()
             arrow.setProperty("active", "false")
-            arrow.setFixedSize(18, 64)
+            # As tall as the row: it is its own outlined button now, not a
+            # strip inside the body's frame.
+            arrow.setFixedSize(TILE_ARROW_WIDTH, TILE_HEIGHT)
             arrow.clicked.connect(lambda: self._show_page(page))
-            line.addWidget(arrow)
+            item.layout().addWidget(arrow)
             self._arrows[key] = arrow
         return item
 
-    def _subpage(self, title: str) -> tuple[QWidget, QVBoxLayout]:
+    def _subpage(
+        self, title: str, switch: QuickSwitch | None = None
+    ) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget(self.viewport)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        back = QPushButton(title)
-        back.setObjectName("QuickBack")
-        back.setIcon(images.asset_pixmap("chevron-left.svg", 14))
-        back.clicked.connect(self._back)
-        layout.addWidget(back)
+        layout.setSpacing(PAGE_SPACING)
+        layout.addWidget(self._page_header(page, title, switch))
         return page, layout
 
     def _wifi_page(self) -> QWidget:
-        page, layout = self._subpage("Wi-Fi")
-        toggle = QPushButton("Wi-Fi")
-        toggle.setObjectName("QuickPageToggle")
-        toggle.setCheckable(True)
-        toggle.clicked.connect(self._toggle_wifi)
-        self._wifi_toggle = toggle
-        layout.addWidget(toggle)
+        self.wifi_switch = QuickSwitch()
+        self.wifi_switch.toggled.connect(lambda _checked: self._toggle_wifi())
+        page, layout = self._subpage("Wi-Fi", self.wifi_switch)
         self._wifi_networks = QListWidget()
         self._wifi_networks.setObjectName("QuickList")
         self._wifi_networks.itemClicked.connect(
@@ -294,13 +672,11 @@ class QuickSettings(ShieldedSurface):
         return page
 
     def _bluetooth_page(self) -> QWidget:
-        page, layout = self._subpage("Bluetooth")
-        toggle = QPushButton("Bluetooth")
-        toggle.setObjectName("QuickPageToggle")
-        toggle.setCheckable(True)
-        toggle.clicked.connect(self._toggle_bluetooth)
-        self._bluetooth_toggle = toggle
-        layout.addWidget(toggle)
+        self.bluetooth_switch = QuickSwitch()
+        self.bluetooth_switch.toggled.connect(
+            lambda _checked: self._toggle_bluetooth()
+        )
+        page, layout = self._subpage("Bluetooth", self.bluetooth_switch)
         self._bluetooth_devices = QListWidget()
         self._bluetooth_devices.setObjectName("QuickList")
         self._bluetooth_devices.itemClicked.connect(
@@ -311,55 +687,123 @@ class QuickSettings(ShieldedSurface):
 
     def _power_page(self) -> QWidget:
         page, layout = self._subpage("Power Mode")
-        self._profiles: dict[str, QRadioButton] = {}
+        self._profiles: dict[str, QPushButton] = {}
+        group = QButtonGroup(page)
+        group.setExclusive(True)
         for key, label in (
             ("power-saver", "Power Saver"),
             ("balanced", "Balanced"),
             ("performance", "Performance"),
         ):
-            button = QRadioButton(label)
-            button.setObjectName("QuickPageToggle")
-            button.clicked.connect(
+            row = QPushButton(page)
+            row.setObjectName("QuickPageToggle")
+            row.setCheckable(True)
+            row.setSizePolicy(
+                QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+            )
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(8, 1, 8, 1)
+            row_layout.setSpacing(8)
+            dot = QuickRadio(row)
+            dot.setChecked(False)
+            row.toggled.connect(dot.setChecked)
+            row_layout.addWidget(dot)
+            text = QLabel(label, row)
+            text.setAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+            )
+            row_layout.addWidget(text, 1)
+            row.clicked.connect(
                 lambda _checked=False, mode=key: self._set_profile(mode)
             )
-            self._profiles[key] = button
-            layout.addWidget(button)
+            group.addButton(row)
+            self._profiles[key] = row
+            layout.addWidget(row)
+        # Without a stretch the box spreads the slack between the fixed rows.
+        layout.addStretch(1)
         return page
 
     def _sound_page(self) -> QWidget:
         page, layout = self._subpage("Sound")
-        layout.setSpacing(4)
-        layout.addWidget(QLabel("Output"))
-        self._output_combo = QComboBox()
+        # Tight inside a device's label/combo/slider group, air between the
+        # two groups. One uniform gap made the pairs hard to read.
+        layout.setSpacing(16)
+
+        self._output_combo = QuickCombo()
         self._output_combo.setObjectName("QuickCombo")
         self._output_combo.currentIndexChanged.connect(self._set_default_output)
-        layout.addWidget(self._output_combo)
         self._output = self._slider()
-        self._output.sliderReleased.connect(self._set_volume)
-        layout.addWidget(self._output)
+        self._output.valueChanged.connect(self._set_volume)
+        layout.addWidget(
+            self._device_group(
+                page, "Output", self._output_combo, self._output, "volume.svg"
+            )
+        )
 
-        layout.addWidget(QLabel("Microphone"))
-        self._input_combo = QComboBox()
+        self._input_combo = QuickCombo()
         self._input_combo.setObjectName("QuickCombo")
         self._input_combo.currentIndexChanged.connect(self._set_default_input)
-        layout.addWidget(self._input_combo)
         self._input = self._slider()
-        self._input.sliderReleased.connect(self._set_input)
-        layout.addWidget(self._input)
+        self._input.valueChanged.connect(self._set_input)
+        layout.addWidget(
+            self._device_group(
+                page,
+                "Microphone",
+                self._input_combo,
+                self._input,
+                "microphone.svg",
+            )
+        )
+        layout.addStretch(1)
         return page
 
+    def _device_group(
+        self, parent: QWidget, title: str, combo: QWidget, slider: QSlider, icon: str
+    ) -> QWidget:
+        group = QWidget(parent)
+        group.setObjectName("QuickDeviceGroup")
+        rows = QVBoxLayout(group)
+        # Inset the whole group: the label gets air on the left and the framed
+        # slider keeps the same air on the right.
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(8)
+        label = QLabel(title, group)
+        label.setObjectName("QuickLabel")
+        rows.addWidget(label)
+        rows.addWidget(combo)
+        rows.addWidget(self._slider_strip(group, icon, slider))
+        return group
+
     def _session_page(self) -> QWidget:
+        """The launcher's answer, as a page: big icon, question, two answers."""
         page, layout = self._subpage("Session")
-        for text, action in (
-            ("Lock", self._lock),
-            ("Log out", lambda: self._session("logout")),
-            ("Shut down", lambda: self._session("shutdown")),
-            ("Cancel", self.dismissed),
-        ):
-            button = QPushButton(text)
-            button.setObjectName("QuickPageToggle")
-            button.clicked.connect(action)
-            layout.addWidget(button)
+        self.confirm_icon = QLabel(page)
+        self.confirm_icon.setObjectName("QuickConfirmIcon")
+        self.confirm_icon.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.confirm_icon)
+        self.confirm_question = QLabel(page)
+        self.confirm_question.setObjectName("DialogQuestion")
+        self.confirm_question.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.confirm_question)
+        layout.addStretch(1)
+
+        answers = QWidget(page)
+        answers_row = QHBoxLayout(answers)
+        answers_row.setContentsMargins(0, 0, 0, 0)
+        answers_row.setSpacing(10)
+        cancel = QPushButton("Cancel", answers)
+        cancel.setObjectName("DialogButton")
+        cancel.setFlat(True)
+        cancel.clicked.connect(self._back)
+        answers_row.addWidget(cancel)
+        answers_row.addStretch(1)
+        self.confirm_cancel = cancel
+        self.confirm_button = QPushButton("Log out", answers)
+        self.confirm_button.setObjectName("DialogButton")
+        self.confirm_button.setProperty("kind", "confirm")
+        self.confirm_button.clicked.connect(self._confirm_action)
+        answers_row.addWidget(self.confirm_button)
+        layout.addWidget(answers)
         return page
 
     # ------------------------------------------------------------ transitions
@@ -367,34 +811,96 @@ class QuickSettings(ShieldedSurface):
     def _show_page(self, name: str) -> None:
         if name == self._current or name not in self.pages:
             return
-        forward = name != "main"
+        # Commit synchronously: a Back pressed mid-slide must act on the
+        # real target, not be swallowed by the early return above.
+        self._page_serial += 1
+        serial = self._page_serial
+        self._stop_animations()
+        # The outgoing page is whatever is on screen: the settled page, or
+        # the incoming page of an interrupted transition.
         old = self.pages[self._current]
+        self._current = name
         new = self.pages[name]
-        width = self.viewport.width()
-        step = width if forward else -width
+        old_view_w = self.viewport.width()
+        new_plate_w, new_view_h = self._page_size(name)
+        new_view_w = self._content_width(new_plate_w)
+        # Slide by the wider frame: with different page sizes the old width
+        # alone leaves a sliver of the outgoing page on screen.
+        step = max(old_view_w, new_view_w)
+        if name == "main":
+            step = -step
 
         self._refresh_page(name)
-        new.setGeometry(step, 0, width, self.viewport.height())
-        new.show()
+        old_plate_w = self.plate.width()
+        old_view_h = self.viewport.height()
+        # Pages keep their own size mid-flight; only the frame morphs around
+        # them. Resizing the pages to the moving frame is what squeezed the
+        # content until it settled.
+        new.setGeometry(step, 0, new_view_w, new_view_h)
+        for pg in self.pages.values():
+            if pg is not old and pg is not new:
+                pg.hide()
+                pg.resize(new_view_w, new_view_h)
+            else:
+                pg.show()
         old.raise_()
-        old.show()
 
-        outgoing = QPropertyAnimation(old, b"pos", self.plate)
-        outgoing.setStartValue(QPoint(0, 0))
-        outgoing.setEndValue(QPoint(-step, 0))
-        outgoing.setDuration(220)
-        outgoing.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        incoming = QPropertyAnimation(new, b"pos", self.plate)
-        incoming.setStartValue(QPoint(step, 0))
-        incoming.setEndValue(QPoint(0, 0))
-        incoming.setDuration(220)
-        incoming.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        incoming.finished.connect(
-            lambda: (old.hide(), setattr(self, "_current", name), new.raise_())
-        )
-        self._animations = [outgoing, incoming]
-        outgoing.start()
-        incoming.start()
+        def slide(widget: QWidget, start: QPoint, end: QPoint) -> QPropertyAnimation:
+            animation = QPropertyAnimation(widget, b"pos", self.plate)
+            animation.setStartValue(start)
+            animation.setEndValue(end)
+            animation.setDuration(220)
+            animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
+            return animation
+
+        # Start from live positions so an interrupted slide continues
+        # smoothly instead of snapping back to the beginning.
+        animations = [
+            slide(old, old.pos(), QPoint(-step, 0)),
+            slide(new, new.pos(), QPoint(0, 0)),
+        ]
+        if (old_plate_w, old_view_h) != (new_plate_w, new_view_h):
+            # The plate grows or shrinks around the sliding pages on the
+            # same clock and curve, so size and position stay one motion.
+            morph = QVariantAnimation(self.plate)
+            morph.setStartValue(0.0)
+            morph.setEndValue(1.0)
+            morph.setDuration(220)
+            morph.setEasingCurve(QEasingCurve.Type.InOutQuad)
+
+            def apply(
+                t: float,
+                ow: int = old_plate_w,
+                oh: int = old_view_h,
+                nw: int = new_plate_w,
+                nh: int = new_view_h,
+            ) -> None:
+                w = round(ow + (nw - ow) * t)
+                h = round(oh + (nh - oh) * t)
+                self._anchor(w, h)
+
+            morph.valueChanged.connect(apply)
+            animations.append(morph)
+
+        def finished() -> None:
+            if serial != self._page_serial:
+                return
+            old.hide()
+            new.raise_()
+
+        animations[-1].finished.connect(finished)
+        self._animations = animations
+        for animation in animations:
+            animation.start()
+
+    def _stop_animations(self) -> None:
+        """Stop every running page animation without running its cleanup."""
+        for animation in self._animations:
+            try:
+                animation.stop()
+            except RuntimeError:
+                pass
+        self._animations = []
 
     def _back(self) -> None:
         self._show_page("main")
@@ -402,30 +908,53 @@ class QuickSettings(ShieldedSurface):
     # ---------------------------------------------------------------- state
 
     def open_at(self) -> None:
-        if self._current != "main":
-            self.pages[self._current].hide()
-            self.pages["main"].show()
-            self._current = "main"
-        self._refresh_page("main")
+        self._page_serial += 1
+        self._stop_animations()
+        for page in self.pages.values():
+            if page is self.pages["main"]:
+                page.show()
+                page.setGeometry(
+                    0, 0, self.viewport.width(), self.viewport.height()
+                )
+            else:
+                page.hide()
+        self._current = "main"
+        self._confirmation = None
+        session = getattr(self.panel, "session", None)
+        closing = session is not None and session.is_closing()
+        self._set_confirming(closing)
+        # Size synchronously from sysfs (sub-millisecond); the daemon reads
+        # follow in the background.
+        from oxide_settings import display as _display
+
+        self._fit_viewport(_safe(_display.brightness) is not None)
+        # Activate the layout tree so the viewport rect is real; without this
+        # the pages below are sized from its pre-layout width on first open.
         self.plate.adjustSize()
-        window = self.panel.window_size()
-        bar = self.panel.bar_rect()
-        if self.panel.panel_position == "bottom":
-            y = bar.top() - self.plate.height() - MENU_GAP
-        else:
-            y = bar.bottom() + 1 + MENU_GAP
-        self.place(QPoint(window.width() - WIDTH - 10, y))
+        # Final sizes are known only after the plate has settled.
+        for page in self.pages.values():
+            page.setGeometry(0, 0, self.viewport.width(), self.viewport.height())
+        self._anchor(self.plate.width(), self.viewport.height())
+        self._refresh_page("main")
         super().open_at()
 
     @staticmethod
     def _fill_combo(combo: QComboBox, devices: list, default: str | None) -> None:
+        # No "Default" row: this page is where the default gets picked, so a
+        # choice called Default would be circular. List the real devices with
+        # the current default selected.
         combo.blockSignals(True)
         combo.clear()
-        combo.addItem("Default")
         for device in devices:
             combo.addItem(device.description or device.name, device.name)
-        index = combo.findData(default or "")
-        combo.setCurrentIndex(index if index >= 0 else 0)
+        if devices:
+            combo.setEnabled(True)
+            index = combo.findData(default or "")
+            combo.setCurrentIndex(index if index >= 0 else 0)
+        else:
+            combo.setEnabled(False)
+            combo.addItem("No devices")
+            combo.setCurrentIndex(0)
         combo.blockSignals(False)
 
     def _set_default_output(self, index: int) -> None:
@@ -433,70 +962,208 @@ class QuickSettings(ShieldedSurface):
 
         name = self._output_combo.itemData(index)
         if name:
-            _safe(lambda: sound.set_default(sound.OUTPUT, name))
+            self._live_target.pop("volume", None)
+            self._writer.submit(
+                "default-output",
+                lambda: _safe(lambda: sound.set_default(sound.OUTPUT, name)),
+            )
 
     def _set_default_input(self, index: int) -> None:
         from oxide_settings import sound
 
         name = self._input_combo.itemData(index)
         if name:
-            _safe(lambda: sound.set_default(sound.INPUT, name))
+            self._live_target.pop("input", None)
+            self._writer.submit(
+                "default-input",
+                lambda: _safe(lambda: sound.set_default(sound.INPUT, name)),
+            )
 
     def _set_tile(self, key: str, checked: bool, text: str | None = None) -> None:
-        self._tiles[key].setChecked(checked)
+        self._tiles[key].set_checked(checked)
         if text is not None:
-            self._tiles[key].setText(text)
+            self._tiles[key].set_title(text)
         arrow = self._arrows.get(key)
         if arrow is not None:
             arrow.setProperty("active", "true" if checked else "false")
-            size = 28 if checked else 18
-            arrow.setFixedSize(size, 64)
-            arrow.setIconSize(QSize(size - 5, size - 5))
             arrow.style().unpolish(arrow)
             arrow.style().polish(arrow)
             arrow.update()
 
-    def _refresh_page(self, name: str) -> None:
+    def _fit_viewport(self, backlight: bool) -> None:
+        """Snap the plate to the main size: full width, height to fit."""
+        height = VIEWPORT_FULL if backlight else VIEWPORT_NO_BACKLIGHT
+        if (
+            self.plate.width() == WIDTH
+            and self.viewport.height() == height
+        ):
+            return
+        self._anchor(WIDTH, height)
+        for page in self.pages.values():
+            page.setGeometry(0, 0, self.viewport.width(), height)
+
+    @staticmethod
+    def _content_width(plate_w: int) -> int:
+        """Viewport (and page) width inside a plate of `plate_w`."""
+        return plate_w - 2 * PLATE_MARGIN - 2 * PLATE_BORDER
+
+    def _page_size(self, name: str) -> tuple[int, int]:
+        """Plate width and viewport height for one page.
+
+        Compact pages size to their own content; the rest keep the full
+        plate with room for the backlight row when one exists.
+        """
+        from oxide_settings import display
+
+        if name in COMPACT_WIDTH:
+            hint = self.pages[name].sizeHint().height()
+            height = max(120, min(hint, VIEWPORT_FULL))
+            return COMPACT_WIDTH[name], height
+        height = (
+            VIEWPORT_FULL
+            if _safe(display.brightness) is not None
+            else VIEWPORT_NO_BACKLIGHT
+        )
+        return WIDTH, height
+
+    def _anchor(self, plate_w: int, view_h: int) -> None:
+        """Size the plate around the viewport and pin it to the bar's corner."""
+        plate_h = view_h + 2 * PLATE_MARGIN
+        self.plate.setFixedWidth(plate_w)
+        self.plate.setFixedHeight(plate_h)
+        self.viewport.setFixedHeight(view_h)
+        window = self.panel.window_size()
+        bar = self.panel.bar_rect()
+        x = window.width() - plate_w - PLATE_EDGE_GAP
+        if self.panel.panel_position == "bottom":
+            y = bar.top() - plate_h - MENU_GAP
+        else:
+            y = bar.bottom() + 1 + MENU_GAP
+        self.place(QPoint(x, y))
+
+    def _prefetch_state(self) -> None:
+        """Read the truth into the cache while the plate is closed.
+
+        Uses the same generation counter as live refreshes, so an open or a
+        write always wins over a prefetch still in flight.
+        """
+        self._refresh_serial += 1
+        serial = self._refresh_serial
+        tasks.run_async(
+            lambda: self._collect_state(),
+            done=lambda state: self._cache_state(serial, state),
+            failed=lambda _err: None,
+        )
+
+    def _cache_state(self, serial: int, state: dict | None) -> None:
+        if serial != self._refresh_serial or state is None:
+            return
+        self._last_state = state
+
+    def _refresh_page(
+        self, name: str, *, snap_sizes: bool = False, reuse_cache: bool = True
+    ) -> None:
+        """Paint the menu from the last known state, then re-read the truth.
+
+        The menu never waits for daemons: _collect_state runs off the GUI
+        thread while the plate keeps animating, and _apply_state paints when
+        the numbers arrive. Stale answers lose to newer requests.
+
+        A write-triggered refresh passes reuse_cache=False: the click has
+        already flipped the tile/switch, and repainting the cached (pre-click)
+        state here would visibly flip it back before the fresh read arrives.
+        """
+        self._refresh_serial += 1
+        serial = self._refresh_serial
+        if reuse_cache and self._last_state is not None:
+            self._apply_state(name, self._last_state, snap_sizes)
+        tasks.run_async(
+            lambda: self._collect_state(),
+            done=lambda state: self._got_state(name, serial, state, snap_sizes),
+            failed=lambda _err: None,
+        )
+
+    def _got_state(
+        self, name: str, serial: int, state: dict | None, snap_sizes: bool
+    ) -> None:
+        if serial != self._refresh_serial or state is None:
+            return
+        self._last_state = state
+        self._apply_state(name, state, snap_sizes)
+
+    @staticmethod
+    def _collect_state() -> dict:
+        """Every daemon read for one refresh; runs off the GUI thread."""
         from oxide_settings import bluetooth, display, network, power, sound
 
+        networks = _safe(lambda: network.wifi_networks(False), []) or []
+        adapters = _safe(bluetooth.adapters, []) or []
+        devices = _safe(bluetooth.devices, []) or []
+        _profiles, active_profile = _safe(power.profiles, ([], None)) or ([], None)
+        snapshot = _safe(sound.snapshot)
+        battery = _safe(_battery)
+        return {
+            "wifi_enabled": _safe(network.wifi_enabled, False),
+            "wifi_active": next(
+                (item.ssid for item in networks if item.active), ""
+            ),
+            "wifi_networks": [item.ssid for item in networks if item.ssid],
+            "bt_powered": bool(adapters) and bool(adapters[0].powered),
+            "bt_connected": next(
+                (
+                    device.name or device.address
+                    for device in devices
+                    if device.connected
+                ),
+                "",
+            ),
+            "bt_devices": [device.name or device.address for device in devices],
+            "power_active": active_profile,
+            "snapshot": snapshot,
+            "brightness": _safe(display.brightness),
+            "battery_pct": battery.percent if battery is not None else None,
+        }
+
+    def _apply_state(self, name: str, state: dict, snap_sizes: bool) -> None:
         if name in ("main", "wifi"):
-            enabled = _safe(network.wifi_enabled, False)
-            active = _safe(self._active_wifi, "")
+            enabled = state["wifi_enabled"]
+            active = state["wifi_active"]
             self._set_tile("wifi", enabled, "Wi-Fi")
+            self._tiles["wifi"].set_subtitle(active)
             self._tiles["wifi"].setToolTip(active or "Wi-Fi off")
+            self.wifi_switch.set_checked(enabled)
             if name == "wifi":
-                self._wifi_toggle.setChecked(enabled)
                 self._wifi_networks.clear()
-                for item in _safe(lambda: network.wifi_networks(False), []) or []:
-                    if item.ssid:
-                        self._wifi_networks.addItem(item.ssid)
+                for ssid in state["wifi_networks"]:
+                    self._wifi_networks.addItem(ssid)
 
         if name in ("main", "bluetooth"):
-            adapters = _safe(bluetooth.adapters, []) or []
-            powered = bool(adapters) and bool(adapters[0].powered)
-            connected = _safe(self._connected_device, "")
+            powered = state["bt_powered"]
+            connected = state["bt_connected"]
             self._set_tile("bluetooth", powered, "Bluetooth")
+            self._tiles["bluetooth"].set_subtitle(connected)
             self._tiles["bluetooth"].setToolTip(connected or "Bluetooth off")
+            self.bluetooth_switch.set_checked(powered)
             if name == "bluetooth":
-                self._bluetooth_toggle.setChecked(powered)
                 self._bluetooth_devices.clear()
-                for device in _safe(bluetooth.devices, []) or []:
-                    self._bluetooth_devices.addItem(device.name or device.address)
+                for text in state["bt_devices"]:
+                    self._bluetooth_devices.addItem(text)
 
         if name in ("main", "power"):
-            _profiles, active = _safe(power.profiles, ([], None)) or ([], None)
+            active = state["power_active"]
             label = {
-                "power-saver": "Saver",
+                "power-saver": "Power Saver",
                 "balanced": "Balanced",
-                "performance": "Perf.",
-            }.get(active or "", active or "Balanced")
-            self._set_tile("power", active not in (None, "balanced"), label)
+                "performance": "Performance",
+            }.get(active or "", "Balanced")
+            self._set_tile("power", active not in (None, "balanced"), "Power Mode")
+            self._tiles["power"].set_subtitle(label)
             if name == "power":
                 for key, button in self._profiles.items():
                     button.setChecked(key == active)
 
         if name in ("main", "sound"):
-            snapshot = _safe(sound.snapshot)
+            snapshot = state["snapshot"]
             output = snapshot.default_output if snapshot is not None else None
             percent = next(
                 (
@@ -506,8 +1173,13 @@ class QuickSettings(ShieldedSurface):
                 ),
                 0,
             ) if snapshot is not None else 0
+            self._live_target["volume"] = output
+            self.volume.blockSignals(True)
             self.volume.setValue(percent)
+            self.volume.blockSignals(False)
+            self._output.blockSignals(True)
             self._output.setValue(percent)
+            self._output.blockSignals(False)
             if name == "sound" and snapshot is not None:
                 self._fill_combo(
                     self._output_combo, snapshot.outputs, snapshot.default_output
@@ -516,6 +1188,8 @@ class QuickSettings(ShieldedSurface):
                     self._input_combo, snapshot.inputs, snapshot.default_input
                 )
                 input_name = snapshot.default_input
+                self._live_target["input"] = input_name
+                self._input.blockSignals(True)
                 self._input.setValue(
                     next(
                         (
@@ -526,80 +1200,97 @@ class QuickSettings(ShieldedSurface):
                         0,
                     )
                 )
+                self._input.blockSignals(False)
 
-        level = _safe(display.brightness)
+        level = state["brightness"]
         self.backlight_row.setVisible(level is not None)
         if level is not None:
+            self.backlight.blockSignals(True)
             self.backlight.setValue(level)
+            self.backlight.blockSignals(False)
+        # Snap sizes only on an explicit live refresh of the open page. A
+        # transition preloads the next page's data first and animates to its
+        # size, so a snap here would undo the morph mid-flight.
+        if snap_sizes and not self._transition_running():
+            self._fit_viewport(level is not None)
 
         if name == "main":
-            battery = _safe(_battery)
-            self.battery.setVisible(battery is not None)
-            if battery is not None:
-                self.battery.setText(f" {battery.percent}%")
+            pct = state["battery_pct"]
+            self.battery.setVisible(pct is not None)
+            if pct is not None:
+                self.battery.setText(f" {pct}%")
                 self.battery.setIcon(images.asset_pixmap("battery.svg", 14))
             self._set_tile("night", _pref("night-light") == "on")
-            self._set_tile("dark", _pref("dark-mode") == "on")
 
-    @staticmethod
-    def _active_wifi() -> str:
-        from oxide_settings import network
-
-        for item in _safe(lambda: network.wifi_networks(False), []) or []:
-            if item.active:
-                return item.ssid
-        return ""
-
-    @staticmethod
-    def _connected_device() -> str:
-        from oxide_settings import bluetooth
-
-        devices = _safe(bluetooth.devices, []) or []
-        for device in devices:
-            if device.connected:
-                return device.name or device.address
-        return ""
+    def _transition_running(self) -> bool:
+        """Whether a page slide or size morph is still playing."""
+        return any(
+            animation.state() == QAbstractAnimation.State.Running
+            for animation in self._animations
+        )
 
     # --------------------------------------------------------------- actions
+
+    def _backend_then_refresh(self, key, work, *, snap_sizes: bool = False) -> None:
+        """Run daemon work serially off the GUI thread, then re-read truth."""
+        # The click has already flipped the checkable tile/switch. The cached
+        # snapshot still describes the old state: forget it so this refresh
+        # (and any page switch in the meantime) cannot paint it back over the
+        # user's choice. The fresh read restores the truth once it lands.
+        self._last_state = None
+        refresh = lambda _result: self._refresh_page(
+            "main", snap_sizes=snap_sizes, reuse_cache=False
+        )
+        # A toggle/connect is an action, not a value: two quick clicks must
+        # both reach the daemon, in order, instead of collapsing latest-wins.
+        self._writer.submit(key, work, coalesce=False, done=refresh, failed=refresh)
 
     def _toggle_wifi(self, _checked: bool = False) -> None:
         from oxide_settings import network
 
-        value = not _safe(network.wifi_enabled, False)
-        _safe(lambda: network.set_wifi_enabled(value))
-        self._refresh_page("main")
+        def work() -> None:
+            value = not _safe(network.wifi_enabled, False)
+            _safe(lambda: network.set_wifi_enabled(value))
 
-    @staticmethod
-    def _connect_wifi(ssid: str) -> None:
+        self._backend_then_refresh("wifi-toggle", work, snap_sizes=True)
+
+    def _connect_wifi(self, ssid: str) -> None:
         from oxide_settings import network
 
-        _safe(lambda: network.connect_wifi(ssid))
+        self._backend_then_refresh(
+            "wifi-connect", lambda: _safe(lambda: network.connect_wifi(ssid))
+        )
 
     def _toggle_bluetooth(self, _checked: bool = False) -> None:
         from oxide_settings import bluetooth
 
-        adapters = _safe(bluetooth.adapters, []) or []
-        if adapters:
-            _safe(
-                lambda: bluetooth.set_powered(
-                    adapters[0].path, not bool(adapters[0].powered)
+        def work() -> None:
+            adapters = _safe(bluetooth.adapters, []) or []
+            if adapters:
+                _safe(
+                    lambda: bluetooth.set_powered(
+                        adapters[0].path, not bool(adapters[0].powered)
+                    )
                 )
-            )
-        self._refresh_page("main")
+
+        self._backend_then_refresh("bluetooth-toggle", work, snap_sizes=True)
 
     def _connect_device(self, text: str) -> None:
         from oxide_settings import bluetooth
 
-        for device in _safe(bluetooth.devices, []) or []:
-            if (device.name or device.address) == text:
-                _safe(
-                    lambda: (
-                        bluetooth.disconnect(device.path)
-                        if device.connected
-                        else bluetooth.connect(device.path)
+        def work() -> None:
+            for device in _safe(bluetooth.devices, []) or []:
+                if (device.name or device.address) == text:
+                    _safe(
+                        lambda: (
+                            bluetooth.disconnect(device.path)
+                            if device.connected
+                            else bluetooth.connect(device.path)
+                        )
                     )
-                )
-                break
+                    break
+
+        self._backend_then_refresh("bluetooth-connect", work)
 
     def _cycle_profile(self, _checked: bool = False) -> None:
         self._show_page("power")
@@ -607,51 +1298,103 @@ class QuickSettings(ShieldedSurface):
     def _set_profile(self, mode: str) -> None:
         from oxide_settings import power
 
-        _safe(lambda: power.set_profile(mode))
-        self._refresh_page("main")
+        self._backend_then_refresh(
+            "power-profile",
+            lambda: _safe(lambda: power.set_profile(mode)),
+            snap_sizes=True,
+        )
 
     def _toggle_night(self, _checked: bool = False) -> None:
         _set_pref("night-light", "off" if _pref("night-light") == "on" else "on")
         self._set_tile("night", _pref("night-light") == "on")
 
-    def _toggle_dark(self, _checked: bool = False) -> None:
-        _set_pref("dark-mode", "off" if _pref("dark-mode") == "on" else "on")
-        self._set_tile("dark", _pref("dark-mode") == "on")
-
     def _toggle_airplane(self, _checked: bool = False) -> None:
         from oxide_settings import network
 
-        enabled = bool(_safe(network.airplane_mode, False))
-        _safe(lambda: network.set_airplane_mode(not enabled))
+        def work() -> None:
+            enabled = bool(_safe(network.airplane_mode, False))
+            _safe(lambda: network.set_airplane_mode(not enabled))
+
+        self._backend_then_refresh("airplane", work)
 
     def _set_volume(self) -> None:
+        # Live, like GNOME's StreamSlider: the thumb mirrors instantly on the
+        # GUI thread while the coalescing writer applies values off of it.
+        # The default output comes from the last refresh, so a drag never
+        # pays for a snapshot per pixel.
+        source = self.sender()
+        value = (
+            source.value()
+            if isinstance(source, QSlider)
+            else self.volume.value()
+        )
+        for slider in (self.volume, self._output):
+            if slider.value() != value:
+                slider.blockSignals(True)
+                slider.setValue(value)
+                slider.blockSignals(False)
+        from oxide_settings import sound
+
+        name = self._live_target.get("volume")
+        if name is None:
+            self._writer.submit(
+                "volume", lambda: self._write_volume_unknown(value)
+            )
+        else:
+            self._writer.submit(
+                "volume",
+                lambda: _safe(lambda: sound.set_volume(sound.OUTPUT, name, value)),
+            )
+
+    def _write_volume_unknown(self, value: int) -> None:
+        """Resolve the default output once, then write; runs off the GUI thread."""
         from oxide_settings import sound
 
         snapshot = _safe(sound.snapshot)
         if snapshot is None or snapshot.default_output is None:
             return
-        _safe(
-            lambda: sound.set_volume(
-                sound.OUTPUT, snapshot.default_output, self.volume.value()
-            )
-        )
+        name = snapshot.default_output
+        self._live_target["volume"] = name
+        _safe(lambda: sound.set_volume(sound.OUTPUT, name, value))
 
-    def _set_input(self) -> None:
+    def _write_input_unknown(self, value: int) -> None:
         from oxide_settings import sound
 
         snapshot = _safe(sound.snapshot)
         if snapshot is None or snapshot.default_input is None:
             return
-        _safe(
-            lambda: sound.set_volume(
-                sound.INPUT, snapshot.default_input, self._input.value()
-            )
+        name = snapshot.default_input
+        self._live_target["input"] = name
+        _safe(lambda: sound.set_volume(sound.INPUT, name, value))
+
+    def _set_input(self) -> None:
+        source = self.sender()
+        value = (
+            source.value() if isinstance(source, QSlider) else self._input.value()
         )
+        from oxide_settings import sound
+
+        name = self._live_target.get("input")
+        if name is None:
+            self._writer.submit("input", lambda: self._write_input_unknown(value))
+        else:
+            self._writer.submit(
+                "input",
+                lambda: _safe(lambda: sound.set_volume(sound.INPUT, name, value)),
+            )
 
     def _set_backlight(self) -> None:
+        source = self.sender()
+        value = (
+            source.value()
+            if isinstance(source, QSlider)
+            else self.backlight.value()
+        )
         from oxide_settings import display
 
-        _safe(lambda: display.set_brightness(self.backlight.value()))
+        self._writer.submit(
+            "backlight", lambda: _safe(lambda: display.set_brightness(value))
+        )
 
     def _lock(self) -> None:
         import subprocess
@@ -662,9 +1405,31 @@ class QuickSettings(ShieldedSurface):
             pass
         self.dismissed()
 
-    def _session(self, what: str) -> None:
-        self.dismissed()
-        self.panel.session.ask(what, None)
+    def _ask_confirm(self, what: str) -> None:
+        self._confirmation = what
+        icon = "logout.svg" if what == "logout" else "power.svg"
+        self.confirm_icon.setPixmap(images.asset_pixmap(icon, 64))
+        self.confirm_icon_name = icon
+        self.confirm_question.setText(
+            "Log out now?" if what == "logout" else "Shut down now?"
+        )
+        self.confirm_button.setText("Log out" if what == "logout" else "Shut down")
+        self._show_page("session")
+
+    def _set_confirming(self, confirming: bool) -> None:
+        """Gray out (or restore) the session page's own answers."""
+        self.confirm_cancel.setEnabled(not confirming)
+        self.confirm_button.setEnabled(not confirming)
+
+    def _confirm_action(self) -> None:
+        what = self._confirmation
+        if what is None:
+            return
+        self._confirmation = None
+        # The menu stays up with grayed-out answers while the session quits;
+        # the closing dialog only appears if something stalls.
+        self._set_confirming(True)
+        self.panel.confirm_session(what, None)
 
     def _open_settings(self) -> None:
         import subprocess
@@ -676,6 +1441,9 @@ class QuickSettings(ShieldedSurface):
         self.dismissed()
 
     def dismissed(self) -> None:
+        # Keep the cache warm while closed so the next open paints truth in
+        # its very first frame instead of construction defaults.
+        self._prefetch_state()
         self.close_surface()
 
 

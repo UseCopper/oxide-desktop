@@ -143,7 +143,7 @@ class SlidingStack(QWidget):
         new_animation.setEndValue(QPoint(0, 0))
         for animation in (old_animation, new_animation):
             animation.setDuration(self.DURATION)
-            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+            animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
         group.addAnimation(old_animation)
         group.addAnimation(new_animation)
         group.finished.connect(self._finish_animation)

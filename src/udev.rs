@@ -1732,14 +1732,25 @@ impl AnvilState<UdevData> {
             }
         };
 
-        if let Some(crtc) = crtc {
-            self.render_surface(node, crtc, frame_target);
+        // Once per batch, not once per surface: ticking inside render_surface
+        // advanced animations twice per frame with two monitors, and never
+        // with none attached.
+        let crtcs: Vec<crtc::Handle> = if let Some(crtc) = crtc {
+            vec![crtc]
         } else {
-            let crtcs: Vec<_> = device_backend.surfaces.keys().copied().collect();
-            for crtc in crtcs {
-                self.render_surface(node, crtc, frame_target);
-            }
+            let device_backend = match self.backend_data.backends.get_mut(&node) {
+                Some(backend) => backend,
+                None => {
+                    error!("Trying to render on non-existent backend {}", node);
+                    return;
+                }
+            };
+            device_backend.surfaces.keys().copied().collect()
         };
+        self.tick_animations();
+        for crtc in crtcs {
+            self.render_surface(node, crtc, frame_target);
+        }
     }
 
     fn render_surface(&mut self, node: DrmNode, crtc: crtc::Handle, frame_target: Time<Monotonic>) {
@@ -1759,8 +1770,6 @@ impl AnvilState<UdevData> {
         };
 
         self.pre_repaint(&output, frame_target);
-        self.tick_animations();
-
         let dim_alpha = self.dim_alpha(Instant::now());
         let blackout_alpha = self.blackout_alpha(Instant::now());
         let screensaver_alpha = self.screensaver_alpha(Instant::now());

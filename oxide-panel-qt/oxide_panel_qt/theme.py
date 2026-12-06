@@ -16,10 +16,13 @@ so where they are.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtGui import QColor
 
 from . import config
+
+_ASSETS = Path(__file__).resolve().parent.parent.parent / "assets"
 
 # The bar's own fill. The compositor's window chrome reads the same values, so
 # a titlebar and the panel are the same material.
@@ -168,13 +171,6 @@ QPushButton#LauncherRow:hover {{
 QPushButton#LauncherRow[picked="true"] {{
     background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
 }}
-QWidget#LauncherFooter {{
-    border-top: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
-}}
-QLabel#LauncherUser {{
-    color: {TEXT};
-    font-weight: 500;
-}}
 QFrame#QuickSettings, QFrame#CalendarPlate {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {DIALOG_PANEL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {MENU_EDGE_ALPHA});
@@ -183,10 +179,15 @@ QFrame#QuickSettings, QFrame#CalendarPlate {{
 QLabel#QuickLabel {{
     color: rgba(232, 232, 232, 0.6);
     font-size: 9pt;
+    padding-left: 2px;
+}}
+QWidget#QuickPageHeader {{
+    background: transparent;
 }}
 QWidget#QuickViewport {{
     background: transparent;
 }}
+
 QPushButton#QuickTopButton, QPushButton#QuickBack,
 QPushButton#QuickPageToggle, QComboBox#QuickCombo {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
@@ -195,16 +196,69 @@ QPushButton#QuickPageToggle, QComboBox#QuickCombo {{
     min-height: 28px;
     color: {TEXT};
 }}
-QPushButton#QuickTopButton {{
+/* The closed combo's text starts at the frame edge without this. */
+QComboBox#QuickCombo {{
+    padding-left: 10px;
+}}
+/* Outlined controls brighten their border on hover; the fill stays put. */
+QPushButton#QuickTopButton:hover, QPushButton#QuickBack:hover,
+QPushButton#QuickPageToggle:hover, QComboBox#QuickCombo:hover {{
+    border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
+}}
+/* The device dropdown is a small plate too, not the toolkit's white default.
+   Its list is a separate popup window, so it needs its own rules. */
+QComboBox#QuickCombo QListView {{
+    background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {DIALOG_PANEL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {MENU_EDGE_ALPHA});
+    border-radius: 0;
+    color: {TEXT};
+    outline: none;
+}}
+QComboBox#QuickCombo QListView::item {{
+    background: transparent;
+    color: {TEXT};
+    padding: 4px 8px;
+    min-height: 24px;
+}}
+QComboBox#QuickCombo QListView::item:hover {{
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
+}}
+QComboBox#QuickCombo QListView::item:selected {{
+    background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
+    color: #ffffff;
+}}
+QComboBox#QuickCombo::drop-down {{
+    border: none;
+    width: 22px;
+}}
+QComboBox#QuickCombo::down-arrow {{
+    image: url({_ASSETS}/chevron-down.svg);
+    width: 10px;
+    height: 10px;
+}}
+QPushButton#QuickTopButton, QPushButton#QuickBack {{
     min-width: 28px;
     max-width: 28px;
     padding: 0;
+}}
+QLabel#QuickSubTitle {{
+    color: {TEXT};
+    font-size: 10pt;
+    font-weight: 600;
+}}
+QLabel#QuickConfirmIcon {{
+    background: transparent;
+    margin-top: 12px;
+    margin-bottom: 4px;
 }}
 QPushButton#QuickBattery {{
     background: transparent;
     border: none;
     min-height: 28px;
     color: {TEXT};
+}}
+QPushButton#QuickBattery:hover {{
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
 }}
 QLabel#QuickUser {{
     color: {TEXT};
@@ -213,41 +267,96 @@ QLabel#QuickUser {{
 QLabel#QuickUserAvatar {{
     background: transparent;
 }}
-QWidget#QuickTile {{
+QFrame#QuickTile {{
+    background: transparent;
+    border: none;
+}}
+QPushButton#QuickTileBody {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
-}}
-QToolButton#QuickTileMain {{
-    background: transparent;
-    border: none;
-    color: {TEXT};
-    font-size: 7.5pt;
     padding: 0;
+    text-align: left;
 }}
-QToolButton#QuickTileMain:checked {{
+/* The arrow sits flush against the body with no gap; each keeps its full
+   outline, so the divider between them is two 1px lines. */
+QPushButton#QuickTileBody:checked {{
     background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
 }}
+/* The press dip is done by moving the whole tile; the generic pressed
+   margins must not also shift the frame under its content. */
+QPushButton#QuickTileBody:pressed {{
+    margin-top: 0;
+    margin-bottom: 0;
+}}
+QPushButton#QuickTileBody:hover {{
+    border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
+}}
+QLabel#QuickTileIcon {{
+    background: transparent;
+}}
+QLabel#QuickTileTitle {{
+    color: {TEXT};
+    font-size: 9pt;
+    font-weight: 500;
+}}
+QLabel#QuickTileSub {{
+    color: rgba(232, 232, 232, 0.6);
+    font-size: 7.5pt;
+}}
 QPushButton#QuickTileArrow {{
-    background-color: rgba(255, 255, 255, 0.12);
-    border: none;
+    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
     padding: 0;
 }}
 QPushButton#QuickTileArrow[active="true"] {{
-    background-color: rgba({r}, {g}, {b}, 0.55);
+    background-color: rgba({r}, {g}, {b}, 0.40);
+}}
+QPushButton#QuickTileArrow:hover {{
+    border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
 }}
 QListWidget#QuickList {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
 }}
+QListWidget#QuickList::item {{
+    background: transparent;
+}}
+QListWidget#QuickList::item:hover {{
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
+}}
+QWidget#QuickSliderSplit {{
+    background: transparent;
+    border: none;
+}}
+QFrame#QuickSliderRow {{
+    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border-radius: 0;
+}}
+/* The arrow sits flush against the main frame with no gap; each keeps its
+   full outline, so the divider between them is two 1px lines. */
+QFrame#QuickSliderRow:hover {{
+    border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
+}}
+QPushButton#QuickSliderArrow {{
+    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border-radius: 0;
+    padding: 0;
+}}
+QPushButton#QuickSliderArrow:hover {{
+    border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
+}}
 QSlider#QuickSlider {{
-    min-height: 12px;
+    min-height: 16px;
+    background: transparent;
 }}
 QSlider#QuickSlider::groove:horizontal {{
     height: 4px;
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
 }}
 QSlider#QuickSlider::sub-page:horizontal {{
@@ -255,10 +364,11 @@ QSlider#QuickSlider::sub-page:horizontal {{
     border-radius: 0;
 }}
 QSlider#QuickSlider::handle:horizontal {{
-    width: 12px;
-    height: 12px;
-    margin: -4px 0;
+    width: 16px;
+    height: 16px;
+    margin: -6px 0;
     background-color: rgb({r}, {g}, {b});
+    border: none;
 }}
 QCalendarWidget#CalendarGrid {{
     background-color: #242424;
@@ -288,16 +398,9 @@ QListWidget#CalendarNotifications {{
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
 }}
-QPushButton#LauncherAction {{
-    background: transparent;
+QFrame#HeaderSeparator {{
+    background-color: rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border: none;
-    border-radius: {CELL_RADIUS}px;
-    min-width: 28px;
-    min-height: 30px;
-    padding: 0 4px;
-}}
-QPushButton#LauncherAction:hover {{
-    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
 }}
 QFrame#DialogPlate {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {DIALOG_PANEL_ALPHA});

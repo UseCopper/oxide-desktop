@@ -1,14 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#e8e8e8">
-  <g>
-    <rect x="10.8" y="1" width="2.4" height="5"/>
-    <rect x="10.8" y="18" width="2.4" height="5"/>
-    <rect x="1" y="10.8" width="5" height="2.4"/>
-    <rect x="18" y="10.8" width="5" height="2.4"/>
-    <rect x="10.8" y="1" width="2.4" height="5" transform="rotate(45 12 12)"/>
-    <rect x="10.8" y="18" width="2.4" height="5" transform="rotate(45 12 12)"/>
-    <rect x="1" y="10.8" width="5" height="2.4" transform="rotate(45 12 12)"/>
-    <rect x="18" y="10.8" width="5" height="2.4" transform="rotate(45 12 12)"/>
-    <circle cx="12" cy="12" r="7.5"/>
-    <circle cx="12" cy="12" r="3" fill="#242424"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!--
+    Google Material Symbols, "settings" (filled): a gear with eight teeth and
+    a round hub. Copyright Google LLC, licensed under the Apache License 2.0.
+    Changed: recoloured for the panel.
+  -->
+  <path fill="#e8e8e8" d="M19.14 12.94a7.5 7.5 0 0 0 .06-.94 7.5 7.5 0 0 0-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7 7 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54a7 7 0 0 0-1.63.94l-2.39-.96a.5.5 0 0 0-.61.22L2.65 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.5 7.5 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96a7 7 0 0 0 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54a7 7 0 0 0 1.63-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.01-1.58zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/>
 </svg>

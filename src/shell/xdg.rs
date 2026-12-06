@@ -207,6 +207,38 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
             .cloned();
         if let Some(window) = panel {
             if super::is_panel_window(&window) {
+                // The bar is gone: the keyboard must not stay on its
+                // surface, and a grab held for it must not outlive it.
+                // focus_window is the one door: it also raises the window
+                // and moves the panel back on top.
+                let focused_panel = self
+                    .seat
+                    .get_keyboard()
+                    .and_then(|keyboard| keyboard.current_focus())
+                    .is_some_and(|focus| {
+                        matches!(
+                            focus,
+                            KeyboardFocusTarget::Window(ref focused) if WindowElement(focused.clone()) == window
+                        )
+                    });
+                if focused_panel {
+                    let next = self
+                        .space
+                        .elements()
+                        .rev()
+                        .find(|element| !super::is_panel_window(element))
+                        .cloned();
+                    match next {
+                        Some(next) => self.focus_window(&next),
+                        None => {
+                            if let Some(keyboard) = self.seat.get_keyboard() {
+                                keyboard.set_focus(self, None, SCOUNTER.next_serial());
+                            }
+                        }
+                    }
+                }
+                self.panel_grab_active = false;
+                self.panel_focus_restore = None;
                 self.space.unmap_elem(&window);
                 return;
             }

@@ -196,8 +196,12 @@ class PanelWindow(QWidget):
             for surface in self._surfaces
         )
         if wants and not self._grab_active:
-            self._grab_active = True
-            self.channel.send("grab\t1")
+            # Only mark it held when the compositor could have heard us. If
+            # the socket is gone the flag stays down so the reconnect
+            # re-sends instead of assuming the dropped grab arrived.
+            if self.channel.is_connected():
+                self._grab_active = True
+                self.channel.send("grab\t1")
         elif not wants and self._grab_active:
             self._grab_active = False
             self.channel.send("grab\t0")
@@ -443,12 +447,14 @@ class PanelWindow(QWidget):
         self.tooltips_suppressed(True)
 
     def ask_session(self, what: str, launcher) -> None:
-        # The launcher's own buttons answer inline; this is the fallback for a
-        # request that did not come from one of them.
+        # The quick menu answers inline on its own page; this is the fallback
+        # for a request that did not come from it.
         if self.preview.is_open():
             self.preview.close(immediate=True)
         self.session.ask(what, launcher)
 
+    # The quick menu's session page has already asked the question; this
+    # starts the closing-apps answer. `launcher` stays for older callers.
     def confirm_session(self, what: str, launcher) -> None:
         if self.preview.is_open():
             self.preview.close(immediate=True)
@@ -464,6 +470,9 @@ class PanelWindow(QWidget):
         )
         # The bar is the strip the desktop's windows must not use.
         self.channel.send(f"reserve\t{self.bar.height()}")
+        # The compositor forgot everything while we were gone, including any
+        # keyboard grab; re-assert whatever the open surfaces want.
+        self._update_grab()
 
     def _disconnected(self) -> None:
         self.windows = []
@@ -471,6 +480,10 @@ class PanelWindow(QWidget):
         self.preview.close(immediate=True)
         self.context.close_now()
         self.switcher.hide_switch()
+        # Last: teardown paths above can re-assert the want through
+        # update_mask, but the compositor side died with the socket, so the
+        # flag must end down. _connected() re-sends the desired state.
+        self._grab_active = False
 
     def _dispatch(self, event) -> None:
         kind = event.kind

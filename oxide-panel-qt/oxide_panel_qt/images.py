@@ -144,11 +144,15 @@ def status_pixmap(size: int = 18, battery: bool = True) -> QPixmap:
     names = ("wifi.svg", "volume.svg")
     if battery:
         names += ("battery.svg",)
-    result = QPixmap(size * len(names), size)
+    # A little air between glyphs keeps them from reading as one smeared blob
+    # at bar size; the trailing gap balances the row inside the button.
+    spacing = max(2, size // 6)
+    width = size * len(names) + spacing * (len(names) - 1)
+    result = QPixmap(width, size)
     result.fill(Qt.GlobalColor.transparent)
     painter = QPainter(result)
     for index, name in enumerate(names):
-        painter.drawPixmap(index * size, 0, asset_pixmap(name, size))
+        painter.drawPixmap(index * (size + spacing), 0, asset_pixmap(name, size))
     painter.end()
     _asset_cache[key] = result
     return result

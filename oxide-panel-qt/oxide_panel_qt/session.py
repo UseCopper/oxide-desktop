@@ -32,7 +32,10 @@ from . import desktop, easings, images
 from .animation import Animate
 from .surfaces import ShieldedSurface
 
-ANYWAY_DELAY_MS = 3000
+# How long quitting may take before the blocking-apps dialog pops up. The
+# quick menu already asked the question; this dialog only ever appears when
+# something is stuck.
+STUCK_DELAY_MS = 5000
 ICON_SIZE = 18
 MENU_FADE_MS = 180
 
@@ -59,10 +62,10 @@ class SessionDialog(ShieldedSurface):
         self._size_serial = 0
         self._content_effect: QGraphicsOpacityEffect | None = None
         self._build()
-        self._anyway = QTimer(self)
-        self._anyway.setSingleShot(True)
-        self._anyway.setInterval(ANYWAY_DELAY_MS)
-        self._anyway.timeout.connect(self._show_anyway)
+        self._stuck = QTimer(self)
+        self._stuck.setSingleShot(True)
+        self._stuck.setInterval(STUCK_DELAY_MS)
+        self._stuck.timeout.connect(self._show_stuck)
 
     def wants_keyboard(self) -> bool:
         return True
@@ -147,6 +150,7 @@ class SessionDialog(ShieldedSurface):
         self._apps.clear()
         self._clear_apps()
         self.question.setText("Log out now?" if what == "logout" else "Shut down now?")
+        self.question.setVisible(True)
         self.confirm.setText("Log out" if what == "logout" else "Shut down")
         self.confirm.setVisible(True)
         self.confirm.setEnabled(True)
@@ -182,21 +186,27 @@ class SessionDialog(ShieldedSurface):
         self.panel.channel.send("dim\t1")
 
     def begin_closing(self, what: str) -> None:
-        """Open straight into the closing-apps question, confirmed elsewhere."""
+        """Start quitting in the background without showing anything.
+
+        The quick menu already asked the question, so there is nothing to
+        say here: the "Logging out..." state never pops up. The dialog only
+        appears if quitting stalls past STUCK_DELAY_MS.
+        """
         self._action = what
         self._launcher = None
         self._apps.clear()
         self._clear_apps()
-        self.question.setText(
-            "Logging out" if what == "logout" else "Shutting down"
-        )
+        self.question.setVisible(False)
+        self.confirm.setText("Log out anyway" if what == "logout" else "Shut down anyway")
         self.confirm.setVisible(False)
         self.confirm.setEnabled(False)
         self._layout_answers(two=False)
         self._fill_closing()
         self._apps_widget_visible(False)
-        self._shape_for_closing(anyway=False)
+        self._start_closing()
 
+    def _open_dialog(self) -> None:
+        """Show the plate, measured and centred, with a fade-in."""
         self.show()
         self.raise_()
         self._effect.setOpacity(1.0)
@@ -204,32 +214,39 @@ class SessionDialog(ShieldedSurface):
         self.plate.resize(hint)
         self.plate.layout().activate()
         self.content_widget.layout().activate()
+        # Re-measure after the layout has activated: a layout that has never
+        # been activated reports a size hint that ignores the stylesheet's
+        # padding, and clipped the answers before.
         hint = self._measured_size()
         self.plate.resize(hint)
         self.plate.layout().activate()
         self.content_widget.layout().activate()
+        # Recreate the effect only after the plate has its final size: an
+        # effect built at the old size paints the grown plate offset at
+        # fractional scales.
         self._refresh_effect()
         self._effect.setOpacity(1.0)
         self._center()
         self.panel.update_mask()
         self.panel.tooltips_suppressed(True)
+        self._effect.setOpacity(0.0)
+        self._fade(0.0, 1.0, MENU_FADE_MS, easings.ease_out)
+        self.cancel.setFocus(Qt.FocusReason.OtherFocusReason)
         self.panel.grab_keyboard(True)
         self.panel.channel.send("dim\t1")
-        self._start_closing()
 
     def _start_closing(self) -> None:
         self._state = "closing"
         message = "logout" if self._action == "logout" else "shutdown"
         self.panel.channel.send(message)
-        self._apps_widget_visible(True)
-        target = self._measured_size()
-        self._apps_widget_visible(False)
-        self._transition_to(target, then=self._closing_revealed)
-        self._anyway.start()
+        self._stuck.start()
 
     def cancel_session(self) -> None:
         if self._state == "closing":
             self.panel.channel.send("cancel")
+        quick = getattr(self.panel, "quick", None)
+        if quick is not None:
+            quick._set_confirming(False)
         self._close()
 
     def _close(self) -> None:
@@ -242,7 +259,7 @@ class SessionDialog(ShieldedSurface):
         self.panel.grab_keyboard(False)
         self.panel.tooltips_suppressed(False)
         self.panel.channel.send("dim\t0")
-        self._anyway.stop()
+        self._stuck.stop()
         self._fade(
             self._effect.opacity(),
             0.0,
@@ -261,8 +278,11 @@ class SessionDialog(ShieldedSurface):
             self._launcher_close()
             self._fill_closing()
             self._shape_for_closing(anyway=False)
-            self._apps_widget_visible(False)
             self._start_closing()
+            self._apps_widget_visible(True)
+            target = self._measured_size()
+            self._apps_widget_visible(False)
+            self._transition_to(target, then=self._closing_revealed)
         elif self._state == "closing":
             self.panel.channel.send("force")
             self._close()
@@ -273,17 +293,25 @@ class SessionDialog(ShieldedSurface):
         if launcher is not None:
             launcher.close_launcher()
 
-    def _show_anyway(self) -> None:
+    def is_closing(self) -> bool:
+        return self._state == "closing"
+
+    def _show_stuck(self) -> None:
         if self._state != "closing":
             return
-        self.confirm.setVisible(True)
-        self.confirm.setEnabled(True)
-        self._layout_answers(two=True)
-        target = self._measured_size()
-        # The plate grows to fit the answer. The answer is not given its own
-        # opacity effect: effects inside the plate's own fade recurse and make
-        # Qt refuse to paint the dialog.
-        self._resize_to(target)
+        self._fill_closing()
+        self._shape_for_closing(anyway=True)
+        self._apps_widget_visible(True)
+        if not self.isVisible():
+            self._open_dialog()
+        else:
+            # The fallback dialog asked first and is already up; it only
+            # needs room for the rows and the anyway answer.
+            target = self._measured_size()
+            # The plate grows to fit the answer. The answer is not given its
+            # own opacity effect: effects inside the plate's own fade recurse
+            # and make Qt refuse to paint the dialog.
+            self._resize_to(target)
 
     def _closing_revealed(self) -> None:
         self._apps_widget_visible(True)
@@ -295,6 +323,10 @@ class SessionDialog(ShieldedSurface):
             item = self.apps.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                # Hide and detach now: deleteLater alone can leave the swept
+                # row visible (and findable) until the loop gets around to it.
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
         self.apps_widget.setVisible(False)
 
@@ -334,9 +366,10 @@ class SessionDialog(ShieldedSurface):
             )
 
     def _shape_for_closing(self, anyway: bool) -> None:
-        self.question.setText(
-            "Logging out" if self._action == "logout" else "Shutting down"
-        )
+        # No "Logging out..." question: the stuck dialog only ever lists the
+        # blocking apps with an anyway answer. The question belongs to the
+        # asking state (and the quick menu), not to closing.
+        self.question.setVisible(False)
         self.confirm.setText(
             "Log out anyway" if self._action == "logout" else "Shut down anyway"
         )

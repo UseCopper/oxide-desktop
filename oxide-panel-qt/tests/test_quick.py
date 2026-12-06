@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QRect, QSize  # noqa: E402
-from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from oxide_panel_qt import theme  # noqa: E402
 from oxide_panel_qt.animation import Driver  # noqa: E402
@@ -26,6 +27,7 @@ class Panel(QWidget):
         super().__init__()
         self.panel_position = position
         self.channel = Channel()
+        self.confirmed: list[str] = []
         self.resize(1280, 800)
 
     def bar_rect(self) -> QRect:
@@ -44,6 +46,9 @@ class Panel(QWidget):
 
     def grab_keyboard(self, _value: bool) -> None:
         pass
+
+    def confirm_session(self, what: str, _launcher) -> None:
+        self.confirmed.append(what)
 
 
 class QuickPlacement(unittest.TestCase):
@@ -101,6 +106,872 @@ class QuickPlacement(unittest.TestCase):
             self.assertLess(surface.plate.y() + surface.plate.height(), panel.bar_rect().top())
             surface.dismissed()
             self._settle()
+
+    def test_tile_arrow_keeps_its_width_when_active(self) -> None:
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        arrow = quick._arrows["wifi"]
+        normal_width = arrow.width()
+        quick._set_tile("wifi", True)
+        self.assertEqual(arrow.width(), normal_width)
+        self.assertEqual(arrow.property("active"), "true")
+        quick._set_tile("wifi", False)
+        self.assertEqual(arrow.width(), normal_width)
+
+    def test_tile_has_icon_title_subtext_and_right_arrow(self) -> None:
+        from oxide_panel_qt.quick import QuickTile
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        tile = quick._tiles["wifi"]
+        self.assertIsInstance(tile, QuickTile)
+
+        icon = tile.body.findChild(type(tile.title_label), "QuickTileIcon")
+        self.assertIsNotNone(icon)
+        # Layout order is the body button, then the arrow button on the right.
+        items = [tile.layout().itemAt(i).widget() for i in range(tile.layout().count())]
+        self.assertIs(items[0], tile.body)
+        self.assertIs(items[1], quick._arrows["wifi"])
+        # The body holds icon then text.
+        body_items = [
+            tile.body.layout().itemAt(i).widget()
+            for i in range(tile.body.layout().count())
+        ]
+        self.assertIs(body_items[0], icon)
+        self.assertIs(body_items[1], tile.title_label.parentWidget())
+
+        tile.set_subtitle("USC5CD3")
+        self.assertFalse(tile.subtitle_label.isHidden())
+        self.assertEqual(tile.subtitle_label.text(), "USC5CD3")
+        tile.set_subtitle("")
+        self.assertTrue(tile.subtitle_label.isHidden())
+
+        tile.set_checked(True)
+        self.assertTrue(tile.body.isChecked())
+
+    def test_outlines_are_not_clipped_by_their_own_layout(self) -> None:
+        from PySide6.QtWidgets import QPushButton
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+        status = quick.pages["main"].findChild(QWidget, "QuickStatusRow")
+        for button in quick.plate.findChildren(QPushButton):
+            if button.objectName() == "QuickTopButton":
+                self.assertLessEqual(
+                    button.geometry().bottom() + 1, status.height()
+                )
+        for key, arrow in quick._arrows.items():
+            tile = quick._tiles[key]
+            body = tile.body
+            self.assertEqual(arrow.height(), tile.height())
+            # Connected split buttons: no gap, the arrow sits flush against
+            # the body and its left border is the divider.
+            self.assertEqual(arrow.geometry().left() - body.geometry().right(), 1)
+            self.assertLessEqual(arrow.geometry().right(), tile.width())
+
+    def test_slider_rows_are_framed(self) -> None:
+        from PySide6.QtWidgets import QFrame, QPushButton, QWidget
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+        rows = [
+            child
+            for child in quick.viewport.findChildren(QFrame)
+            if child.objectName() == "QuickSliderRow"
+        ]
+        self.assertGreaterEqual(len(rows), 2)
+        # The main volume row is connected split buttons: the arrow sits
+        # flush against the main frame with no gap between them.
+        wrap = next(
+            child
+            for child in quick.pages["main"].findChildren(QWidget)
+            if child.objectName() == "QuickSliderSplit"
+            and child.findChild(QPushButton, "QuickSliderArrow") is not None
+        )
+        main = wrap.findChild(QFrame, "QuickSliderRow")
+        arrow = wrap.findChild(QPushButton, "QuickSliderArrow")
+        # Connected split buttons: the arrow sits flush against the main
+        # frame with no gap; both keep their full outlines.
+        self.assertEqual(arrow.geometry().left() - main.geometry().right(), 1)
+
+    def test_page_header_slides_with_its_page(self) -> None:
+        from PySide6.QtWidgets import QLabel
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+        quick._show_page("sound")
+        end = time.monotonic() + 0.06
+        while time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        # The header is inside the page, so it moves with it: mid-slide the
+        # incoming page (and its title) are on screen, never swapped or
+        # hidden.
+        header = quick.pages["sound"].findChild(QWidget, "QuickPageHeader")
+        title = header.findChild(QLabel, "QuickSubTitle")
+        self.assertEqual(title.text(), "Sound")
+        self.assertGreater(quick.pages["sound"].x(), 0)
+        self.assertLess(quick.pages["sound"].x(), quick.viewport.width())
+        self._settle()
+        self.assertEqual(quick._current, "sound")
+
+    def test_viewport_shrinks_without_a_backlight(self) -> None:
+        from oxide_panel_qt import quick as quick_module
+
+        panel = Panel("top")
+        panel.show()
+        surface = QuickSettings(panel, Driver(panel))
+        surface.setGeometry(0, 0, 1280, 800)
+        surface.hide()
+        surface._fit_viewport(False)
+        self.assertEqual(surface.viewport.height(), quick_module.VIEWPORT_NO_BACKLIGHT)
+        for page in surface.pages.values():
+            self.assertEqual(page.height(), quick_module.VIEWPORT_NO_BACKLIGHT)
+        surface._fit_viewport(True)
+        self.assertEqual(surface.viewport.height(), quick_module.VIEWPORT_FULL)
+
+    def test_construction_warms_every_worker_import(self) -> None:
+        """Building the plate must import what the workers touch.
+
+        A worker thread performing the first import of the settings
+        backends — or of the lazily-imported bus bindings behind them —
+        races the GUI thread inside the import machinery and segfaults
+        (through PySide's import hook while Qt is active). Construction
+        happens on the GUI thread, so warming here keeps every later
+        worker import a cache hit.
+        """
+        panel = Panel("top")
+        panel.show()
+        QuickSettings(panel, Driver(panel))
+        for name in (
+            "oxide_settings.bluetooth",
+            "oxide_settings.display",
+            "oxide_settings.network",
+            "oxide_settings.power",
+            "oxide_settings.sound",
+        ):
+            self.assertIn(name, sys.modules)
+        try:
+            import gi  # noqa: F401 - warmed by construction, if installed
+        except ImportError:
+            self.skipTest("PyGObject is not installed")
+        self.assertIn("gi", sys.modules)
+        self.assertIn("gi.repository.Gio", sys.modules)
+        self.assertIn("gi.repository.GLib", sys.modules)
+
+
+class QuickIcons(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_gear_and_bluetooth_assets_are_real_icons(self) -> None:
+        from oxide_panel_qt import images
+
+        gear = images.asset_pixmap("settings.svg", 24)
+        bluetooth = images.asset_pixmap("bluetooth.svg", 24)
+        self.assertFalse(gear.isNull())
+        self.assertFalse(bluetooth.isNull())
+        # A missing asset renders as the flat grey placeholder; these two must
+        # have real artwork with transparent corners.
+        self.assertEqual(gear.toImage().pixelColor(0, 0).alpha(), 0)
+        self.assertEqual(bluetooth.toImage().pixelColor(0, 0).alpha(), 0)
+
+    def test_status_icons_have_spacing(self) -> None:
+        from oxide_panel_qt import images
+
+        spaced = images.status_pixmap(16, True)
+        self.assertGreater(spaced.width(), 16 * 3)
+        no_battery = images.status_pixmap(16, False)
+        self.assertEqual(no_battery.width(), 16 * 2 + 2)
+
+
+class QuickDropdowns(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_dropdown_theme_is_dark_and_scoped(self) -> None:
+        style = theme.stylesheet(theme.Accent(230, 97, 0))
+        self.assertIn("QComboBox#QuickCombo QListView", style)
+        self.assertIn("QComboBox#QuickCombo::down-arrow", style)
+
+    def test_dropdown_popup_matches_combo_width(self) -> None:
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        quick._show_page("sound")
+        combo = quick._output_combo
+        for item in ("Default", "One", "Two"):
+            combo.addItem(item)
+        combo.showPopup()
+        self.app.processEvents()
+        popup = combo.view().window()
+        self.assertIsNot(popup, combo)
+        self.assertEqual(popup.width(), combo.width())
+        combo.hidePopup()
+
+
+class QuickSession(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyleSheet(theme.stylesheet(theme.Accent(230, 97, 0)))
+
+    def _settle(self) -> None:
+        end = time.monotonic() + 0.4
+        while time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+
+    def _quick(self) -> tuple[Panel, QuickSettings]:
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+        return panel, quick
+
+    def test_top_row_has_logout_and_shutdown_buttons(self) -> None:
+        _panel, quick = self._quick()
+        tips = [
+            button.toolTip()
+            for button in quick.plate.findChildren(
+                __import__("PySide6.QtWidgets", fromlist=["QPushButton"]).QPushButton
+            )
+            if button.objectName() == "QuickTopButton"
+        ]
+        self.assertIn("Log out", tips)
+        self.assertIn("Shut down", tips)
+
+    def test_subpage_headers_have_title_and_toggle(self) -> None:
+        from oxide_panel_qt.quick import QuickSwitch
+        from PySide6.QtWidgets import QLabel
+
+        def title(page: str) -> str:
+            header = quick.pages[page].findChild(QWidget, "QuickPageHeader")
+            return header.findChild(QLabel, "QuickSubTitle").text()
+
+        _panel, quick = self._quick()
+        quick._show_page("wifi")
+        self._settle()
+        self.assertEqual(title("wifi"), "Wi-Fi")
+        self.assertIsInstance(quick.wifi_switch, QuickSwitch)
+        self.assertEqual(
+            quick.wifi_switch.parentWidget(),
+            quick.pages["wifi"].findChild(QWidget, "QuickPageHeader"),
+        )
+
+        quick._show_page("bluetooth")
+        self._settle()
+        self.assertEqual(title("bluetooth"), "Bluetooth")
+        self.assertEqual(
+            quick.bluetooth_switch.parentWidget(),
+            quick.pages["bluetooth"].findChild(QWidget, "QuickPageHeader"),
+        )
+
+        quick._show_page("sound")
+        self._settle()
+        self.assertEqual(title("sound"), "Sound")
+
+    def test_switch_geometry_and_animation(self) -> None:
+        _panel, quick = self._quick()
+        switch = quick.wifi_switch
+        self.assertEqual(switch.width(), 40)
+        self.assertEqual(switch.height(), 22)
+        self.assertEqual(switch._animation.duration(), 130)
+        switch.set_checked(False)
+        self.assertFalse(switch.isChecked())
+        switch.set_checked(True)
+        self.assertTrue(switch.isChecked())
+        self._settle()
+        self.assertEqual(round(switch._offset), 1)
+        self.assertEqual(round(3 + switch._offset * 18), 21)
+
+    def test_tile_body_press_moves_content_with_it(self) -> None:
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        _panel, quick = self._quick()
+        tile = quick._tiles["wifi"]
+        body = tile.body
+        arrow = quick._arrows["wifi"]
+        base_tile = tile.pos()
+        base_body = body.pos()
+        base_arrow = arrow.pos()
+        title_y = tile.title_label.mapTo(quick.plate, QPoint(0, 0)).y()
+        arrow_y = arrow.mapTo(quick.plate, QPoint(0, 0)).y()
+        QTest.mousePress(body, Qt.MouseButton.LeftButton, pos=body.rect().center())
+        self.app.processEvents()
+        # The main button dips with its content; the arrow stays put.
+        self.assertEqual(body.pos(), base_body + QPoint(0, 2))
+        self.assertEqual(
+            tile.title_label.mapTo(quick.plate, QPoint(0, 0)).y(), title_y + 2
+        )
+        self.assertEqual(tile.pos(), base_tile)
+        self.assertEqual(arrow.pos(), base_arrow)
+        self.assertEqual(arrow.mapTo(quick.plate, QPoint(0, 0)).y(), arrow_y)
+        QTest.mouseRelease(body, Qt.MouseButton.LeftButton, pos=body.rect().center())
+        self.app.processEvents()
+        self.assertEqual(body.pos(), base_body)
+
+    def test_every_subpage_header_has_a_back_button(self) -> None:
+        from PySide6.QtWidgets import QPushButton
+
+        _panel, quick = self._quick()
+        quick._show_page("sound")
+        self._settle()
+        for name in ("wifi", "bluetooth", "power", "sound", "session"):
+            header = quick.pages[name].findChild(QWidget, "QuickPageHeader")
+            back = header.findChild(QPushButton, "QuickBack")
+            self.assertEqual(back.text(), "")
+            self.assertFalse(back.icon().isNull())
+
+    def test_logout_button_opens_the_confirmation_page(self) -> None:
+        _panel, quick = self._quick()
+        quick._ask_confirm("logout")
+        self._settle()
+        self.assertEqual(quick._current, "session")
+        self.assertEqual(quick.confirm_question.text(), "Log out now?")
+        self.assertEqual(quick.confirm_button.text(), "Log out")
+        self.assertEqual(quick.confirm_icon_name, "logout.svg")
+        self.assertFalse(quick.confirm_icon.pixmap().isNull())
+        header = quick.pages["session"].findChild(QWidget, "QuickPageHeader")
+        title = header.findChild(QLabel, "QuickSubTitle")
+        self.assertEqual(title.text(), "Session")
+
+    def test_power_button_opens_the_shutdown_confirmation(self) -> None:
+        _panel, quick = self._quick()
+        quick._ask_confirm("shutdown")
+        self._settle()
+        self.assertEqual(quick.confirm_question.text(), "Shut down now?")
+        self.assertEqual(quick.confirm_button.text(), "Shut down")
+        self.assertEqual(quick.confirm_icon_name, "power.svg")
+
+    def test_confirm_hands_the_answer_to_the_panel(self) -> None:
+        panel, quick = self._quick()
+        quick._ask_confirm("logout")
+        self._settle()
+        quick._confirm_action()
+        self.assertEqual(panel.confirmed, ["logout"])
+
+    def test_power_page_header_sits_at_top_with_even_rows(self) -> None:
+        from PySide6.QtWidgets import QWidget
+
+        _panel, quick = self._quick()
+        quick._show_page("power")
+        self._settle()
+        page = quick.pages["power"]
+        header = page.findChild(QWidget, "QuickPageHeader")
+        self.assertEqual(header.geometry().top(), 0)
+        tops = [button.geometry().top() for button in quick._profiles.values()]
+        heights = [button.geometry().height() for button in quick._profiles.values()]
+        gaps = [b - a for a, b in zip(tops, tops[1:])]
+        self.assertTrue(all(gap == gaps[0] for gap in gaps))
+        from oxide_panel_qt import quick as quick_module
+
+        self.assertEqual(gaps[0] - heights[0], quick_module.PAGE_SPACING)
+
+    def test_power_rows_use_settings_style_radio_dots(self) -> None:
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import Qt
+        from oxide_panel_qt.quick import QuickRadio
+
+        _panel, quick = self._quick()
+        quick._show_page("power")
+        self._settle()
+        dots = [
+            w
+            for w in quick.pages["power"].findChildren(QuickRadio)
+        ]
+        self.assertEqual(len(dots), 3)
+        for dot in dots:
+            self.assertEqual((dot.width(), dot.height()), (22, 22))
+        # The dots mirror their rows, and exactly one profile is active.
+        for key, row in quick._profiles.items():
+            dot = next(
+                d for d in dots if d.parentWidget() is row
+            )
+            self.assertEqual(dot.isChecked(), row.isChecked())
+        self.assertEqual(
+            sum(1 for row in quick._profiles.values() if row.isChecked()), 1
+        )
+        # Clicking a row moves the dot through the exclusive group.
+        target = next(
+            key for key, row in quick._profiles.items() if not row.isChecked()
+        )
+        QTest.mouseClick(quick._profiles[target], Qt.MouseButton.LeftButton)
+        self._settle()
+        self.assertTrue(quick._profiles[target].isChecked())
+        dot = next(
+            d
+            for d in dots
+            if d.parentWidget() is quick._profiles[target]
+        )
+        self.assertTrue(dot.isChecked())
+
+    def test_toggle_keeps_the_default_cursor(self) -> None:
+        from PySide6.QtCore import Qt
+
+        _panel, quick = self._quick()
+        self.assertEqual(
+            quick.wifi_switch.cursor().shape(), Qt.CursorShape.ArrowCursor
+        )
+
+    def test_pages_carry_their_own_sizes(self) -> None:
+        _panel, quick = self._quick()
+        # First open: pages already span the real viewport, not the
+        # pre-layout width.
+        for name, page in quick.pages.items():
+            self.assertEqual(
+                (name, page.width()), (name, quick.viewport.width())
+            )
+        self.assertEqual(quick.plate.width(), 360)
+        main_w, main_h = quick._page_size("main")
+        self.assertEqual(main_w, quick.plate.width())
+        session_w, session_h = quick._page_size("session")
+        self.assertLess(session_w, main_w)
+        self.assertLess(session_h, main_h)
+        for name in ("wifi", "bluetooth", "power", "sound"):
+            self.assertEqual(quick._page_size(name)[0], main_w)
+
+    def test_session_menu_shrinks_with_the_transition_easing(self) -> None:
+        from PySide6.QtCore import QEasingCurve
+        from PySide6.QtCore import QPropertyAnimation, QVariantAnimation
+
+        _panel, quick = self._quick()
+        quick._show_page("session")
+        morphs = [
+            a
+            for a in quick._animations
+            if isinstance(a, QVariantAnimation)
+            and not isinstance(a, QPropertyAnimation)
+            and a.parent() is quick.plate
+        ]
+        self.assertEqual(len(morphs), 1)
+        self.assertEqual(morphs[0].duration(), 220)
+        self.assertEqual(
+            morphs[0].easingCurve().type(),
+            QEasingCurve.Type.InOutQuad,
+        )
+        self._settle()
+        self.assertEqual(quick.plate.width(), quick._page_size("session")[0])
+        self.assertEqual(
+            quick.viewport.height(), quick._page_size("session")[1]
+        )
+        # Right edge stays pinned while the plate shrinks.
+        self.assertEqual(
+            quick.plate.x() + quick.plate.width(), 1280 - 10
+        )
+
+    def test_back_mid_slide_lands_on_main(self) -> None:
+        _panel, quick = self._quick()
+        quick._show_page("wifi")
+        # Back 50ms in, long before the 220ms slide finishes.
+        end = time.monotonic() + 0.05
+        while time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(quick._current, "wifi")
+        quick._show_page("main")
+        self._settle()
+        self.assertEqual(quick._current, "main")
+        self.assertTrue(quick.pages["main"].isVisible())
+        self.assertFalse(quick.pages["wifi"].isVisible())
+
+    def test_rapid_navigation_leaves_one_page(self) -> None:
+        _panel, quick = self._quick()
+        for name in ("wifi", "bluetooth", "power"):
+            quick._show_page(name)
+        self._settle()
+        self.assertEqual(quick._current, "power")
+        for name, page in quick.pages.items():
+            self.assertEqual(page.isVisible(), name == "power")
+
+    def test_back_slide_covers_the_wider_frame(self) -> None:
+        from PySide6.QtCore import QPoint
+
+        _panel, quick = self._quick()
+        quick._ask_confirm("logout")
+        self._settle()
+        narrow = quick.viewport.width()
+        quick._back()
+        from oxide_panel_qt import quick as quick_module
+
+        full_view_w = quick_module.WIDTH - 2 * quick_module.PLATE_MARGIN - 2 * quick_module.PLATE_BORDER
+        incoming = quick.pages["main"]
+        slide = quick._animations[1]
+        self.assertEqual(slide.startValue(), QPoint(-full_view_w, 0))
+        self.assertEqual(slide.endValue(), QPoint(0, 0))
+        self.assertGreater(incoming.width(), narrow)
+        # The outgoing compact page is untouched mid-flight.
+        self.assertEqual(
+            quick.pages["session"].width(), narrow
+        )
+
+    def test_confirm_grays_answers_and_keeps_menu_open(self) -> None:
+        _panel, quick = self._quick()
+        quick._ask_confirm("logout")
+        self._settle()
+        self.assertTrue(quick.confirm_cancel.isEnabled())
+        self.assertTrue(quick.confirm_button.isEnabled())
+        quick._confirm_action()
+        self.assertFalse(quick.confirm_cancel.isEnabled())
+        self.assertFalse(quick.confirm_button.isEnabled())
+        self.assertTrue(quick.isVisible())
+        self.assertEqual(quick._current, "session")
+
+    def test_reopen_regrays_while_closing_runs(self) -> None:
+        from types import SimpleNamespace
+
+        panel = Panel("top")
+        panel.show()
+        panel.session = SimpleNamespace(is_closing=lambda: True)
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+        self.assertFalse(quick.confirm_cancel.isEnabled())
+        self.assertFalse(quick.confirm_button.isEnabled())
+
+    def test_reopening_restores_the_full_menu_size(self) -> None:
+        _panel, quick = self._quick()
+        full = (quick.plate.width(), quick.viewport.height())
+        quick._show_page("session")
+        self._settle()
+        self.assertNotEqual(
+            (quick.plate.width(), quick.viewport.height()), full
+        )
+        quick.dismissed()
+        self._settle()
+        quick.open_at()
+        self._settle()
+        self.assertEqual(
+            (quick.plate.width(), quick.viewport.height()), full
+        )
+        from oxide_panel_qt.quick import QuickSettings
+
+        class Device:
+            def __init__(self, name: str, description: str) -> None:
+                self.name = name
+                self.description = description
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        devices = [
+            Device("alsa_output.pci", "K2 Digital Stereo"),
+            Device("bluez_output.abc", "Headphones"),
+        ]
+        quick._fill_combo(quick._output_combo, devices, "bluez_output.abc")
+        texts = [
+            quick._output_combo.itemText(i)
+            for i in range(quick._output_combo.count())
+        ]
+        self.assertNotIn("Default", texts)
+        self.assertEqual(texts, ["K2 Digital Stereo", "Headphones"])
+        self.assertEqual(quick._output_combo.currentIndex(), 1)
+
+    def test_device_combo_says_no_devices_when_empty(self) -> None:
+        from oxide_panel_qt.quick import QuickSettings
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick._fill_combo(quick._output_combo, [], None)
+        self.assertFalse(quick._output_combo.isEnabled())
+        self.assertEqual(quick._output_combo.itemText(0), "No devices")
+
+    def test_drag_writes_through_with_one_resolve(self) -> None:
+        """The thumb mirrors instantly; the backend follows without re-querying."""
+        from oxide_settings import sound as sound_module
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+        quick._live_target.pop("volume", None)
+
+        class FakeDevice:
+            def __init__(self, name: str, volume: int) -> None:
+                self.name = name
+                self.description = name
+                self.volume = volume
+
+        class FakeSnapshot:
+            outputs = [FakeDevice("out", 30)]
+            inputs: list = []
+            default_output = "out"
+            default_input = None
+
+        snapshots = 0
+        calls: list[int] = []
+        original_snapshot = sound_module.snapshot
+        original_set_volume = sound_module.set_volume
+
+        def fake_snapshot() -> FakeSnapshot:
+            nonlocal snapshots
+            snapshots += 1
+            return FakeSnapshot()
+
+        sound_module.snapshot = fake_snapshot  # type: ignore[method-assign]
+        sound_module.set_volume = lambda *args: calls.append(args[2])  # type: ignore[method-assign]
+        try:
+            other = lambda v: (v + 40) % 101
+            first = other(quick.volume.value())
+            quick.volume.setValue(first)
+            # The mirror follows the thumb instantly, on the GUI thread.
+            self.assertEqual(quick._output.value(), first)
+            quick._writer.drain()
+            self.assertEqual(calls, [first])
+            self.assertEqual(snapshots, 1)
+            # A settled drag writes straight through again, no re-resolve.
+            second = other(first)
+            quick.volume.setValue(second)
+            quick._writer.drain()
+            self.assertEqual(calls, [first, second])
+            self.assertEqual(snapshots, 1)
+        finally:
+            sound_module.snapshot = original_snapshot  # type: ignore[method-assign]
+            sound_module.set_volume = original_set_volume  # type: ignore[method-assign]
+
+    def test_changing_default_drops_the_cached_device(self) -> None:
+        from oxide_settings import sound as sound_module
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+        quick._live_target.pop("volume", None)
+
+        class FakeDevice:
+            def __init__(self, name: str, volume: int) -> None:
+                self.name = name
+                self.description = name
+                self.volume = volume
+
+        class FakeSnapshot:
+            outputs = [
+                FakeDevice("out", 30),
+                FakeDevice("headphones", 40),
+            ]
+            inputs: list = []
+            default_input = None
+
+            def __init__(self, default_output: str | None) -> None:
+                self.default_output = default_output
+
+        snapshots = 0
+        original_snapshot = sound_module.snapshot
+        original_set_volume = sound_module.set_volume
+        original_set_default = sound_module.set_default
+        current = ["out"]
+        calls: list[tuple] = []
+
+        def fake_snapshot() -> FakeSnapshot:
+            nonlocal snapshots
+            snapshots += 1
+            return FakeSnapshot(current[0])
+
+        def fake_set_default(kind: object, name: str) -> None:
+            if kind == sound_module.OUTPUT:
+                current[0] = name
+
+        sound_module.snapshot = fake_snapshot  # type: ignore[method-assign]
+        sound_module.set_volume = lambda *args: calls.append(args[1:])  # type: ignore[method-assign]
+        sound_module.set_default = fake_set_default  # type: ignore[method-assign]
+        try:
+            # Start cold so the drag has to resolve the device itself.
+            quick._live_target.pop("volume", None)
+            first = (quick.volume.value() + 40) % 101
+            quick.volume.setValue(first)
+            quick._writer.drain()
+            self.assertEqual(snapshots, 1)
+            self.assertEqual(calls[-1][0], "out")
+            quick._fill_combo(
+                quick._output_combo, FakeSnapshot.outputs, "out"
+            )
+            quick._output_combo.setCurrentIndex(
+                quick._output_combo.findData("headphones")
+            )
+            # Wait for the default switch to land before dragging again.
+            quick._writer.drain()
+            # Picking a new default drops the cached device name...
+            self.assertNotIn("volume", quick._live_target)
+            second = (quick.volume.value() + 40) % 101
+            quick.volume.setValue(second)
+            quick._writer.drain()
+            # ...so the next drag resolves (once) and writes to it.
+            self.assertEqual(snapshots, 2)
+            self.assertEqual(calls[-1][0], "headphones")
+        finally:
+            sound_module.snapshot = original_snapshot  # type: ignore[method-assign]
+            sound_module.set_volume = original_set_volume  # type: ignore[method-assign]
+            sound_module.set_default = original_set_default  # type: ignore[method-assign]
+
+    def test_refresh_resets_thumb_silently_and_caches_device(self) -> None:
+        from oxide_settings import sound as sound_module
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+
+        class FakeDevice:
+            def __init__(self, name: str, volume: int) -> None:
+                self.name = name
+                self.description = name
+                self.volume = volume
+
+        class FakeSnapshot:
+            outputs = [FakeDevice("out", 30)]
+            inputs: list = []
+            default_output = "out"
+            default_input = None
+
+        snapshots = 0
+        calls: list[int] = []
+        original_snapshot = sound_module.snapshot
+        original_set_volume = sound_module.set_volume
+
+        def fake_snapshot() -> FakeSnapshot:
+            nonlocal snapshots
+            snapshots += 1
+            return FakeSnapshot()
+
+        sound_module.snapshot = fake_snapshot  # type: ignore[method-assign]
+        sound_module.set_volume = lambda *args: calls.append(args[2])  # type: ignore[method-assign]
+        try:
+            # Start cold so the drag has to resolve the device itself.
+            quick._live_target.pop("volume", None)
+            first = (quick.volume.value() + 40) % 101
+            quick.volume.setValue(first)
+            quick._writer.drain()
+            self.assertEqual(calls, [first])
+            self.assertEqual(snapshots, 1)
+            quick._refresh_page("main")
+            self._settle()
+            # Programmatic reset moves the thumb without writing, and caches
+            # the default device for the next drag.
+            self.assertEqual(quick.volume.value(), 30)
+            self.assertEqual(calls, [first])
+            self.assertEqual(quick._live_target.get("volume"), "out")
+            second = (quick.volume.value() + 40) % 101
+            quick.volume.setValue(second)
+            quick._writer.drain()
+            self.assertEqual(calls, [first, second])
+            self.assertEqual(snapshots, 2)
+        finally:
+            sound_module.snapshot = original_snapshot  # type: ignore[method-assign]
+            sound_module.set_volume = original_set_volume  # type: ignore[method-assign]
+
+    def test_first_open_paints_the_warm_cache(self) -> None:
+        """The plate opens with real values, not construction defaults."""
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        self._settle()
+        # Construction prefetches the truth while the plate is hidden.
+        self.assertIsNotNone(quick._last_state)
+        cached = quick._last_state
+        painted: list[dict] = []
+        original_apply = quick._apply_state
+        quick._apply_state = lambda name, state, snap: painted.append(  # type: ignore[method-assign]
+            state
+        )
+        try:
+            quick.open_at()
+            # paint happens synchronously, in the very first frame; the
+            # background re-read may correct it afterwards.
+            self.assertEqual(painted, [cached])
+        finally:
+            quick._apply_state = original_apply  # type: ignore[method-assign]
+
+    def test_write_refresh_does_not_flip_the_clicked_tile_back(self) -> None:
+        """A toggle must not repaint the pre-click state over the user's choice."""
+        _panel, quick = self._quick()
+        # Qt flips the checkable button synchronously on the click.
+        quick._tiles["wifi"].set_checked(True)
+        stale = dict(quick._last_state)
+        stale["wifi_enabled"] = False
+        fresh = dict(stale)
+        fresh["wifi_enabled"] = True
+        quick._last_state = stale
+        quick._collect_state = lambda: dict(fresh)  # type: ignore[method-assign]
+
+        applied: list[dict] = []
+        original_apply = quick._apply_state
+
+        def record(name, state, snap):
+            applied.append(state)
+            original_apply(name, state, snap)
+
+        quick._apply_state = record  # type: ignore[method-assign]
+        try:
+            quick._backend_then_refresh("wifi-toggle", lambda: None)
+            quick._writer.drain()
+            end = time.monotonic() + 0.15
+            while time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(0.01)
+            # Only the fresh state was painted: no stale (pre-click) snapshot
+            # was ever applied over the user's choice.
+            self.assertEqual(len(applied), 1)
+            self.assertIs(applied[0]["wifi_enabled"], True)
+            self.assertTrue(quick._tiles["wifi"].body.isChecked())
+        finally:
+            quick._apply_state = original_apply  # type: ignore[method-assign]
+
+    def test_rapid_toggles_both_reach_the_daemon_in_order(self) -> None:
+        """Two quick clicks are two actions, not a latest-wins value."""
+        _panel, quick = self._quick()
+        applied: list[int] = []
+        quick._backend_then_refresh("wifi-toggle", lambda: applied.append(1))
+        quick._backend_then_refresh("wifi-toggle", lambda: applied.append(2))
+        quick._writer.drain()
+        self.assertEqual(applied, [1, 2])
 
 
 if __name__ == "__main__":

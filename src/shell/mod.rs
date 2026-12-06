@@ -204,7 +204,15 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
                     .is_some()
             })
         {
-            match self.space.elements().last().cloned() {
+            // The topmost ordinary window: the front of the stack is the
+            // panel, and focusing that would hand the keyboard to the bar.
+            let next = self
+                .space
+                .elements()
+                .rev()
+                .find(|element| !is_panel_window(element))
+                .cloned();
+            match next {
                 Some(window) => self.focus_window(&window),
                 None => {
                     if let Some(keyboard) = self.seat.get_keyboard() {
@@ -366,8 +374,15 @@ impl<BackendData: Backend> WlrLayerShellHandler for AnvilState<BackendData> {
         if held_keyboard {
             // The window at the front is the one the hand was last working in, and
             // focusing it also raises it, so this is the same door every other focus
-            // takes.
-            match self.space.elements().last().cloned() {
+            // takes. Skipping the panel: it sits at the front of the stack but the
+            // keyboard belongs to an ordinary window.
+            let next = self
+                .space
+                .elements()
+                .rev()
+                .find(|element| !is_panel_window(element))
+                .cloned();
+            match next {
                 Some(window) => self.focus_window(&window),
                 None => {
                     if let Some(keyboard) = self.seat.get_keyboard() {
@@ -630,8 +645,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if self.dragging_window.as_ref() == Some(window) {
             animation.set_snapshot_unavailable();
         }
-        window.decoration_state().animation =
-            Some(WindowAnimation::new(start, end, WINDOW_ANIMATION_DURATION));
+        window.decoration_state().animation = Some(animation);
     }
 
     /// Record where a window a drag is about to move belongs on the desktop.

@@ -177,18 +177,24 @@ def _battery_level() -> int | None:
 
 def _watch_hardware() -> None:
     while True:
-        process = subprocess.Popen(
-            [
-                "udevadm",
-                "monitor",
-                "--subsystem-match=usb",
-                "--property",
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
+        try:
+            process = subprocess.Popen(
+                [
+                    "udevadm",
+                    "monitor",
+                    "--subsystem-match=usb",
+                    "--property",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        except OSError:
+            # No udevadm on this machine: wait like the battery watch does
+            # rather than letting the thread die.
+            time.sleep(30)
+            continue
         try:
             action = ""
             devtype = ""

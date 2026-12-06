@@ -340,11 +340,9 @@ impl PanelIpc {
             }
         }
 
-        if fatal.is_some() {
-            self.drop_connection();
-            return Vec::new();
-        }
-
+        // A dying socket can still have whole frames buffered after it:
+        // parse those first, so a final "grab 0" is not lost with the
+        // connection, then drop what is left.
         let mut messages = Vec::new();
         loop {
             let Some(frame) = self.reader.next_frame() else {
@@ -363,6 +361,9 @@ impl PanelIpc {
                     Incoming::Ignored => {}
                 },
             }
+        }
+        if fatal.is_some() {
+            self.drop_connection();
         }
         messages
     }
@@ -395,7 +396,7 @@ impl PanelIpc {
                 self.conn = Some(stream);
                 self.reader.reset();
                 self.last_snapshot.clear();
-                self.out.clear();
+                self.out.reset();
                 // The panel is healthy: the respawn backoff resets, and the
                 // connect timeout stops watching for this child.
                 self.child_connected = true;
@@ -412,8 +413,9 @@ impl PanelIpc {
     fn drop_connection(&mut self) {
         self.conn = None;
         self.reader.reset();
-        // Whatever was queued was for a panel that is no longer listening.
-        self.out.clear();
+        // Whatever was queued was for a panel that is no longer listening,
+        // including a partly transmitted frame the dead socket already took.
+        self.out.reset();
         self.last_snapshot.clear();
         self.last_disconnect = Some(Instant::now());
     }
@@ -876,6 +878,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             forget(self, id);
             self.answer_preview_request(id, max_width, max_height, &mut rendered);
         }
+        // The queue only ever holds windows somebody asked for. A window that
+        // was previewed and then closed without a pending request never passes
+        // through the loop above, so sweep the cache itself: otherwise closed
+        // windows sit in it for the rest of the session.
+        let dead: Vec<u64> = self
+            .panel_cached_previews
+            .keys()
+            .copied()
+            .filter(|id| self.panel_window(*id).is_none())
+            .collect();
+        for id in dead {
+            self.panel_cached_previews.remove(&id);
+        }
 
         if let Some(ipc) = self.panel_ipc.as_mut() {
             ipc.flush();
@@ -1316,7 +1331,23 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         } else {
             let restore = self.panel_focus_restore.take();
             let target = restore.filter(|focus| focus.alive());
-            keyboard.set_focus(self, target, smithay::utils::SERIAL_COUNTER.next_serial());
+            // A window goes back through focus_window: focusing without it
+            // leaves the window holding the keyboard while sitting underneath
+            // another one. Anything else keeps the direct handoff.
+            match target {
+                Some(KeyboardFocusTarget::Window(window)) => {
+                    self.focus_window(&WindowElement(window));
+                }
+                target => {
+                    if let Some(keyboard) = self.seat.get_keyboard() {
+                        keyboard.set_focus(
+                            self,
+                            target,
+                            smithay::utils::SERIAL_COUNTER.next_serial(),
+                        );
+                    }
+                }
+            }
         }
     }
 

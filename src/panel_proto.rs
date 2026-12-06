@@ -463,6 +463,15 @@ impl FrameWriter {
         self.drop_queued(|_| true);
     }
 
+    /// Forget everything, including a partly transmitted frame, for a
+    /// connection that is being replaced. Bytes the old socket already took
+    /// can never be completed, so keeping the tail would hand the next reader
+    /// a length prefix with no body after it.
+    pub fn reset(&mut self) {
+        self.pending.clear();
+        self.queued = 0;
+    }
+
     /// Recompute the backlog from the frames that are actually still queued.
     ///
     /// Counting only what is *unsent* is what makes this number usable as a backpressure

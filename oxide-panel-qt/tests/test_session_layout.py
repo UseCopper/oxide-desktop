@@ -130,5 +130,75 @@ class SessionPlate(unittest.TestCase):
         dialog.hide()
 
 
+class SessionClosing(unittest.TestCase):
+    """The stuck-apps flow: nothing shows until quitting stalls."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _dialog(self, panel, clock=None):
+        from oxide_panel_qt.animation import Driver
+
+        return SessionDialog(panel, clock if clock is not None else Driver())
+
+    def test_begin_closing_stays_hidden_and_silent(self) -> None:
+        from types import SimpleNamespace
+
+        panel = Panel()
+        panel.windows = [SimpleNamespace(app_id="", id=7, title="Editor")]
+        dialog = self._dialog(panel)
+        dialog.begin_closing("logout")
+        self.app.processEvents()
+        self.assertEqual(dialog._state, "closing")
+        self.assertFalse(dialog.isVisible())
+        self.assertTrue(dialog._stuck.isActive())
+
+    def test_stuck_popup_lists_apps_without_logging_out_text(self) -> None:
+        from types import SimpleNamespace
+
+        panel = Panel()
+        panel.windows = [SimpleNamespace(app_id="", id=7, title="Editor")]
+        dialog = self._dialog(panel)
+        dialog.begin_closing("logout")
+        dialog._show_stuck()
+        self.app.processEvents()
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(dialog.confirm.isVisible())
+        self.assertEqual(dialog.confirm.text(), "Log out anyway")
+        self.assertTrue(dialog.question.isHidden())
+        self.assertNotIn("Logging out", dialog.question.text())
+        rows = dialog.apps_widget.findChildren(QWidget, "DialogAppRow")
+        self.assertEqual(len(rows), 1)
+        dialog.hide()
+
+    def test_stuck_does_nothing_once_resolved(self) -> None:
+        from types import SimpleNamespace
+
+        panel = Panel()
+        panel.windows = [SimpleNamespace(app_id="", id=7, title="Editor")]
+        dialog = self._dialog(panel)
+        dialog.begin_closing("logout")
+        dialog._state = "none"
+        dialog._show_stuck()
+        self.app.processEvents()
+        self.assertFalse(dialog.isVisible())
+
+    def test_cancel_reenables_the_quick_menu(self) -> None:
+        from types import SimpleNamespace
+
+        panel = Panel()
+        panel.windows = [SimpleNamespace(app_id="", id=7, title="Editor")]
+        confirmed: list[bool] = []
+        panel.quick = SimpleNamespace(
+            _set_confirming=lambda on: confirmed.append(on)
+        )
+        dialog = self._dialog(panel)
+        dialog.begin_closing("logout")
+        dialog._show_stuck()
+        dialog.cancel_session()
+        self.assertEqual(confirmed, [False])
+
+
 if __name__ == "__main__":
     unittest.main()

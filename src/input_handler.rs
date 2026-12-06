@@ -523,9 +523,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     if is_alt {
                         alt_released.set(true);
                     }
-                    let suppressed = suppressed_keys.contains(&keysym);
+                    // Match the raw symbol too: releasing the modifier first
+                    // changes what the key means (a Ctrl+C held key reads `C`
+                    // on the way down and `c` on the way up), and matching
+                    // only the modified form leaks the entry and forwards a
+                    // release that was meant to be swallowed.
+                    let raw_match = |k: &Keysym| {
+                        handle.raw_syms().iter().any(|sym| k.raw() == sym.raw())
+                    };
+                    let suppressed =
+                        suppressed_keys.contains(&keysym) || suppressed_keys.iter().any(raw_match);
                     if suppressed {
-                        suppressed_keys.retain(|k| *k != keysym);
+                        suppressed_keys.retain(|k| *k != keysym && !raw_match(k));
                         if is_super {
                             // The Super key, let go. If nothing else joined it
                             // while it was down, it was a tap, and a tap opens the

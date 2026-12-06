@@ -383,7 +383,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if let Some(data) = window.user_data().get::<OldGeometry>() {
             data.save(old_geo);
         }
-        self.animate_window(&elem, work_area.size, work_area.loc);
+        self.animate_window(
+            &elem,
+            super::xdg::undecorated_content_size(work_area.size, elem.is_ssd()),
+            work_area.loc,
+        );
     }
 
     pub fn unmaximize_request_x11(&mut self, window: &X11Surface) {
@@ -402,7 +406,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             if let Err(err) = window.configure(old_geo) {
                 tracing::warn!(?err, "Failed to restore X11 window geometry");
             }
-            self.animate_window(&elem, old_geo.size, old_geo.loc);
+            // configure() takes the decorated frame rect; the animation
+            // wants the content size, like the Wayland maximize path.
+            self.animate_window(
+                &elem,
+                super::xdg::undecorated_content_size(old_geo.size, elem.is_ssd()),
+                old_geo.loc,
+            );
         }
     }
 
@@ -538,7 +548,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     }
 
                     if let Some(size) = restore_size {
-                        self.animate_window(&element, size, initial_window_location);
+                        // OldGeometry stores the decorated frame rect; the
+                        // animation wants the content size.
+                        self.animate_window(
+                            &element,
+                            super::xdg::undecorated_content_size(size, element.is_ssd()),
+                            initial_window_location,
+                        );
                     }
 
                     let grab = TouchMoveSurfaceGrab {
@@ -617,7 +633,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
 
         if let Some(size) = restore_size {
-            self.animate_window(&element, size, initial_window_location);
+            // OldGeometry stores the decorated frame rect; the animation
+            // wants the content size.
+            self.animate_window(
+                &element,
+                super::xdg::undecorated_content_size(size, element.is_ssd()),
+                initial_window_location,
+            );
         }
 
         let grab = PointerMoveSurfaceGrab {
