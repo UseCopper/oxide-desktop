@@ -93,12 +93,11 @@ QWidget#PanelWindow {{
 QWidget#Bar {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {BAR_PANEL_ALPHA});
 }}
-/* The right-hand cluster: one plate; the status glyphs and the clock are two
-   separate elements inside it, divided by a hairline. */
+/* The right-hand side is not a plate: the status glyphs and the clock sit
+   directly on the bar, divided by hairlines. */
 QWidget#StatusCluster {{
-    background-color: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 0;
+    background: transparent;
+    border: none;
 }}
 QWidget#QuickButton {{
     background: transparent;
@@ -123,7 +122,7 @@ QFrame#StatusDivider {{
     background-color: rgba(255, 255, 255, 0.12);
     border: none;
 }}
-/* The tray sits just left of the status cluster. Its icons are plain widgets;
+/* The tray sits just left of the status glyphs. Its icons are plain widgets;
    dragging them reorders the row, and the chevron opens the hidden icons. */
 QWidget#TrayRow {{
     background: transparent;
@@ -137,13 +136,13 @@ QWidget#TrayGlyph:hover {{
     background-color: rgba(255, 255, 255, 0.06);
 }}
 QPushButton#TrayArrow {{
-    background-color: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: transparent;
+    border: none;
     border-radius: 0;
     padding: 0;
 }}
 QPushButton#TrayArrow:hover {{
-    border-color: rgba(255, 255, 255, 0.16);
+    background-color: rgba(255, 255, 255, 0.06);
 }}
 QFrame#TrayOverflow {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {DIALOG_PANEL_ALPHA});

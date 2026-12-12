@@ -344,20 +344,28 @@ class StatusGlyphs(QWidget):
 
 
 class StatusCluster(QWidget):
-    """One connected plate: status glyphs, a hairline, then the clock."""
+    """The right edge: a hairline, the status glyphs, a hairline, the clock.
+
+    Not a plate of its own: these sit directly on the bar, divided by
+    hairlines, so the bar reads as one strip rather than a widget inside a
+    widget.
+    """
 
     def __init__(self, panel, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("StatusCluster")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        self.leading = QFrame(self)
+        self.leading.setObjectName("StatusDivider")
+        self.leading.setFixedWidth(1)
         self.glyphs = StatusGlyphs(panel, self)
         divider = QFrame(self)
         divider.setObjectName("StatusDivider")
         divider.setFixedWidth(1)
         self.clock = ClockButton(self)
+        layout.addWidget(self.leading)
         layout.addWidget(self.glyphs)
         layout.addWidget(divider)
         layout.addWidget(self.clock)
@@ -385,6 +393,12 @@ class ClockButton(QPushButton):
         self.time_label.setObjectName("ClockTime")
         self.time_label.setAlignment(
             Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
+        )
+        # The label covers most of the button; without this the button loses
+        # its hover state whenever the pointer is over the text, so the hover
+        # fill looked like it only covered the edges.
+        self.time_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
         layout.addWidget(self.time_label)
         self.configure(False, False)
@@ -439,12 +453,11 @@ class Bar(QWidget):
             has_battery = False
         self._battery_present = has_battery
         self._wifi_icon = "wifi-off.svg"
+        self._volume_icon = "volume.svg"
         self._status = StatusCluster(self.panel, self)
         self.tray = TrayRow(self.panel, self)
         self._quick_button = self._status.glyphs
-        self._quick_button.set_pixmap(
-            images.status_pixmap(STATUS_ICON_SIZE, has_battery, self._wifi_icon)
-        )
+        self._refresh_status_icon()
         self._clock = self._status.clock
         self._clock.setToolTip("Calendar")
         if hasattr(self.panel, "open_calendar"):
@@ -490,14 +503,29 @@ class Bar(QWidget):
 
     # -------------------------------------------------------------- helpers
 
+    def _refresh_status_icon(self) -> None:
+        self._quick_button.set_pixmap(
+            images.status_pixmap(
+                STATUS_ICON_SIZE,
+                self._battery_present,
+                self._wifi_icon,
+                self._volume_icon,
+            )
+        )
+
     def set_wifi_icon(self, name: str) -> None:
         """Follow the radio: full, weaker, or crossed out when disconnected."""
         if name == self._wifi_icon:
             return
         self._wifi_icon = name
-        self._quick_button.set_pixmap(
-            images.status_pixmap(STATUS_ICON_SIZE, self._battery_present, name)
-        )
+        self._refresh_status_icon()
+
+    def set_volume_icon(self, name: str) -> None:
+        """Follow the sound server: silent, quiet, or louder."""
+        if name == self._volume_icon:
+            return
+        self._volume_icon = name
+        self._refresh_status_icon()
 
     def set_tray_items(self, trays: list) -> None:
         """The compositor's tray list arrived; rebuild the row."""
@@ -531,21 +559,22 @@ class Bar(QWidget):
         self._place_right()
 
     def _place_right(self) -> None:
-        # The cluster is one plate; its children keep their own widths but are
-        # positioned by its layout, so only the plate needs moving.
-        width = self._quick_button.width() + 1 + self._clock.width()
+        # Glyphs and clock sit directly on the bar, divided by hairlines (one
+        # on each side of the status glyphs), so only this strip needs moving.
+        width = 1 + self._quick_button.width() + 1 + self._clock.width()
         x = self.width() - BAR_PADDING - width
         self._status.setGeometry(x, 0, width, self.height())
         tray_width = sum(glyph.width() for glyph in self.tray.glyphs)
         if not self.tray.arrow.isHidden():
             tray_width += self.tray.arrow.width()
-        tray_height = min(TRAY_SIZE + 8, self.height())
+        tray_height = min(TRAY_SIZE + 4, self.height())
+        gap = 4
         self.tray.setGeometry(
-            x - 8 - tray_width, (self.height() - tray_height) // 2,
+            x - gap - tray_width, (self.height() - tray_height) // 2,
             tray_width, tray_height,
         )
         self._clock_width = self._clock.width()
-        self._right_width = width + 8 + tray_width
+        self._right_width = width + gap + tray_width
         self._send_dock_positions()
 
     # ---------------------------------------------------------------- sync

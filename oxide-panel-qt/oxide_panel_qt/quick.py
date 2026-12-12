@@ -131,6 +131,17 @@ def _wifi_icon(enabled: bool, active: str, strength: int) -> str:
     return "wifi-1.svg"
 
 
+def _volume_icon(muted: bool, percent: int) -> str:
+    """The glyph for the output's level, used on the bar."""
+    if muted or percent <= 0:
+        return "volume-off.svg"
+    if percent < 34:
+        return "volume-1.svg"
+    if percent < 67:
+        return "volume-2.svg"
+    return "volume.svg"
+
+
 def _pref(key: str, default: str = "") -> str:
     path = config.config_dir() / "quick.conf"
     try:
@@ -233,7 +244,7 @@ class QuickTile(QFrame):
         self._press_dy = 0
         self._press_base = QPoint()
         body_line = QHBoxLayout(self.body)
-        body_line.setContentsMargins(12, 1, 10, 1)
+        body_line.setContentsMargins(12, 1, 12, 1)
         body_line.setSpacing(10)
 
         icon = QLabel(self.body)
@@ -440,6 +451,8 @@ class QuickSettings(ShieldedSurface):
         # Last known default devices, refreshed with every snapshot. Slider
         # drags write through these names without paying for a snapshot.
         self._live_target: dict[str, str | None] = {}
+        # The volume slider rows' icons, kept so they can follow the level.
+        self._volume_icons: list = []
         self._build()
         # The first open must show real values, not the sliders' construction
         # defaults. Warm the cache while the menu is still hidden; opening
@@ -592,9 +605,12 @@ class QuickSettings(ShieldedSurface):
         main_line = QHBoxLayout(main)
         # Room for the thumb at the row's right edge; with an arrow the gap
         # to the arrow does it, without one the margin does.
-        main_line.setContentsMargins(12, 1, 10 if page is not None else 12, 1)
+        main_line.setContentsMargins(12, 1, 12, 1)
         main_line.setSpacing(10)
-        main_line.addWidget(_icon(icon_name, 20))
+        icon = _icon(icon_name, 20)
+        if icon_name == "volume.svg":
+            self._volume_icons.append(icon)
+        main_line.addWidget(icon)
         main_line.addWidget(slider, 1)
         line.addWidget(main, 1)
 
@@ -1214,6 +1230,27 @@ class QuickSettings(ShieldedSurface):
                 ),
                 0,
             ) if snapshot is not None else 0
+            muted = (
+                next(
+                    (
+                        device.muted
+                        for device in snapshot.outputs
+                        if device.name == output
+                    ),
+                    False,
+                )
+                if snapshot is not None
+                else False
+            )
+            # The bar's volume glyph follows the real level, like Wi-Fi.
+            icon_name = (
+                _volume_icon(muted, percent) if snapshot is not None else "volume.svg"
+            )
+            for label in self._volume_icons:
+                label.setPixmap(images.asset_pixmap(icon_name, 20))
+            status_bar = getattr(self.panel, "bar", None)
+            if status_bar is not None and hasattr(status_bar, "set_volume_icon"):
+                status_bar.set_volume_icon(icon_name)
             # A cached snapshot predates the user's last volume change. Never
             # paint it over the sliders or the chosen device: only a fresh read
             # is allowed to move them. This is what made full volume jump back

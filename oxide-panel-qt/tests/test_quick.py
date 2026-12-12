@@ -305,7 +305,16 @@ class QuickIcons(unittest.TestCase):
         spaced = images.status_pixmap(16, True)
         self.assertGreater(spaced.width(), 16 * 3)
         no_battery = images.status_pixmap(16, False)
-        self.assertEqual(no_battery.width(), 16 * 2 + 2)
+        self.assertEqual(no_battery.width(), 16 * 2 + 3)
+
+    def test_volume_icon_follows_the_level(self) -> None:
+        from oxide_panel_qt.quick import _volume_icon
+
+        self.assertEqual(_volume_icon(True, 80), "volume-off.svg")
+        self.assertEqual(_volume_icon(False, 0), "volume-off.svg")
+        self.assertEqual(_volume_icon(False, 10), "volume-1.svg")
+        self.assertEqual(_volume_icon(False, 50), "volume-2.svg")
+        self.assertEqual(_volume_icon(False, 90), "volume.svg")
 
 
 class QuickDropdowns(unittest.TestCase):
@@ -342,6 +351,19 @@ class QuickSession(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyleSheet(theme.stylesheet(theme.Accent(230, 97, 0)))
+
+    def setUp(self) -> None:
+        from unittest import mock
+
+        from oxide_settings import sound as sound_module
+
+        # These tests move the real volume sliders, and those sliders are
+        # wired to the actual sound server. Never let a test change the
+        # person's volume or default device.
+        for name in ("set_volume", "set_mute", "set_default"):
+            patcher = mock.patch.object(sound_module, name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def _settle(self) -> None:
         end = time.monotonic() + 0.4
@@ -746,6 +768,7 @@ class QuickSession(unittest.TestCase):
                 self.name = name
                 self.description = name
                 self.volume = volume
+                self.muted = False
 
         class FakeSnapshot:
             outputs = [FakeDevice("out", 30)]
@@ -801,6 +824,7 @@ class QuickSession(unittest.TestCase):
                 self.name = name
                 self.description = name
                 self.volume = volume
+                self.muted = False
 
         class FakeSnapshot:
             outputs = [
@@ -877,6 +901,7 @@ class QuickSession(unittest.TestCase):
                 self.name = name
                 self.description = name
                 self.volume = volume
+                self.muted = False
 
         class FakeSnapshot:
             outputs = [FakeDevice("out", 30)]
@@ -1060,6 +1085,7 @@ class QuickSession(unittest.TestCase):
                 self.name = name
                 self.description = name
                 self.volume = volume
+                self.muted = False
 
         class FakeSnapshot:
             outputs = [FakeDevice("out", 30)]
@@ -1070,8 +1096,12 @@ class QuickSession(unittest.TestCase):
         original = sound_module.snapshot
         sound_module.snapshot = FakeSnapshot  # type: ignore[method-assign]
         try:
+            # Move the thumb without going through the write path: this test
+            # is about the refresh, not about the sound server.
+            quick.volume.blockSignals(True)
             quick.volume.setSliderDown(True)
             quick.volume.setValue(80)
+            quick.volume.blockSignals(False)
             quick._refresh_page("main")
             self._settle()
             self.assertEqual(quick.volume.value(), 80)

@@ -52,7 +52,7 @@ class TrayGlyph(QWidget):
         self.setObjectName("TrayGlyph")
         self.item = item
         self.row = row
-        self.setFixedSize(TRAY_SIZE + 8, TRAY_SIZE + 8)
+        self.setFixedSize(TRAY_SIZE + 4, TRAY_SIZE + 4)
         self.setToolTip(item.title or item.id)
         self.setPixmap(tray_pixmap(item.icon))
         self._press: QPoint | None = None
