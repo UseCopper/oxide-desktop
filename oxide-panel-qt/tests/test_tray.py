@@ -91,6 +91,27 @@ class TrayOrder(unittest.TestCase):
         self.assertIn("one", self.panel.layout_conf.tray_hidden)
         self.assertEqual([glyph.item.id for glyph in row.glyphs], ["two"])
 
+    def test_a_drop_is_placed_among_all_items_not_just_the_visible_ones(self) -> None:
+        row = TrayRow(self.panel, self.panel)
+        row.set_items(
+            [
+                TrayItem("one", "", "One"),
+                TrayItem("two", "", "Two"),
+                TrayItem("three", "", "Three"),
+            ]
+        )
+        self.panel.layout_conf.set_tray_hidden({"two"})
+        row.rebuild()
+        # Geometry is set by hand: the layout's placement is not what this
+        # tests, only the mapping from a visible glyph back to the full order.
+        first, second = row.glyphs
+        first.setGeometry(0, 0, 34, 34)
+        second.setGeometry(34, 0, 34, 34)
+        order = ["one", "two", "three"]
+        self.assertEqual(row._drop_index(10, order), 0)
+        self.assertEqual(row._drop_index(40, order), 2)
+        self.assertEqual(row._drop_index(66, order), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

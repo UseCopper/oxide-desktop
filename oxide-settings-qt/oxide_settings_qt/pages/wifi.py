@@ -26,15 +26,21 @@ def security_label(security: str) -> str:
     return SECURITY_LABELS.get(security, security.title())
 
 
-def wifi_icon_name(enabled: bool, strength: int = 0) -> str:
-    """One icon for the radio, whether connected or not."""
-    if not enabled or strength <= 0:
+def wifi_icon_name(enabled: bool, strength: int = 0, active: bool = False) -> str:
+    """One icon for the radio, whether connected or not.
+
+    A connected network can report zero strength and still be connected, so
+    ``active`` wins over the signal number.
+    """
+    if not enabled:
         return "wifi-off"
     if strength >= 67:
         return "wifi"
     if strength >= 34:
         return "wifi-2"
-    return "wifi-1"
+    if strength > 0 or active:
+        return "wifi-1"
+    return "wifi-off"
 
 
 class WifiPage(Page):
@@ -123,7 +129,13 @@ class WifiPage(Page):
             self.airplane.set_active(airplane)
         self.wifi.set_active(enabled)
         connected = next((found for found in networks if found.active), None)
-        self.wifi.set_icon(wifi_icon_name(enabled, connected.strength if connected else 0))
+        self.wifi.set_icon(
+            wifi_icon_name(
+                enabled,
+                connected.strength if connected else 0,
+                connected is not None,
+            )
+        )
         if not enabled:
             subtitle = "Off"
         elif connected:
@@ -144,7 +156,7 @@ class WifiPage(Page):
                 f"{security_label(found.security)}",
                 "wifi",
             )
-            row.set_icon(wifi_icon_name(enabled, found.strength))
+            row.set_icon(wifi_icon_name(enabled, found.strength, found.active))
             row.add_suffix(widgets.SignalMeter(found.strength))
             if found.active:
                 row.add_suffix(widgets.Badge("Connected", "accent"))

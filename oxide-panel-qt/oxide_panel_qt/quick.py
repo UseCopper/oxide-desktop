@@ -1515,6 +1515,10 @@ class QuickSettings(ShieldedSurface):
         """
         self.close_surface()
 
+    def session_stayed(self) -> None:
+        """A refused shutdown: restore the answers the confirm click grayed."""
+        self._set_confirming(False)
+
 
 def _battery():
     from oxide_settings import power

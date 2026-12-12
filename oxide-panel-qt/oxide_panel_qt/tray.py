@@ -59,6 +59,7 @@ class TrayGlyph(QWidget):
 
     def setPixmap(self, pixmap: QPixmap) -> None:
         self._pixmap = pixmap
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().paintEvent(event)
@@ -189,6 +190,8 @@ class TrayRow(QWidget):
         self.arrow.setFixedSize(TRAY_SIZE, TRAY_SIZE)
         self.arrow.setToolTip("Show hidden tray icons")
         self.arrow.clicked.connect(self._toggle_overflow)
+        # The arrow is the last slot; glyphs are inserted before it.
+        layout.addWidget(self.arrow)
         self._overflow: TrayOverflow | None = None
 
     @property
@@ -248,13 +251,24 @@ class TrayRow(QWidget):
         self.rebuild()
         self.overflow.close_surface()
 
-    def _drop_target(self, x: float) -> int | None:
-        for index, glyph in enumerate(self.glyphs):
-            left = glyph.geometry().left()
-            right = glyph.geometry().right()
-            if left <= x <= right:
-                return index
-        return None
+    def _drop_index(self, x: float, order: list[str]) -> int:
+        """Where in ``order`` an icon dropped at ``x`` belongs.
+
+        ``order`` holds every item, hidden ones included, while only visible
+        ones have a glyph, so a glyph is mapped back to its item instead of
+        using its position in the row.
+        """
+        index = 0
+        for glyph in self.glyphs:
+            identifier = glyph.item.id
+            if identifier not in order:
+                continue  # the icon being dragged: it left the order already
+            position = order.index(identifier)
+            geometry = glyph.geometry()
+            if x <= geometry.center().x():
+                return position
+            index = position + 1
+        return index
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt API
         if event.mimeData().hasText():
@@ -277,10 +291,7 @@ class TrayRow(QWidget):
             order = [item.id for item in self.items]
             if identifier in order:
                 order.remove(identifier)
-            index = self._drop_target(x)
-            if index is None:
-                index = len(order)
-            order.insert(index, identifier)
+            order.insert(self._drop_index(x, order), identifier)
             self.panel.layout_conf.set_tray_order(order)
         self.panel.layout_conf.set_tray_hidden(hidden)
         self.rebuild()

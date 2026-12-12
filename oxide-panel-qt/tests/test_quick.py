@@ -652,6 +652,16 @@ class QuickSession(unittest.TestCase):
         self.assertTrue(quick.isVisible())
         self.assertEqual(quick._current, "session")
 
+    def test_a_refused_shutdown_restores_the_answers(self) -> None:
+        _panel, quick = self._quick()
+        quick._ask_confirm("logout")
+        self._settle()
+        quick._confirm_action()
+        self.assertFalse(quick.confirm_button.isEnabled())
+        quick.session_stayed()
+        self.assertTrue(quick.confirm_cancel.isEnabled())
+        self.assertTrue(quick.confirm_button.isEnabled())
+
     def test_reopen_regrays_while_closing_runs(self) -> None:
         from types import SimpleNamespace
 

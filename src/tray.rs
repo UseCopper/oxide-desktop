@@ -108,6 +108,24 @@ fn item_id(service: &str) -> String {
         .collect()
 }
 
+/// A short id that is stable for an item and unique among the current ones.
+///
+/// Sanitizing can fold two different bus names onto one id (`:1.5` and a
+/// well-known `1.5`), so a collision gets a numeric suffix instead of the
+/// second item silently replacing the first.
+fn unique_id(list: &[TrayItem], base: &str) -> String {
+    if !list.iter().any(|known| known.id == base) {
+        return base.to_string();
+    }
+    for suffix in 2u32.. {
+        let candidate = format!("{base}-{suffix}");
+        if !list.iter().any(|known| known.id == candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("an unused suffix always exists")
+}
+
 fn read_item(connection: &gio::DBusConnection, service: &str, path: &str) -> Option<TrayItem> {
     let reply = connection
         .call_sync(
@@ -185,12 +203,13 @@ fn register(connection: gio::DBusConnection) -> Option<gio::SignalSubscription> 
                         (argument, ITEM_PATH.to_string())
                     };
                     if !service.is_empty() {
-                        if let Some(item) = read_item(&connection, &service, &path) {
+                        if let Some(mut item) = read_item(&connection, &service, &path) {
                             if let Ok(mut list) = items().lock() {
                                 if !list
                                     .iter()
                                     .any(|known| known.service == service && known.path == path)
                                 {
+                                    item.id = unique_id(&list, &item.id);
                                     list.push(item);
                                 }
                             }
@@ -299,5 +318,30 @@ pub fn start() {
     if let Err(err) = spawned {
         STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
         tracing::warn!(%err, "tray: could not start the watcher");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str) -> TrayItem {
+        TrayItem {
+            id: id.to_string(),
+            service: String::new(),
+            path: String::new(),
+            icon: String::new(),
+            title: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_colliding_id_gets_a_suffix_instead_of_replacing_the_first() {
+        assert_eq!(unique_id(&[], "1.5"), "1.5");
+        let list = vec![item("1.5")];
+        assert_eq!(unique_id(&list, "1.5"), "1.5-2");
+        let list = vec![item("1.5"), item("1.5-2")];
+        assert_eq!(unique_id(&list, "1.5"), "1.5-3");
+        assert_eq!(unique_id(&list, "other"), "other");
     }
 }

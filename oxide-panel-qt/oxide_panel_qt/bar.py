@@ -289,8 +289,12 @@ class TabularTimeLabel(QLabel):
         x = (self.width() - sum(widths)) / 2
         painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
         for character, width in zip(text, widths):
+            # A float rect, not truncated ints: the centred start is often a
+            # half pixel, and truncating it shifted the whole string left.
             painter.drawText(
-                int(x), 0, width, self.height(), Qt.AlignmentFlag.AlignCenter, character
+                QRectF(x, 0, width, self.height()),
+                Qt.AlignmentFlag.AlignCenter,
+                character,
             )
             x += width
         painter.end()
@@ -330,6 +334,9 @@ class StatusGlyphs(QWidget):
         painter.end()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() != Qt.MouseButton.LeftButton:
+            event.accept()
+            return
         opener = getattr(self.panel, "open_quick_settings", None)
         if opener is not None:
             opener()
@@ -389,7 +396,10 @@ class ClockButton(QPushButton):
         template = ("88:88:88" if show_seconds else "88:88")
         if not use_24h:
             template += " AP"
-        time_width = QFontMetrics(self.font()).horizontalAdvance(template) + 4
+        # Measure with the label's font, not the button's: the stylesheet can
+        # give them different weights, and it is the label that paints.
+        self.time_label.ensurePolished()
+        time_width = QFontMetrics(self.time_label.font()).horizontalAdvance(template) + 4
         self.time_label.setFixedWidth(time_width)
         self.setFixedWidth(time_width + 16)
 
@@ -526,9 +536,9 @@ class Bar(QWidget):
         width = self._quick_button.width() + 1 + self._clock.width()
         x = self.width() - BAR_PADDING - width
         self._status.setGeometry(x, 0, width, self.height())
-        tray_width = (
-            sum(glyph.width() for glyph in self.tray.glyphs) + self.tray.arrow.width()
-        )
+        tray_width = sum(glyph.width() for glyph in self.tray.glyphs)
+        if not self.tray.arrow.isHidden():
+            tray_width += self.tray.arrow.width()
         tray_height = min(TRAY_SIZE + 8, self.height())
         self.tray.setGeometry(
             x - 8 - tray_width, (self.height() - tray_height) // 2,

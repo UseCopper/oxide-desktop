@@ -533,6 +533,9 @@ class PanelWindow(QWidget):
             self.session.close_for_session_end()
         elif kind == "staying":
             self.bar.cancel_outro()
+            # The confirm click grayed the quick menu's answers; the shutdown
+            # did not happen, so they must be usable again.
+            self.quick.session_stayed()
         elif kind == "tray":
             self.bar.set_tray_items(list(event.trays))
 
