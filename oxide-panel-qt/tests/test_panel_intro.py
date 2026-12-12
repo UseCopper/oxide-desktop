@@ -225,12 +225,19 @@ class Intro(unittest.TestCase):
         bar, _driver = self.bar("top")
         bar.resize(1280, 40)
         bar._tick_clock()
+        # The strip is flush with the right edge; only the left side keeps the
+        # bar's padding.
         self.assertEqual(
-            bar._status.geometry().x() + bar._status.geometry().width(), 1280 - 10
+            bar._status.geometry().x() + bar._status.geometry().width(), 1280
         )
         self.assertGreater(bar._status.width(), 0)
-        self.assertLessEqual(bar._status.width(), 1280 - 2 * 10)
+        self.assertLessEqual(bar._status.width(), 1280)
         self.assertGreaterEqual(bar._right_width, bar._status.width())
+        # The hover fill must reach the bar's top and bottom edges, not sit in
+        # a 30px button centred in a 40px bar.
+        bar._status.layout().activate()
+        self.assertEqual(bar._clock.height(), bar.height())
+        self.assertEqual(bar._quick_button.height(), bar.height())
         self.assertGreater(bar.tray.width(), 0)
         self.assertIsInstance(bar._quick_button, QWidget)
         self.assertIsNot(bar._quick_button, bar._clock)

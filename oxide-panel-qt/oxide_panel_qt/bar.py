@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -313,6 +314,9 @@ class StatusGlyphs(QWidget):
         self.panel = panel
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
         self.setToolTip("Quick settings")
         self._pixmap = QPixmap()
 
@@ -383,6 +387,12 @@ class ClockButton(QPushButton):
         self.setObjectName("ClockButton")
         self.setFlat(True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        # A QPushButton is Fixed vertically by default, so in the bar's row it
+        # would sit at its 30px hint with empty strips above and below and the
+        # hover fill would not reach the bar's edges.
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
         self.use_24h = False
         self.show_seconds = False
 
@@ -562,7 +572,7 @@ class Bar(QWidget):
         # Glyphs and clock sit directly on the bar, divided by hairlines (one
         # on each side of the status glyphs), so only this strip needs moving.
         width = 1 + self._quick_button.width() + 1 + self._clock.width()
-        x = self.width() - BAR_PADDING - width
+        x = self.width() - width
         self._status.setGeometry(x, 0, width, self.height())
         tray_width = sum(glyph.width() for glyph in self.tray.glyphs)
         if not self.tray.arrow.isHidden():
@@ -822,7 +832,7 @@ class Bar(QWidget):
     def _positions(self) -> dict[str, QPoint]:
         positions: dict[str, QPoint] = {}
         x = BAR_PADDING + self._launcher.width() + 8 + TASK_MARGIN
-        available = self.width() - BAR_PADDING
+        available = self.width()
         for key in self._order:
             if x + SQUARE_SIZE > available - self._right_width - 8:
                 break
