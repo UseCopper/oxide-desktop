@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import images, theme
+from . import images
 from .protocol import TrayItem
 from .surfaces import ShieldedSurface
 
@@ -72,13 +72,13 @@ class TrayGlyph(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
         if event.button() == Qt.MouseButton.LeftButton:
-            self._press = QPoint(event.position().x(), event.position().y())
+            self._press = event.position().toPoint()
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API
         if self._press is None:
             return
-        distance = (QPoint(event.position().x(), event.position().y()) - self._press).manhattanLength()
+        distance = (event.position().toPoint() - self._press).manhattanLength()
         if distance < DRAG_THRESHOLD:
             return
         self._press = None
@@ -157,7 +157,6 @@ class TrayOverflow(ShieldedSurface):
             y = bar.top() - self.plate.height() - MENU_GAP
         else:
             y = bar.bottom() + 1 + MENU_GAP
-        self.plate.resize(self.plate.sizeHint())
         self.place(QPoint(x, y))
         super().open_at()
 
@@ -237,6 +236,8 @@ class TrayRow(QWidget):
             item for item in self.items
             if item.id in getattr(self.panel.layout_conf, "tray_hidden", set())
         ]
+        if not hidden:
+            return
         self.overflow.on_unhide = self.unhide
         self.overflow.open_for(self.arrow, hidden)
 

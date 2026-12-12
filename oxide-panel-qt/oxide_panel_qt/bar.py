@@ -315,6 +315,7 @@ class StatusGlyphs(QWidget):
     def set_pixmap(self, pixmap: QPixmap) -> None:
         self._pixmap = pixmap
         self.setFixedWidth(pixmap.width() + 16)
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().paintEvent(event)
@@ -466,6 +467,7 @@ class Bar(QWidget):
         self._start_offset = 0
         self._intro_active = False
         self._intro_serial = 0
+        self._sent_dock: str | None = None
         self._first_population = True
         self.setProperty("position", panel.panel_position)
         self._clock_width = 0
@@ -789,11 +791,16 @@ class Bar(QWidget):
             x += SQUARE_SIZE + TASK_GAP
         return positions
 
+    def reset_dock_positions(self) -> None:
+        """Forget the last sent dock map after a reconnect; send it again."""
+        self._sent_dock = None
+
     def _send_dock_positions(self) -> None:
         """Tell the compositor where each app's square is.
 
         Minimize aims at this point instead of the middle of the bar, so a
-        window shrinks towards its own icon like it does on macOS.
+        window shrinks towards its own icon like it does on macOS. Called from
+        the once-a-second clock tick, so an unchanged row is not re-sent.
         """
         channel = getattr(self.panel, "channel", None)
         if channel is None:
@@ -814,7 +821,11 @@ class Bar(QWidget):
                     str(position.y() + SQUARE_SIZE // 2),
                 )
             )
-        channel.send(f"dock\t{len(fields) // 3}\t" + "\t".join(fields))
+        frame = "\t".join(["dock", str(len(fields) // 3), *fields])
+        if frame == self._sent_dock:
+            return
+        self._sent_dock = frame
+        channel.send(frame)
 
     def _relayout(self, animate: bool = False) -> None:
         bar_height = self.height()

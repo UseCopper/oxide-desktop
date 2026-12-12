@@ -471,6 +471,9 @@ class PanelWindow(QWidget):
         )
         # The bar is the strip the desktop's windows must not use.
         self.channel.send(f"reserve\t{self.bar.height()}")
+        # The dock map lives in the compositor, so it went with the socket:
+        # let the next tick send it again even if nothing moved.
+        self.bar.reset_dock_positions()
         # The compositor forgot everything while we were gone, including any
         # keyboard grab; re-assert whatever the open surfaces want.
         self._update_grab()

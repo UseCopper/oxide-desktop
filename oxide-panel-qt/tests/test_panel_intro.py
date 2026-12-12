@@ -182,6 +182,17 @@ class Intro(unittest.TestCase):
         self.assertEqual(fields[0], "dock")
         self.assertEqual(int(fields[1]), 2)
         self.assertEqual((fields[2], fields[5]), ("firefox", "code"))
+        # The clock tick calls this every second: an unchanged row is not
+        # re-sent, and a reconnect asks for it again.
+        bar._send_dock_positions()
+        self.assertEqual(len(panel.sent), 1)
+        bar._order.append("third")
+        bar._squares["third"] = Square(bar, "third", bar)
+        bar._send_dock_positions()
+        self.assertEqual(len(panel.sent), 2)
+        bar.reset_dock_positions()
+        bar._send_dock_positions()
+        self.assertEqual(len(panel.sent), 3)
 
     def test_the_clock_slot_never_changes_width_with_the_time(self) -> None:
         bar, _driver = self.bar("top")

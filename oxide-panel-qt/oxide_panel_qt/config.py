@@ -18,6 +18,11 @@ from pathlib import Path
 
 PANEL_HEIGHT = 40
 
+# Last parse of each settings file, keyed by path: (mtime_ns, size) plus the
+# values. `read_values` is called on a timer by the clock, so it must not hit
+# the disk when nothing has changed.
+_values_cache: dict[Path, tuple[tuple[int, int] | None, dict[str, str]]] = {}
+
 # The same accent the compositor falls back to when the desktop has none.
 DEFAULT_ACCENT = "#d8d8d8"
 
@@ -37,11 +42,23 @@ def panel_conf_path() -> Path:
 
 
 def read_values(path: Path) -> dict[str, str]:
-    """A settings file as key/value pairs; broken lines are skipped."""
+    """A settings file as key/value pairs; broken lines are skipped.
+
+    The parse is cached until the file changes on disk: the clock checks its
+    format every second, and that must not mean a read every second.
+    """
+    try:
+        stat = path.stat()
+        stamp: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        stamp = None
+    cached = _values_cache.get(path)
+    if cached is not None and cached[0] == stamp:
+        return dict(cached[1])
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return {}
+        text = ""
     values: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
@@ -50,7 +67,8 @@ def read_values(path: Path) -> dict[str, str]:
         key, separator, value = line.partition("=")
         if separator:
             values[key.strip()] = value.strip()
-    return values
+    _values_cache[path] = (stamp, values)
+    return dict(values)
 
 
 def panel_position() -> str:

@@ -50,9 +50,8 @@ const MAX_DOCK_APPS: usize = 256;
 /// How long the apps are given to close before the ones that will not are
 /// named.
 ///
-/// Long enough for an app to save what it is holding and close itself, short
-/// enough that the person who asked to log out is not left watching a menu
-/// that has not said anything yet.
+/// Short on purpose: the person has already confirmed the logout, so this is
+/// only long enough to let a well-behaved app answer, not a budget for saving.
 const SESSION_CLOSE_GRACE: Duration = Duration::from_millis(250);
 
 /// Once every app is gone, give their close animations this long to finish
@@ -574,7 +573,7 @@ fn parse_dock(fields: &[String]) -> Option<Vec<(String, f64, f64)>> {
     let mut items = Vec::with_capacity(count);
     for index in 0..count {
         let base = 2 + index * 3;
-        let id = panel_proto::truncate(&fields[base]).to_string();
+        let id = panel_proto::sanitize(&panel_proto::truncate(&fields[base]));
         let x: f64 = fields[base + 1].parse().ok()?;
         let y: f64 = fields[base + 2].parse().ok()?;
         if id.is_empty() || !x.is_finite() || !y.is_finite() {
@@ -723,12 +722,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let items = crate::tray::snapshot();
         let mut message = format!("tray\t{}", items.len());
         for item in items {
+            // Titles and icon paths come from tray clients, so they are
+            // untrusted: a tab or newline in one would shift every later field.
             message.push('\t');
-            message.push_str(panel_proto::truncate(&item.id));
+            message.push_str(&panel_proto::sanitize(&panel_proto::truncate(&item.id)));
             message.push('\t');
-            message.push_str(panel_proto::truncate(&item.icon));
+            message.push_str(&panel_proto::sanitize(&panel_proto::truncate(&item.icon)));
             message.push('\t');
-            message.push_str(panel_proto::truncate(&item.title));
+            message.push_str(&panel_proto::sanitize(&panel_proto::truncate(&item.title)));
         }
         if let Some(ipc) = self.panel_ipc.as_mut() {
             ipc.send_message(&message);

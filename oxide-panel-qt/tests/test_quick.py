@@ -923,7 +923,7 @@ class QuickSession(unittest.TestCase):
         cached = quick._last_state
         painted: list[dict] = []
         original_apply = quick._apply_state
-        quick._apply_state = lambda name, state, snap: painted.append(  # type: ignore[method-assign]
+        quick._apply_state = lambda name, state, snap, cached=False: painted.append(  # type: ignore[method-assign]
             state
         )
         try:
@@ -1004,9 +1004,9 @@ class QuickSession(unittest.TestCase):
         applied: list[bool] = []
         original_apply = quick._apply_state
 
-        def record(name, state, snap):
+        def record(name, state, snap, cached=False):
             applied.append(state["wifi_enabled"])
-            original_apply(name, state, snap)
+            original_apply(name, state, snap, cached)
 
         quick._apply_state = record  # type: ignore[method-assign]
         try:

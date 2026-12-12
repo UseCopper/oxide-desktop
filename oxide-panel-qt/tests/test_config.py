@@ -72,6 +72,34 @@ class Layout(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
+    def test_an_unchanged_settings_file_is_not_read_again(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.conf"
+            path.write_text("clock-24h = true\n")
+            reads: list[Path] = []
+            original = Path.read_text
+
+            def counting(target, *args, **kwargs):
+                reads.append(target)
+                return original(target, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", counting):
+                self.assertEqual(config.read_values(path), {"clock-24h": "true"})
+                self.assertEqual(config.read_values(path), {"clock-24h": "true"})
+            self.assertEqual(reads, [path])
+
+    def test_a_changed_settings_file_is_read_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.conf"
+            path.write_text("clock-24h = true\n")
+            os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+            self.assertEqual(config.read_values(path), {"clock-24h": "true"})
+            path.write_text("clock-24h = false\n")
+            os.utime(path, ns=(2_000_000_000, 2_000_000_000))
+            self.assertEqual(config.read_values(path), {"clock-24h": "false"})
+
     def test_the_panel_position_has_a_safe_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             os.environ["XDG_CONFIG_HOME"] = directory
