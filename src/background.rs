@@ -47,6 +47,23 @@ const BACKGROUND_FADE: Duration = Duration::from_millis(250);
 const BACKGROUND_START_SCALE: f64 = 0.85;
 /// When the wallpaper was first drawn, which is when its arrival starts.
 static APPEARED: OnceLock<Instant> = OnceLock::new();
+/// When the session started leaving. The arrival then plays backwards: the
+/// picture shrinks and fades out over the same span and on the reverse curve.
+static LEAVING: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Start the wallpaper's departure. Called when the session is ending; the
+/// same animation the desktop used to arrive now runs the other way.
+pub fn begin_exit() {
+    let mut leaving = LEAVING.lock().unwrap();
+    leaving.get_or_insert_with(Instant::now);
+}
+
+/// Undo a departure when the session turns out not to be ending (a machine
+/// that refuses to power off). The arrival is already over, so the picture
+/// simply comes straight back.
+pub fn cancel_exit() {
+    *LEAVING.lock().unwrap() = None;
+}
 
 /// The picture on the desktop, the way it is fitted, and the request that is
 /// allowed to replace them. Behind a lock rather than decoded once, because a
@@ -176,7 +193,10 @@ where
     // wallpaper that takes a second to decode should not have spent its fade
     // waiting for itself.
     let appeared = *APPEARED.get_or_init(Instant::now);
-    let (ease, grow) = appearance(appeared.elapsed());
+    let (ease, grow) = match *LEAVING.lock().unwrap() {
+        Some(left) => departure(left.elapsed()),
+        None => appearance(appeared.elapsed()),
+    };
 
     // The crop is the whole output's, drawn smaller and centred: the picture
     // grows into the screen rather than being re-cropped as it goes, so nothing
@@ -217,6 +237,16 @@ fn appearance(elapsed: Duration) -> (f64, f64) {
     let ease = crate::shell::animation::ease_out_cubic(t);
     let grow = BACKGROUND_START_SCALE + (1.0 - BACKGROUND_START_SCALE) * ease;
     (ease, grow)
+}
+
+/// The arrival played backwards: full size and opacity at the start of the
+/// leave, back to the small transparent picture the desktop began with.
+/// Reversing an ease-out gives an ease-in, so the picture lingers and then
+/// lets go quickly — the same shape the arrival had, run the other way.
+fn departure(elapsed: Duration) -> (f64, f64) {
+    let t = (elapsed.as_secs_f64() / BACKGROUND_FADE.as_secs_f64()).clamp(0.0, 1.0);
+    let ease = crate::shell::animation::ease_in_cubic(t);
+    (1.0 - ease, 1.0 + (BACKGROUND_START_SCALE - 1.0) * ease)
 }
 
 fn load(path: &PathBuf, cap: Size<u32, Physical>) -> Option<Wallpaper> {
@@ -448,6 +478,32 @@ mod tests {
         assert_eq!((done, grow_done), (1.0, 1.0));
         // And stays there, however long the desktop is up.
         assert_eq!(appearance(BACKGROUND_FADE * 10).0, 1.0);
+    }
+
+    #[test]
+    fn leaving_plays_the_arrival_backwards() {
+        // Full size and opacity first...
+        let (alpha, grow) = departure(Duration::ZERO);
+        assert_eq!((alpha, grow), (1.0, 1.0));
+        // ...then the reverse of the arrival's ease-out: it lingers, then
+        // lets go quickly, ending where the wallpaper began.
+        let (half, grow_half) = departure(BACKGROUND_FADE / 2);
+        assert!(half > 0.5, "the departure back-loads: {half} at half the clock");
+        assert!(grow_half < 1.0 && grow_half > BACKGROUND_START_SCALE);
+        let (gone, shrink) = departure(BACKGROUND_FADE);
+        assert_eq!((gone, shrink), (0.0, BACKGROUND_START_SCALE));
+        assert_eq!(departure(BACKGROUND_FADE * 10).0, 0.0);
+    }
+
+    #[test]
+    fn leaving_can_be_called_back() {
+        // A machine that refuses to power off puts the desktop back; the
+        // departure state must not be one-way.
+        *LEAVING.lock().unwrap() = None;
+        begin_exit();
+        assert!(LEAVING.lock().unwrap().is_some());
+        cancel_exit();
+        assert!(LEAVING.lock().unwrap().is_none());
     }
 
     #[test]

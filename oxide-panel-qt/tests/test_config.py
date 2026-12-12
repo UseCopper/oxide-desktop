@@ -54,6 +54,15 @@ class Layout(unittest.TestCase):
         layout.pinned = {"a", "c"}
         self.assertEqual(layout.pinned_without_windows(["b"]), ["a", "c"])
 
+    def test_tray_order_and_hidden_state_survive_a_reload(self):
+        layout = config.Layout(path=self.path)
+        layout.set_tray_order(["two", "one"])
+        layout.set_tray_hidden({"two"})
+        loaded = config.Layout.load(self.path)
+        self.assertEqual(loaded.tray_order, ["two", "one"])
+        self.assertEqual(loaded.tray_hidden, {"two"})
+        self.assertEqual(loaded.arrange_tray(["one", "two", "three"]), ["two", "one", "three"])
+
     def test_pinning_toggles_both_ways(self):
         layout = config.Layout(path=self.path)
         layout.toggle_pin("foot")

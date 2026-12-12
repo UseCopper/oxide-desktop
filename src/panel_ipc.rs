@@ -24,7 +24,7 @@ use std::{
 
 use tracing::{debug, info, warn};
 
-use smithay::utils::IsAlive;
+use smithay::utils::{IsAlive, Point};
 
 use crate::{
     focus::KeyboardFocusTarget,
@@ -45,13 +45,21 @@ fn windows_still_there(asked: &[u64], still_there: &[u64]) -> Vec<u64> {
         .collect()
 }
 
+const MAX_DOCK_APPS: usize = 256;
+
 /// How long the apps are given to close before the ones that will not are
 /// named.
 ///
 /// Long enough for an app to save what it is holding and close itself, short
 /// enough that the person who asked to log out is not left watching a menu
 /// that has not said anything yet.
-const SESSION_CLOSE_GRACE: Duration = Duration::from_millis(800);
+const SESSION_CLOSE_GRACE: Duration = Duration::from_millis(250);
+
+/// Once every app is gone, give their close animations this long to finish
+/// before the desktop's own exit animation starts. Measured from the last
+/// window leaving, not from the button press: a slow app must not eat into
+/// the time its animation needs.
+const CLOSE_ANIMATION_GRACE: Duration = Duration::from_millis(250);
 
 /// How many window previews may be rendered in a single frame.
 ///
@@ -170,6 +178,10 @@ pub enum PanelMessage {
     Reserve(i32),
     /// Give the panel the keyboard (true) or hand it back (false).
     Grab(bool),
+    /// The panel told us where its app squares are.
+    Dock(Vec<(String, f64, f64)>),
+    /// A tray item was clicked; ask it to activate itself.
+    TrayActivate(String),
 }
 
 /// A window preview on its way to the panel.
@@ -554,6 +566,25 @@ impl PanelIpc {
 /// and a preview size are numbers that arrive over a socket with no authentication on
 /// it. Anything that cannot be understood is dropped, and anything that cannot be read
 /// *past* takes the connection with it.
+fn parse_dock(fields: &[String]) -> Option<Vec<(String, f64, f64)>> {
+    let count: usize = fields.get(1)?.parse().ok()?;
+    if count > MAX_DOCK_APPS || fields.len() != 2 + count * 3 {
+        return None;
+    }
+    let mut items = Vec::with_capacity(count);
+    for index in 0..count {
+        let base = 2 + index * 3;
+        let id = panel_proto::truncate(&fields[base]).to_string();
+        let x: f64 = fields[base + 1].parse().ok()?;
+        let y: f64 = fields[base + 2].parse().ok()?;
+        if id.is_empty() || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        items.push((id, x.clamp(-10000.0, 10000.0), y.clamp(-10000.0, 10000.0)));
+    }
+    Some(items)
+}
+
 fn parse_frame(frame: &[u8]) -> Incoming {
     // A preview is the only frame carrying pixels, and it is distinguished by the header
     // inside it rather than by the frame length. The compositor never receives one; the
@@ -599,6 +630,16 @@ fn parse_frame(frame: &[u8]) -> Incoming {
         Some("grab") => match fields.as_slice() {
             [_, on] if on == "1" => Incoming::Message(PanelMessage::Grab(true)),
             [_, on] if on == "0" => Incoming::Message(PanelMessage::Grab(false)),
+            _ => Incoming::Ignored,
+        },
+        Some("dock") => match parse_dock(&fields) {
+            Some(items) => Incoming::Message(PanelMessage::Dock(items)),
+            None => Incoming::Ignored,
+        },
+        Some("tray-activate") => match fields.as_slice() {
+            [_, id] if !id.is_empty() => Incoming::Message(PanelMessage::TrayActivate(
+                panel_proto::truncate(id).to_string(),
+            )),
             _ => Incoming::Ignored,
         },
         Some("accent") => match parse_accent(&fields) {
@@ -674,6 +715,26 @@ fn parse_preview(fields: &[String]) -> Option<PanelMessage> {
 }
 
 impl<BackendData: Backend> AnvilState<BackendData> {
+    /// Publish the tray list when a client registers or leaves.
+    fn send_tray_list(&mut self) {
+        if !crate::tray::take_changed() {
+            return;
+        }
+        let items = crate::tray::snapshot();
+        let mut message = format!("tray\t{}", items.len());
+        for item in items {
+            message.push('\t');
+            message.push_str(panel_proto::truncate(&item.id));
+            message.push('\t');
+            message.push_str(panel_proto::truncate(&item.icon));
+            message.push('\t');
+            message.push_str(panel_proto::truncate(&item.title));
+        }
+        if let Some(ipc) = self.panel_ipc.as_mut() {
+            ipc.send_message(&message);
+        }
+    }
+
     /// Publish the window list to the panel and handle its messages.
     /// Called once per frame; does nothing when no panel is connected.
     pub fn tick_panel(&mut self) {
@@ -688,6 +749,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // that is no longer on screen must not leave the desktop dark.
             self.dim = crate::dim::Dim::off();
             return;
+        }
+        if self.panel_ipc.as_ref().is_some_and(|ipc| ipc.is_connected()) {
+            self.send_tray_list();
         }
 
         // Windows the panel said it had nothing for.
@@ -713,44 +777,44 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 .filter(|window| !window.is_ghosting())
                 .filter_map(|window| window.with_state(|state| state.panel_id))
                 .collect();
-            if pending.asked_at.elapsed() >= SESSION_CLOSE_GRACE {
-                let refusing = windows_still_there(&pending.windows, &still_there);
-                if refusing.is_empty() {
-                    // They all closed: the session ends as it was asked to. This
-                    // stays true after the refusing list has been reported: an
-                    // app that was named there may still close on its own, and
-                    // the session must not wait forever for a dialog answer it
-                    // no longer needs.
+            let refusing = windows_still_there(&pending.windows, &still_there);
+            if refusing.is_empty() {
+                // Every app that was asked has gone. Let their close
+                // animations finish before the desktop starts leaving; a
+                // slow app does not get to eat into this span.
+                let closed_at = *pending.all_closed_at.get_or_insert_with(Instant::now);
+                if closed_at.elapsed() >= CLOSE_ANIMATION_GRACE {
                     self.end_session(pending.what);
                 } else {
-                    // Name the ones that would not close, and keep the list
-                    // current if one of them closes while the panel is asking
-                    // what to do about the rest.
-                    if !pending.reported || refusing != pending.refusing {
-                        let message = std::iter::once("refusing".to_string())
-                            .chain(refusing.iter().map(u64::to_string))
-                            .collect::<Vec<_>>()
-                            .join("\t");
-                        pending.reported = true;
-                        pending.refusing = refusing;
-                        self.pending_session_end = Some(pending);
-                        if let Some(ipc) = self.panel_ipc.as_mut() {
-                            ipc.send_message(&message);
-                        }
-                    } else {
-                        self.pending_session_end = Some(pending);
-                    }
+                    self.pending_session_end = Some(pending);
                 }
             } else {
-                // The apps that are still open, as they close: the panel shows
-                // them going, so the wait is a list getting shorter rather than
-                // a question with nothing behind it.
+                // An app came back before the grace was up: restart the
+                // post-close wait once it is gone again.
+                pending.all_closed_at = None;
+                // The panel shows the apps going, however long that takes,
+                // rather than a question with nothing behind it.
                 if still_there != pending.sent {
                     pending.sent = still_there.clone();
                     let message = std::iter::once("closing".to_string())
                         .chain(still_there.iter().map(u64::to_string))
                         .collect::<Vec<_>>()
                         .join("\t");
+                    if let Some(ipc) = self.panel_ipc.as_mut() {
+                        ipc.send_message(&message);
+                    }
+                }
+                // Name the apps that will not close, and keep that list
+                // current if one of them closes while the question is up.
+                if pending.asked_at.elapsed() >= SESSION_CLOSE_GRACE
+                    && (!pending.reported || refusing != pending.refusing)
+                {
+                    let message = std::iter::once("refusing".to_string())
+                        .chain(refusing.iter().map(u64::to_string))
+                        .collect::<Vec<_>>()
+                        .join("\t");
+                    pending.reported = true;
+                    pending.refusing = refusing;
                     if let Some(ipc) = self.panel_ipc.as_mut() {
                         ipc.send_message(&message);
                     }
@@ -796,6 +860,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 PanelMessage::Accent(rgb) => crate::shell::set_preview_color(rgb),
                 PanelMessage::Reserve(height) => crate::shell::set_panel_reserve(height),
                 PanelMessage::Grab(on) => self.panel_grab(on),
+                PanelMessage::Dock(items) => {
+                    self.dock_targets = items
+                        .into_iter()
+                        .map(|(id, x, y)| (id, Point::from((x, y))))
+                        .collect();
+                }
+                PanelMessage::TrayActivate(id) => crate::tray::activate(&id),
                 PanelMessage::Preview {
                     id,
                     max_width,
@@ -1045,12 +1116,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.send_close(&window);
     }
 
-    /// Ask every app to close, and wait to see which of them will not.
+    /// Ask every app to close, and wait a short moment to see which will not.
     ///
     /// The client is told, and the client decides: an app with unsaved work
     /// can say no. Nothing is killed here, and the session does not end until
     /// the apps have had their say -- or until the person at the keyboard says
-    /// that they do not need to.
+    /// that they do not need to. The grace is deliberately short: the person
+    /// has already confirmed the logout.
     fn begin_session_end(&mut self, what: EndSession) {
         info!(?what, "the panel asked to end the session");
         let mut windows = Vec::new();
@@ -1077,6 +1149,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             what,
             windows,
             asked_at: Instant::now(),
+            all_closed_at: None,
             reported: false,
             sent: Vec::new(),
             refusing: Vec::new(),
@@ -1097,6 +1170,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         info!(?what, "the session is ending");
         self.blackout = Some(crate::dim::Blackout::start(Instant::now()));
         self.ending = Some(what);
+        // The desktop leaves the way it arrived: the wallpaper plays its
+        // arrival backwards and the panel slides back out of its edge. The
+        // blackout underneath catches the frame when compositing stops.
+        crate::background::begin_exit();
+        if let Some(ipc) = self.panel_ipc.as_mut() {
+            ipc.send_message("leaving");
+        }
     }
 
     /// Do what the session was asked for, once the screen is black.
@@ -1126,6 +1206,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         Err(err) => {
                             warn!(%err, "could not ask for the machine to power off");
                             self.blackout = None;
+                            self.restore_after_failed_shutdown();
                         }
                     }
                 }
@@ -1145,13 +1226,24 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 warn!(?status, "the machine is not going down");
                 self.poweroff = None;
                 self.blackout = None;
+                self.restore_after_failed_shutdown();
             }
             Ok(None) => {}
             Err(err) => {
                 warn!(%err, "could not wait for the machine to power off");
                 self.poweroff = None;
                 self.blackout = None;
+                self.restore_after_failed_shutdown();
             }
+        }
+    }
+
+    /// A refused shutdown must leave the desktop as it was: stop the wallpaper's
+    /// departure and tell the panel to slide back in.
+    fn restore_after_failed_shutdown(&mut self) {
+        crate::background::cancel_exit();
+        if let Some(ipc) = self.panel_ipc.as_mut() {
+            ipc.send_message("staying");
         }
     }
 
@@ -1429,6 +1521,30 @@ mod tests {
 
     fn ignored(frame: &str) -> bool {
         parse_frame(&body(frame)).is_ignored()
+    }
+
+    #[test]
+    fn dock_positions_are_parsed_for_each_app() {
+        assert!(matches!(
+            message("dock\t2\tfirefox\t120\t18\tcode\t240\t18"),
+            Some(PanelMessage::Dock(items))
+                if items == vec![
+                    ("firefox".to_string(), 120.0, 18.0),
+                    ("code".to_string(), 240.0, 18.0),
+                ]
+        ));
+        assert!(ignored("dock\t1\tfirefox"));
+        assert!(ignored("dock\t1\tfirefox\tx\t18"));
+    }
+
+    #[test]
+    fn a_tray_click_is_forwarded_to_the_item() {
+        assert!(matches!(
+            message("tray-activate\titem.one"),
+            Some(PanelMessage::TrayActivate(id)) if id == "item.one"
+        ));
+        assert!(ignored("tray-activate"));
+        assert!(ignored("tray-activate\t"));
     }
 
     #[test]

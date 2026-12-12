@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QDateTime, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from oxide_panel_qt.bar import Bar  # noqa: E402
@@ -46,6 +47,8 @@ class Panel(QWidget):
         self.panel_position = position
         self.layout_conf = Layout()
         self.mask_updates = 0
+        self.sent: list[str] = []
+        self.channel = SimpleNamespace(send=self.sent.append)
         self.resize(1000, 800)
 
     def update_mask(self) -> None:
@@ -128,6 +131,98 @@ class Intro(unittest.TestCase):
         self.assertEqual(bar._start_offset, 0)
         # The last move republished the resting strip, so the icons can be hit.
         self.assertGreater(bar.panel.mask_updates, before)
+
+    def test_leaving_slides_the_bar_back_out_with_the_reverse_curve(self) -> None:
+        bar, driver = self.bar("top")
+        bar.play_outro()
+        # It starts at rest, unlike the intro which starts off-screen.
+        self.assertEqual(bar.y(), 0)
+        driver.items[0](0.016)  # start the clock
+        self.assertEqual(bar.y(), 0)
+        # The reverse of an ease-out back-loads: barely moved at mid-clock.
+        driver.time += 0.125
+        driver.items[0](0.016)
+        self.assertGreaterEqual(bar.y(), -8)
+        self.assertLess(bar.y(), 0)
+        driver.time += 0.5
+        driver.items[0](0.016)
+        self.assertEqual(bar.y(), -40)
+
+    def test_a_refused_shutdown_brings_the_bar_back(self) -> None:
+        bar, driver = self.bar("bottom")
+        bar.play_outro()
+        driver.items[0](0.016)
+        driver.time += 0.125
+        driver.items[0](0.016)
+        self.assertGreater(bar.y(), 760)
+        bar.cancel_outro()
+        self.assertEqual(bar.y(), 760)
+        # The old outro must not resume after the cancellation.
+        driver.time += 0.5
+        for tick in list(driver.items):
+            tick(0.016)
+        self.assertEqual(bar.y(), 760)
+
+
+    def test_dock_positions_are_published_to_the_compositor(self) -> None:
+        from oxide_panel_qt.bar import Square
+
+        panel = Panel("top")
+        driver = Clock()
+        bar = Bar(panel, driver, panel)
+        panel.resize(1280, 800)
+        bar.resize(1280, 40)
+        bar._order = ["firefox", "code"]
+        for key in bar._order:
+            bar._squares[key] = Square(bar, key, bar)
+        panel.sent.clear()
+        bar._send_dock_positions()
+        frame = panel.sent[-1]
+        fields = frame.split("\t")
+        self.assertEqual(fields[0], "dock")
+        self.assertEqual(int(fields[1]), 2)
+        self.assertEqual((fields[2], fields[5]), ("firefox", "code"))
+
+    def test_the_clock_slot_never_changes_width_with_the_time(self) -> None:
+        bar, _driver = self.bar("top")
+        bar._clock.set_now(QDateTime(2026, 12, 7, 1, 2, 3))
+        narrow = bar._clock.width()
+        bar._clock.set_now(QDateTime(2026, 12, 7, 11, 11, 11))
+        self.assertEqual(narrow, bar._clock.width())
+        self.assertEqual(
+            bar._clock.time_label.alignment(),
+            Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter,
+        )
+        # The default is a 12-hour clock without seconds: time only, no date.
+        self.assertEqual(bar._clock.time_label.text(), "11:11 AM")
+        self.assertFalse(hasattr(bar._clock, "date_label"))
+
+    def test_clock_honours_the_configured_format(self) -> None:
+        bar, _driver = self.bar("top")
+        now = QDateTime(2026, 12, 7, 16, 5, 9)
+        for use_24h, seconds, expected in (
+            (False, False, "4:05 PM"),
+            (False, True, "4:05:09 PM"),
+            (True, False, "16:05"),
+            (True, True, "16:05:09"),
+        ):
+            bar._clock.configure(use_24h, seconds)
+            bar._clock.set_now(now)
+            self.assertEqual(bar._clock.time_label.text(), expected)
+
+    def test_right_cluster_fits_inside_the_bar(self) -> None:
+        bar, _driver = self.bar("top")
+        bar.resize(1280, 40)
+        bar._tick_clock()
+        self.assertEqual(
+            bar._status.geometry().x() + bar._status.geometry().width(), 1280 - 10
+        )
+        self.assertGreater(bar._status.width(), 0)
+        self.assertLessEqual(bar._status.width(), 1280 - 2 * 10)
+        self.assertGreaterEqual(bar._right_width, bar._status.width())
+        self.assertGreater(bar.tray.width(), 0)
+        self.assertIsInstance(bar._quick_button, QWidget)
+        self.assertIsNot(bar._quick_button, bar._clock)
 
 
 class StartupSquares(unittest.TestCase):

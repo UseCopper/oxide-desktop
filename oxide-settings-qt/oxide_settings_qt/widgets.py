@@ -106,6 +106,9 @@ class Row(QFrame):
             image.setPixmap(icons.icon(icon_name, 20).pixmap(20, 20))
             image.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             layout.addWidget(image)
+            self._icon_label = image
+        else:
+            self._icon_label = None
 
         text = QVBoxLayout()
         text.setSpacing(3)
@@ -163,6 +166,10 @@ class Row(QFrame):
     def set_title(self, title: str) -> None:
         self.title_label.setText(title)
 
+    def set_icon(self, name: str) -> None:
+        if self._icon_label is not None:
+            self._icon_label.setPixmap(icons.icon(name, 20).pixmap(20, 20))
+
     def set_subtitle(self, subtitle: str) -> None:
         self.subtitle_label.setText(subtitle)
         self.subtitle_label.setVisible(bool(subtitle))
@@ -198,7 +205,7 @@ class Row(QFrame):
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(Qt.NoPen)
             plate = QColor(255, 255, 255)
-            plate.setAlphaF(0.08 * self._hover)
+            plate.setAlphaF(0.05 * self._hover)
             painter.setBrush(plate)
             painter.drawRect(self.rect().adjusted(0, 1, 0, -1))
             painter.end()
@@ -557,9 +564,9 @@ class MenuDelegate(QStyledItemDelegate):
         plate = option.rect.adjusted(2, 2, -2, -2)
         if selected:
             colour = option.palette.highlight().color()
-            colour.setAlpha(90)
+            colour.setAlpha(48)
         elif hovered:
-            colour = QColor(255, 255, 255, 28)
+            colour = QColor(255, 255, 255, 16)
         else:
             colour = None
         if colour is not None:

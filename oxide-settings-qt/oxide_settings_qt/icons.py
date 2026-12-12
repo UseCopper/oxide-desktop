@@ -12,6 +12,9 @@ _BUNDLED = Path(__file__).with_name("material-icons")
 ALIASES: dict[str, tuple[str, str]] = {
     "appearance": ("palette", "applications-graphics-symbolic"),
     "wifi": ("wifi", "network-wireless-symbolic"),
+    "wifi-1": ("wifi-1", "network-wireless-symbolic"),
+    "wifi-2": ("wifi-2", "network-wireless-symbolic"),
+    "wifi-off": ("wifi-off", "network-wireless-symbolic"),
     "ethernet": ("lan", "network-wired-symbolic"),
     "network": ("lan", "network-wired-symbolic"),
     "bluetooth": ("bluetooth", "bluetooth-active-symbolic"),

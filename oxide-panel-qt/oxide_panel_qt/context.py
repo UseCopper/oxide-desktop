@@ -27,8 +27,8 @@ class ContextMenu(ShieldedSurface):
         self.plate.setObjectName("ContextMenu")
         self.set_content(self.plate)
         self.rows = QVBoxLayout(self.plate)
-        self.rows.setContentsMargins(5, 5, 5, 5)
-        self.rows.setSpacing(2)
+        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setSpacing(0)
         self._square = None
         self._queued: tuple[object, QPoint] | None = None
         self._pin_button: QPushButton | None = None
@@ -96,7 +96,14 @@ class ContextMenu(ShieldedSurface):
             if widget is not None:
                 widget.deleteLater()
         self._pin_button = None
-        for action, label, icon, asset in self.panel.bar.context_rows(square):
+        for index, (action, label, icon, asset) in enumerate(
+            self.panel.bar.context_rows(square)
+        ):
+            if index:
+                separator = QFrame(self.plate)
+                separator.setObjectName("MenuSeparator")
+                separator.setFixedHeight(1)
+                self.rows.addWidget(separator)
             button = QPushButton(self.plate)
             button.setObjectName("ContextRow")
             button.setFlat(True)

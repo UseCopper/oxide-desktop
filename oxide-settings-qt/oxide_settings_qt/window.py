@@ -221,24 +221,12 @@ class SidebarDelegate(QStyledItemDelegate):
                     rect.center().y(),
                     end - start,
                     1,
-                    QColor(255, 255, 255, 40),
+                    QColor(255, 255, 255, 15),
                 )
             painter.restore()
             return
-        selected = option.state & QStyle.State_Selected
-        if (
-            not selected
-            and self.hover_index.isValid()
-            and index == self.hover_index
-            and self.hover_progress > 0.001
-        ):
-            painter.save()
-            painter.setPen(Qt.NoPen)
-            colour = QColor(255, 255, 255)
-            colour.setAlphaF(0.07 * self.hover_progress)
-            painter.setBrush(colour)
-            painter.drawRect(option.rect.adjusted(0, 1, 0, -1))
-            painter.restore()
+        # The stylesheet paints the hover plate. Drawing a second translucent
+        # layer here used to stack two highlights and brighten the row.
         super().paint(painter, option, index)
 
 

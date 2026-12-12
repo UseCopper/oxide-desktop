@@ -182,7 +182,7 @@ class ShieldedSurface(QWidget):
             self._effect.opacity(),
             0.0,
             duration,
-            easings.ease_out,
+            easings.ease_in,
             on_done=self._hidden,
         )
         distance = -MENU_SLIDE if self.panel.panel_position == "top" else MENU_SLIDE

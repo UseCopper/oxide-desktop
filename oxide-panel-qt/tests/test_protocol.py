@@ -115,6 +115,22 @@ class Messages(unittest.TestCase):
         event = protocol.parse_frame(b"refusing\t4")
         self.assertEqual((event.kind, event.ids), ("refusing", (4,)))
 
+    def test_tray_list(self):
+        event = protocol.parse_frame(
+            b"tray\t2\tone\t/apps/a.svg\tAlpha\ttwo\tbeta\tBravo"
+        )
+        self.assertEqual(event.kind, "tray")
+        self.assertEqual(
+            [(item.id, item.icon, item.title) for item in event.trays],
+            [("one", "/apps/a.svg", "Alpha"), ("two", "beta", "Bravo")],
+        )
+        self.assertIsNone(protocol.parse_frame(b"tray\t1\tone"))
+
+    def test_leaving_and_staying(self):
+        self.assertEqual(protocol.parse_frame(b"leaving").kind, "leaving")
+        self.assertEqual(protocol.parse_frame(b"staying").kind, "staying")
+        self.assertIsNone(protocol.parse_frame(b"leaving\t1"))
+
 
 class Writer(unittest.TestCase):
     def test_a_partial_write_keeps_the_frame_order(self):

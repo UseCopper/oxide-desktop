@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from oxide_settings import clock
+from oxide_settings import clock, oxide
 
 from .. import widgets
 from ..tasks import run_async
@@ -36,7 +36,6 @@ class DateTimePage(Page):
         )
         self._status: clock.Status | None = None
         self._time_label: QLabel | None = None
-        self._date_label: QLabel | None = None
         self.group = widgets.Group("")
         self.add(self.group)
         self.timer = QTimer(self)
@@ -54,33 +53,53 @@ class DateTimePage(Page):
     def reload(self) -> None:
         self.load(clock.status, self._loaded, self.show_error)
 
+    @staticmethod
+    def _time_text(now: datetime) -> str:
+        use_24h, seconds = oxide.clock_format()
+        if use_24h:
+            return now.strftime("%H:%M:%S" if seconds else "%H:%M")
+        value = now.strftime("%I:%M:%S" if seconds else "%I:%M")
+        if value.startswith("0"):
+            value = value[1:]
+        return f"{value} {now.strftime('%p')}"
+
     def _tick(self) -> None:
-        now = datetime.now().astimezone()
         if self._time_label is not None:
-            self._time_label.setText(now.strftime("%H:%M:%S"))
-        if self._date_label is not None:
-            self._date_label.setText(now.strftime("%A, %B %-d, %Y"))
+            self._time_label.setText(self._time_text(datetime.now().astimezone()))
 
     def _clock_row(self) -> QFrame:
-        now = datetime.now().astimezone()
         plate = QFrame()
         layout = QVBoxLayout(plate)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(2)
-        self._time_label = QLabel(now.strftime("%H:%M:%S"))
+        self._time_label = QLabel(self._time_text(datetime.now().astimezone()))
         self._time_label.setStyleSheet("font-size: 22pt; font-weight: 600;")
-        self._date_label = QLabel(now.strftime("%A, %B %-d, %Y"))
-        self._date_label.setStyleSheet("color: rgba(232,232,232,0.62);")
         layout.addWidget(self._time_label)
-        layout.addWidget(self._date_label)
         return plate
 
     def _loaded(self, status: clock.Status) -> None:
         self._status = status
         self._time_label = None
-        self._date_label = None
         self.group.clear()
         self.group.add(self._clock_row())
+
+        use_24h, seconds = oxide.clock_format()
+        hour = widgets.SwitchRow(
+            "24-hour clock",
+            "Show the time on a 24-hour clock.",
+            "date-time",
+        )
+        hour.set_active(use_24h)
+        hour.connect_toggled(self._hour_toggled)
+        self.group.add(hour)
+        seconds_row = widgets.SwitchRow(
+            "Show seconds",
+            "Include seconds in the clock.",
+            "date-time",
+        )
+        seconds_row.set_active(seconds)
+        seconds_row.connect_toggled(self._seconds_toggled)
+        self.group.add(seconds_row)
 
         ntp = widgets.SwitchRow(
             "Set Automatically",
@@ -113,6 +132,16 @@ class DateTimePage(Page):
         zone.add_suffix(change)
         zone.set_action(change)
         self.group.add(zone)
+
+    def _hour_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
+        _use_24h, seconds = oxide.clock_format()
+        oxide.set_clock_format(enabled, seconds)
+        self._tick()
+
+    def _seconds_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
+        use_24h, _seconds = oxide.clock_format()
+        oxide.set_clock_format(use_24h, enabled)
+        self._tick()
 
     def _ntp_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
         run_async(

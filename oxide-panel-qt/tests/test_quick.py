@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QRect, QSize  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QWidget  # noqa: E402
 
-from oxide_panel_qt import theme  # noqa: E402
+from oxide_panel_qt import easings, theme  # noqa: E402
 from oxide_panel_qt.animation import Driver  # noqa: E402
-from oxide_panel_qt.quick import Calendar, QuickSettings  # noqa: E402
+from oxide_panel_qt.quick import Calendar, MonthView, QuickSettings  # noqa: E402
 
 
 class Channel:
@@ -494,9 +495,13 @@ class QuickSession(unittest.TestCase):
         heights = [button.geometry().height() for button in quick._profiles.values()]
         gaps = [b - a for a, b in zip(tops, tops[1:])]
         self.assertTrue(all(gap == gaps[0] for gap in gaps))
-        from oxide_panel_qt import quick as quick_module
-
-        self.assertEqual(gaps[0] - heights[0], quick_module.PAGE_SPACING)
+        # The profile menu is one plate: rows touch, divided by a hairline.
+        self.assertEqual(gaps[0] - heights[0], 1)
+        separators = [
+            child
+            for child in quick.pages["power"].findChildren(QFrame, "MenuSeparator")
+        ]
+        self.assertEqual(len(separators), 2)
 
     def test_power_rows_use_settings_style_radio_dots(self) -> None:
         from PySide6.QtTest import QTest
@@ -972,6 +977,220 @@ class QuickSession(unittest.TestCase):
         quick._backend_then_refresh("wifi-toggle", lambda: applied.append(2))
         quick._writer.drain()
         self.assertEqual(applied, [1, 2])
+
+    def test_read_in_flight_at_click_cannot_repaint_the_old_state(self) -> None:
+        """A stale read started before a toggle must be discarded on landing."""
+        from oxide_settings import sound as sound_module
+
+        _panel, quick = self._quick()
+        stale = dict(quick._last_state)
+        stale["wifi_enabled"] = False
+        fresh = dict(stale)
+        fresh["wifi_enabled"] = True
+
+        stale_gate = threading.Event()
+        fresh_gate = threading.Event()
+        calls = [0]
+
+        def collect() -> dict:
+            index = calls[0]
+            calls[0] += 1
+            (stale_gate if index == 0 else fresh_gate).wait(2)
+            return dict(stale if index == 0 else fresh)
+
+        quick._collect_state = collect  # type: ignore[method-assign]
+        quick._last_state = dict(stale)
+        quick._tiles["wifi"].set_checked(False)
+        applied: list[bool] = []
+        original_apply = quick._apply_state
+
+        def record(name, state, snap):
+            applied.append(state["wifi_enabled"])
+            original_apply(name, state, snap)
+
+        quick._apply_state = record  # type: ignore[method-assign]
+        try:
+            quick._refresh_page("main")  # read started before the click
+            applied.clear()  # the pre-click cached paint is expected
+            quick._tiles["wifi"].set_checked(True)
+            quick._backend_then_refresh("wifi-toggle", lambda: None)
+            stale_gate.set()
+            end = time.monotonic() + 0.12
+            while time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(0.01)
+            # The stale answer was thrown away; no pre-click repaint happened.
+            self.assertEqual(applied, [])
+            self.assertTrue(quick._tiles["wifi"].body.isChecked())
+            fresh_gate.set()
+            end = time.monotonic() + 0.12
+            while time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(applied, [True])
+        finally:
+            stale_gate.set()
+            fresh_gate.set()
+            quick._apply_state = original_apply  # type: ignore[method-assign]
+
+    def test_refresh_does_not_yank_the_thumb_during_a_drag(self) -> None:
+        """A daemon read landing mid-drag must not move the slider."""
+        from oxide_settings import sound as sound_module
+
+        panel = Panel("top")
+        panel.show()
+        quick = QuickSettings(panel, Driver(panel))
+        quick.setGeometry(0, 0, 1280, 800)
+        quick.hide()
+        quick.open_at()
+        self._settle()
+
+        class FakeDevice:
+            def __init__(self, name: str, volume: int) -> None:
+                self.name = name
+                self.description = name
+                self.volume = volume
+
+        class FakeSnapshot:
+            outputs = [FakeDevice("out", 30)]
+            inputs: list = []
+            default_output = "out"
+            default_input = None
+
+        original = sound_module.snapshot
+        sound_module.snapshot = FakeSnapshot  # type: ignore[method-assign]
+        try:
+            quick.volume.setSliderDown(True)
+            quick.volume.setValue(80)
+            quick._refresh_page("main")
+            self._settle()
+            self.assertEqual(quick.volume.value(), 80)
+            quick.volume.setSliderDown(False)
+            # After release the next refresh may correct the thumb again.
+            quick._refresh_page("main")
+            self._settle()
+            self.assertEqual(quick.volume.value(), 30)
+        finally:
+            sound_module.snapshot = original  # type: ignore[method-assign]
+
+
+    def test_context_menu_is_one_plate_with_separated_rows(self) -> None:
+        from types import SimpleNamespace
+
+        from oxide_panel_qt.context import ContextMenu
+
+        panel = Panel("top")
+        panel.show()
+        rows = [
+            ("pin", "Pin to panel", "pin.svg", True),
+            ("launch", "Launch another", "apps.svg", True),
+            ("quit", "Quit", "close.svg", True),
+        ]
+        panel.bar = SimpleNamespace(context_rows=lambda _square: rows)
+        menu = ContextMenu(panel, Driver(panel))
+        menu._fill(object())
+        buttons = menu.plate.findChildren(QPushButton, "ContextRow")
+        separators = menu.plate.findChildren(QFrame, "MenuSeparator")
+        self.assertEqual(len(buttons), 3)
+        self.assertEqual(len(separators), 2)
+        order = [menu.rows.itemAt(i).widget().objectName() for i in range(menu.rows.count())]
+        self.assertEqual(
+            order,
+            [
+                "ContextRow",
+                "MenuSeparator",
+                "ContextRow",
+                "MenuSeparator",
+                "ContextRow",
+            ],
+        )
+
+    def test_both_right_menus_close_on_the_same_accelerating_curve(self) -> None:
+        """The quick plate and the calendar leave the way they came in, reversed."""
+        panel = Panel("top")
+        panel.show()
+        for surface in (QuickSettings(panel, Driver(panel)), Calendar(panel, Driver(panel))):
+            surface.setGeometry(0, 0, 1280, 800)
+            surface.show()
+            curves: dict[str, object] = {}
+            fade, move = surface._fade, surface._move
+            surface._fade = (  # type: ignore[method-assign]
+                lambda start, end, duration, curve=None, on_done=None: curves.update(
+                    fade=curve
+                )
+            )
+            surface._move = (  # type: ignore[method-assign]
+                lambda to, duration, curve=None, on_done=None: curves.update(move=curve)
+            )
+            try:
+                surface.close_surface()
+            finally:
+                surface._fade, surface._move = fade, move
+            self.assertEqual(curves, {"fade": easings.ease_in, "move": easings.ease_in})
+            # Actually take it down: no live surface or writer may outlive the
+            # test, or a later test's event loop hits a half-freed widget.
+            surface.close_surface()
+            self._settle()
+
+    def test_calendar_is_a_custom_month_with_an_empty_state(self) -> None:
+        panel = Panel("top")
+        panel.show()
+        calendar = Calendar(panel, Driver(panel))
+        self.assertIsInstance(calendar.grid, MonthView)
+        days = calendar.grid.findChildren(QPushButton, "CalendarDay")
+        self.assertEqual(len(days), 42)
+        self.assertTrue(
+            any(button.property("today") for button in days)
+        )
+        title = calendar.grid.title.text()
+        calendar.grid.next.click()
+        self.assertNotEqual(calendar.grid.title.text(), title)
+        calendar.grid.previous.click()
+        self.assertEqual(calendar.grid.title.text(), title)
+        calendar.open_at()
+        self.assertEqual(calendar.notifications.item(0).text(), "No notifications")
+
+    def test_wifi_icon_follows_strength_and_connection(self) -> None:
+        from oxide_panel_qt.quick import _wifi_icon
+
+        self.assertEqual(_wifi_icon(False, "Home", 80), "wifi-off.svg")
+        self.assertEqual(_wifi_icon(True, "", 80), "wifi-off.svg")
+        self.assertEqual(_wifi_icon(True, "Home", 80), "wifi.svg")
+        self.assertEqual(_wifi_icon(True, "Home", 50), "wifi-2.svg")
+        self.assertEqual(_wifi_icon(True, "Home", 15), "wifi-1.svg")
+
+    def test_session_end_closes_the_menu_without_a_prefetch(self) -> None:
+        """The exit animation takes the question down; nothing reopens."""
+        _panel, quick = self._quick()
+        quick._ask_confirm("logout")
+        quick._confirm_action()
+        self.assertTrue(quick.is_open())
+        prefetches = [0]
+        quick._prefetch_state = lambda: prefetches.__setitem__(0, prefetches[0] + 1)  # type: ignore[method-assign]
+        quick.close_for_session_end()
+        self._settle()
+        self.assertFalse(quick.isVisible())
+        self.assertEqual(prefetches, [0])
+
+
+    def test_tile_body_and_arrow_highlight_together(self) -> None:
+        """The connected arrow must not lag the main button on a click."""
+        _panel, quick = self._quick()
+        # No daemon work: the test is only about the two buttons' state.
+        quick._backend_then_refresh = lambda *args, **kwargs: None  # type: ignore[method-assign]
+        tile = quick._tiles["wifi"]
+        arrow = quick._arrows["wifi"]
+        quick._set_tile("wifi", False)
+        self.assertFalse(tile.body.isChecked())
+        self.assertEqual(arrow.property("active"), "false")
+
+        tile.body.click()
+        self.assertTrue(tile.body.isChecked())
+        self.assertEqual(arrow.property("active"), "true")
+
+        tile.body.click()
+        self.assertFalse(tile.body.isChecked())
+        self.assertEqual(arrow.property("active"), "false")
 
 
 if __name__ == "__main__":

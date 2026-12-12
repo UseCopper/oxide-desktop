@@ -59,6 +59,20 @@ def panel_position() -> str:
     return "bottom" if value == "bottom" else "top"
 
 
+def clock_format() -> tuple[bool, bool]:
+    """``(24-hour, show seconds)`` from the settings app.
+
+    Defaults are a 12-hour clock with no seconds, the way the panel reads in
+    a locale that has never configured either key.
+    """
+    values = read_values(settings_path())
+
+    def enabled(key: str) -> bool:
+        return values.get(key, "").strip().lower() in ("true", "1", "yes", "on")
+
+    return enabled("clock-24h"), enabled("clock-seconds")
+
+
 def accent_hex() -> str:
     value = read_values(settings_path()).get("accent", "")
     if parse_hex(value) is not None:
@@ -145,6 +159,8 @@ class Layout:
 
     order: list[str] = field(default_factory=list)
     pinned: set[str] = field(default_factory=set)
+    tray_order: list[str] = field(default_factory=list)
+    tray_hidden: set[str] = field(default_factory=set)
     path: Path = field(default_factory=panel_conf_path)
 
     @classmethod
@@ -172,12 +188,20 @@ class Layout:
                     layout.order.append(value)
             elif verb == "pin":
                 layout.pinned.add(value)
+            elif verb == "tray-order":
+                if value not in seen:
+                    seen.add(value)
+                    layout.tray_order.append(value)
+            elif verb == "tray-hidden":
+                layout.tray_hidden.add(value)
         return layout
 
     def save(self) -> None:
         lines = ["# Written by the panel. Safe to edit."]
         lines.extend(f"order {_encode(app)}" for app in self.order)
         lines.extend(f"pin {_encode(app)}" for app in sorted(self.pinned))
+        lines.extend(f"tray-order {_encode(item)}" for item in self.tray_order)
+        lines.extend(f"tray-hidden {_encode(item)}" for item in sorted(self.tray_hidden))
         text = "\n".join(lines) + "\n"
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -216,6 +240,23 @@ class Layout:
 
     def set_order(self, app_ids: list[str]) -> None:
         self.order = [app for app in app_ids if not app.startswith("#")]
+        self.save()
+
+    def arrange_tray(self, ids: list[str]) -> list[str]:
+        """Remembered tray order first, newly seen items after."""
+        known = [item for item in self.tray_order if item in ids]
+        fresh = [item for item in ids if item not in self.tray_order]
+        if fresh:
+            self.tray_order.extend(fresh)
+            self.save()
+        return known + fresh
+
+    def set_tray_order(self, order: list[str]) -> None:
+        self.tray_order = list(order)
+        self.save()
+
+    def set_tray_hidden(self, hidden: set[str]) -> None:
+        self.tray_hidden = set(hidden)
         self.save()
 
     def is_pinned(self, app_id: str) -> bool:

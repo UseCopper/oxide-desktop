@@ -12,24 +12,27 @@ arrow opens it, the rest of the row changes the setting here.
 from __future__ import annotations
 
 from PySide6.QtCore import (
+    QAbstractAnimation,
+    QDate,
     QEasingCurve,
     QPoint,
     QPropertyAnimation,
     QSize,
     Qt,
     QVariantAnimation,
-    QAbstractAnimation,
 )
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractItemView,
     QButtonGroup,
-    QCalendarWidget,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -115,6 +118,17 @@ def _warm_settings_imports() -> None:
         # No bus bindings installed: the daemon reads already degrade to
         # their defaults through _safe, same as a missing daemon.
         pass
+
+
+def _wifi_icon(enabled: bool, active: str, strength: int) -> str:
+    """The glyph for the radio's current state, used on the bar and the tile."""
+    if not enabled or not active:
+        return "wifi-off.svg"
+    if strength >= 67:
+        return "wifi.svg"
+    if strength >= 34:
+        return "wifi-2.svg"
+    return "wifi-1.svg"
 
 
 def _pref(key: str, default: str = "") -> str:
@@ -224,8 +238,9 @@ class QuickTile(QFrame):
 
         icon = QLabel(self.body)
         icon.setObjectName("QuickTileIcon")
-        icon.setPixmap(images.asset_pixmap(icon_name, 20))
-        icon.setFixedSize(20, 20)
+        icon.setPixmap(images.asset_pixmap(icon_name, 26))
+        icon.setFixedSize(26, 26)
+        self.icon = icon
         icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         body_line.addWidget(icon)
 
@@ -282,6 +297,9 @@ class QuickTile(QFrame):
 
     def set_title(self, text: str) -> None:
         self.title_label.setText(text)
+
+    def set_icon_pixmap(self, pixmap) -> None:
+        self.icon.setPixmap(pixmap)
 
     def set_subtitle(self, text: str) -> None:
         self.subtitle_label.setText(text)
@@ -490,8 +508,8 @@ class QuickSettings(ShieldedSurface):
         ):
             button = QPushButton(row)
             button.setObjectName("QuickTopButton")
-            button.setIcon(images.asset_pixmap(icon, 14))
-            button.setIconSize(QSize(14, 14))
+            button.setIcon(images.asset_pixmap(icon, 16))
+            button.setIconSize(QSize(16, 16))
             button.setToolTip(tip)
             button.clicked.connect(action)
             layout.addWidget(button)
@@ -576,15 +594,15 @@ class QuickSettings(ShieldedSurface):
         # to the arrow does it, without one the margin does.
         main_line.setContentsMargins(12, 1, 10 if page is not None else 12, 1)
         main_line.setSpacing(10)
-        main_line.addWidget(_icon(icon_name, 16))
+        main_line.addWidget(_icon(icon_name, 20))
         main_line.addWidget(slider, 1)
         line.addWidget(main, 1)
 
         if page is not None:
             arrow = QPushButton(wrap)
             arrow.setObjectName("QuickSliderArrow")
-            arrow.setIcon(images.asset_pixmap("chevron-right.svg", 14))
-            arrow.setIconSize(QSize(14, 14))
+            arrow.setIcon(images.asset_pixmap("chevron-right.svg", 16))
+            arrow.setIconSize(QSize(16, 16))
             arrow.setFixedSize(20, SLIDER_ROW_HEIGHT)
             arrow.setToolTip("Sound")
             arrow.clicked.connect(lambda: self._show_page(page))
@@ -603,8 +621,8 @@ class QuickSettings(ShieldedSurface):
         line.setSpacing(10)
         back = QPushButton(row)
         back.setObjectName("QuickBack")
-        back.setIcon(images.asset_pixmap("chevron-left.svg", 14))
-        back.setIconSize(QSize(14, 14))
+        back.setIcon(images.asset_pixmap("chevron-left.svg", 16))
+        back.setIconSize(QSize(16, 16))
         back.setToolTip("Back")
         # 28px content + 1px borders = 30px total: matches the header row, so
         # no outline gets clipped.
@@ -622,7 +640,7 @@ class QuickSettings(ShieldedSurface):
     def _arrow() -> QPushButton:
         button = QPushButton()
         button.setObjectName("QuickTileArrow")
-        button.setIcon(images.asset_pixmap("chevron-right.svg", 14))
+        button.setIcon(images.asset_pixmap("chevron-right.svg", 16))
         button.setFlat(True)
         return button
 
@@ -690,35 +708,47 @@ class QuickSettings(ShieldedSurface):
         self._profiles: dict[str, QPushButton] = {}
         group = QButtonGroup(page)
         group.setExclusive(True)
-        for key, label in (
-            ("power-saver", "Power Saver"),
-            ("balanced", "Balanced"),
-            ("performance", "Performance"),
-        ):
-            row = QPushButton(page)
-            row.setObjectName("QuickPageToggle")
-            row.setCheckable(True)
-            row.setSizePolicy(
-                QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        # One menu plate, not three separate buttons: the actions are flat
+        # rows with a hairline rule between them.
+        menu = QFrame(page)
+        menu.setObjectName("MenuList")
+        rows_layout = QVBoxLayout(menu)
+        rows_layout.setContentsMargins(0, 0, 0, 0)
+        rows_layout.setSpacing(0)
+        for index, (key, label) in enumerate(
+            (
+                ("power-saver", "Power Saver"),
+                ("balanced", "Balanced"),
+                ("performance", "Performance"),
             )
+        ):
+            if index:
+                separator = QFrame(menu)
+                separator.setObjectName("MenuSeparator")
+                separator.setFixedHeight(1)
+                rows_layout.addWidget(separator)
+            row = QPushButton(menu)
+            row.setObjectName("MenuRow")
+            row.setFlat(True)
+            row.setCheckable(True)
+            row.setFixedHeight(44)
             row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(8, 1, 8, 1)
-            row_layout.setSpacing(8)
+            row_layout.setContentsMargins(10, 1, 10, 1)
+            row_layout.setSpacing(10)
             dot = QuickRadio(row)
             dot.setChecked(False)
             row.toggled.connect(dot.setChecked)
             row_layout.addWidget(dot)
             text = QLabel(label, row)
-            text.setAttribute(
-                Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
-            )
+            text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             row_layout.addWidget(text, 1)
             row.clicked.connect(
                 lambda _checked=False, mode=key: self._set_profile(mode)
             )
             group.addButton(row)
             self._profiles[key] = row
-            layout.addWidget(row)
+            rows_layout.addWidget(row)
+        layout.addWidget(menu)
         # Without a stretch the box spreads the slack between the fixed rows.
         layout.addStretch(1)
         return page
@@ -962,6 +992,9 @@ class QuickSettings(ShieldedSurface):
 
         name = self._output_combo.itemData(index)
         if name:
+            # Invalidate stale reads too: one started before this choice could
+            # otherwise repopulate the cache with the old default device.
+            self._refresh_serial += 1
             self._live_target.pop("volume", None)
             self._writer.submit(
                 "default-output",
@@ -973,6 +1006,7 @@ class QuickSettings(ShieldedSurface):
 
         name = self._input_combo.itemData(index)
         if name:
+            self._refresh_serial += 1
             self._live_target.pop("input", None)
             self._writer.submit(
                 "default-input",
@@ -1076,7 +1110,7 @@ class QuickSettings(ShieldedSurface):
         self._refresh_serial += 1
         serial = self._refresh_serial
         if reuse_cache and self._last_state is not None:
-            self._apply_state(name, self._last_state, snap_sizes)
+            self._apply_state(name, self._last_state, snap_sizes, cached=True)
         tasks.run_async(
             lambda: self._collect_state(),
             done=lambda state: self._got_state(name, serial, state, snap_sizes),
@@ -1102,11 +1136,11 @@ class QuickSettings(ShieldedSurface):
         _profiles, active_profile = _safe(power.profiles, ([], None)) or ([], None)
         snapshot = _safe(sound.snapshot)
         battery = _safe(_battery)
+        active_network = next((item for item in networks if item.active), None)
         return {
             "wifi_enabled": _safe(network.wifi_enabled, False),
-            "wifi_active": next(
-                (item.ssid for item in networks if item.active), ""
-            ),
+            "wifi_active": active_network.ssid if active_network is not None else "",
+            "wifi_strength": active_network.strength if active_network is not None else 0,
             "wifi_networks": [item.ssid for item in networks if item.ssid],
             "bt_powered": bool(adapters) and bool(adapters[0].powered),
             "bt_connected": next(
@@ -1124,10 +1158,17 @@ class QuickSettings(ShieldedSurface):
             "battery_pct": battery.percent if battery is not None else None,
         }
 
-    def _apply_state(self, name: str, state: dict, snap_sizes: bool) -> None:
+    def _apply_state(
+        self, name: str, state: dict, snap_sizes: bool, cached: bool = False
+    ) -> None:
         if name in ("main", "wifi"):
             enabled = state["wifi_enabled"]
             active = state["wifi_active"]
+            icon = _wifi_icon(enabled, active, state["wifi_strength"])
+            self._tiles["wifi"].set_icon_pixmap(images.asset_pixmap(icon, 26))
+            status_bar = getattr(self.panel, "bar", None)
+            if status_bar is not None and hasattr(status_bar, "set_wifi_icon"):
+                status_bar.set_wifi_icon(icon)
             self._set_tile("wifi", enabled, "Wi-Fi")
             self._tiles["wifi"].set_subtitle(active)
             self._tiles["wifi"].setToolTip(active or "Wi-Fi off")
@@ -1173,38 +1214,46 @@ class QuickSettings(ShieldedSurface):
                 ),
                 0,
             ) if snapshot is not None else 0
-            self._live_target["volume"] = output
-            self.volume.blockSignals(True)
-            self.volume.setValue(percent)
-            self.volume.blockSignals(False)
-            self._output.blockSignals(True)
-            self._output.setValue(percent)
-            self._output.blockSignals(False)
-            if name == "sound" and snapshot is not None:
-                self._fill_combo(
-                    self._output_combo, snapshot.outputs, snapshot.default_output
-                )
-                self._fill_combo(
-                    self._input_combo, snapshot.inputs, snapshot.default_input
-                )
-                input_name = snapshot.default_input
-                self._live_target["input"] = input_name
-                self._input.blockSignals(True)
-                self._input.setValue(
-                    next(
-                        (
-                            device.volume
-                            for device in snapshot.inputs
-                            if device.name == input_name
-                        ),
-                        0,
+            # A cached snapshot predates the user's last volume change. Never
+            # paint it over the sliders or the chosen device: only a fresh read
+            # is allowed to move them. This is what made full volume jump back
+            # to 99% every time the menu opened.
+            if not cached:
+                self._live_target["volume"] = output
+                if not self.volume.isSliderDown():
+                    self.volume.blockSignals(True)
+                    self.volume.setValue(percent)
+                    self.volume.blockSignals(False)
+                if not self._output.isSliderDown():
+                    self._output.blockSignals(True)
+                    self._output.setValue(percent)
+                    self._output.blockSignals(False)
+                if name == "sound" and snapshot is not None:
+                    self._fill_combo(
+                        self._output_combo, snapshot.outputs, snapshot.default_output
                     )
-                )
-                self._input.blockSignals(False)
+                    self._fill_combo(
+                        self._input_combo, snapshot.inputs, snapshot.default_input
+                    )
+                    input_name = snapshot.default_input
+                    self._live_target["input"] = input_name
+                    if not self._input.isSliderDown():
+                        self._input.blockSignals(True)
+                        self._input.setValue(
+                            next(
+                                (
+                                    device.volume
+                                    for device in snapshot.inputs
+                                    if device.name == input_name
+                                ),
+                                0,
+                            )
+                        )
+                        self._input.blockSignals(False)
 
         level = state["brightness"]
         self.backlight_row.setVisible(level is not None)
-        if level is not None:
+        if level is not None and not self.backlight.isSliderDown():
             self.backlight.blockSignals(True)
             self.backlight.setValue(level)
             self.backlight.blockSignals(False)
@@ -1236,7 +1285,10 @@ class QuickSettings(ShieldedSurface):
         # The click has already flipped the checkable tile/switch. The cached
         # snapshot still describes the old state: forget it so this refresh
         # (and any page switch in the meantime) cannot paint it back over the
-        # user's choice. The fresh read restores the truth once it lands.
+        # user's choice. Bump the generation too, so a read already in flight
+        # from before the click is discarded when it lands. The fresh read
+        # started after the write restores the truth.
+        self._refresh_serial += 1
         self._last_state = None
         refresh = lambda _result: self._refresh_page(
             "main", snap_sizes=snap_sizes, reuse_cache=False
@@ -1247,6 +1299,10 @@ class QuickSettings(ShieldedSurface):
 
     def _toggle_wifi(self, _checked: bool = False) -> None:
         from oxide_settings import network
+
+        # Qt has already flipped the checkable main button; bring its
+        # connected arrow along now, not a daemon read later.
+        self._set_tile("wifi", self._tiles["wifi"].body.isChecked())
 
         def work() -> None:
             value = not _safe(network.wifi_enabled, False)
@@ -1263,6 +1319,9 @@ class QuickSettings(ShieldedSurface):
 
     def _toggle_bluetooth(self, _checked: bool = False) -> None:
         from oxide_settings import bluetooth
+
+        # The body and its connected arrow change together, on the click.
+        self._set_tile("bluetooth", self._tiles["bluetooth"].body.isChecked())
 
         def work() -> None:
             adapters = _safe(bluetooth.adapters, []) or []
@@ -1298,6 +1357,9 @@ class QuickSettings(ShieldedSurface):
     def _set_profile(self, mode: str) -> None:
         from oxide_settings import power
 
+        # Same pair as the other tiles: the main button and its arrow change
+        # on the click, before the daemon confirms the profile.
+        self._set_tile("power", mode != "balanced")
         self._backend_then_refresh(
             "power-profile",
             lambda: _safe(lambda: power.set_profile(mode)),
@@ -1446,11 +1508,112 @@ class QuickSettings(ShieldedSurface):
         self._prefetch_state()
         self.close_surface()
 
+    def close_for_session_end(self) -> None:
+        """Close the menu as the session's exit animation starts.
+
+        No prefetch here: nothing will open again after the session ends.
+        """
+        self.close_surface()
+
 
 def _battery():
     from oxide_settings import power
 
     return power.battery()
+
+
+class MonthView(QWidget):
+    """A month grid with our own day cells, not the stock calendar widget.
+
+    The stock widget brings its own header, table and scroll area, none of
+    which follow the panel's palette. Drawing the six-week grid here keeps one
+    look: a quiet month title, a weekday row, and rounded day cells whose
+    today/selected states are plain style properties.
+    """
+
+    WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    ROWS = 6
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("CalendarMonthView")
+        today = QDate.currentDate()
+        self.month = QDate(today.year(), today.month(), 1)
+        self.selected = today
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(4)
+        self.previous = QPushButton(self)
+        self.previous.setObjectName("CalendarNav")
+        self.previous.setIcon(images.asset_pixmap("chevron-left.svg", 16))
+        self.previous.setIconSize(QSize(16, 16))
+        self.previous.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.previous.clicked.connect(lambda: self._step(-1))
+        self.title = QLabel(self)
+        self.title.setObjectName("CalendarTitle")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.next = QPushButton(self)
+        self.next.setObjectName("CalendarNav")
+        self.next.setIcon(images.asset_pixmap("chevron-right.svg", 16))
+        self.next.setIconSize(QSize(16, 16))
+        self.next.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.next.clicked.connect(lambda: self._step(1))
+        header.addWidget(self.previous)
+        header.addWidget(self.title, 1)
+        header.addWidget(self.next)
+        outer.addLayout(header)
+
+        weekdays = QHBoxLayout()
+        weekdays.setContentsMargins(0, 0, 0, 0)
+        weekdays.setSpacing(2)
+        for day in self.WEEKDAYS:
+            label = QLabel(day, self)
+            label.setObjectName("CalendarWeekday")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            weekdays.addWidget(label, 1)
+        outer.addLayout(weekdays)
+
+        self.cells = QGridLayout()
+        self.cells.setContentsMargins(0, 0, 0, 0)
+        self.cells.setSpacing(2)
+        outer.addLayout(self.cells)
+        self._render()
+
+    def _step(self, months: int) -> None:
+        self.month = self.month.addMonths(months)
+        self._render()
+
+    def _choose(self, date: QDate) -> None:
+        self.selected = date
+        self.month = QDate(date.year(), date.month(), 1)
+        self._render()
+
+    def _render(self) -> None:
+        while self.cells.count():
+            item = self.cells.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.title.setText(self.month.toString("MMMM yyyy"))
+        today = QDate.currentDate()
+        offset = (self.month.dayOfWeek() - 1) % 7  # Monday is the first column
+        first = self.month.addDays(1 - self.month.day() - offset)
+        for index in range(self.ROWS * 7):
+            date = first.addDays(index)
+            button = QPushButton(str(date.day()), self)
+            button.setObjectName("CalendarDay")
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setProperty("outside", date.month() != self.month.month())
+            button.setProperty("today", date == today)
+            button.setProperty("selected", date == self.selected)
+            button.clicked.connect(
+                lambda _checked=False, chosen=date: self._choose(chosen)
+            )
+            self.cells.addWidget(button, index // 7, index % 7)
 
 
 class Calendar(ShieldedSurface):
@@ -1464,16 +1627,21 @@ class Calendar(ShieldedSurface):
 
     def _build(self) -> None:
         outer = QVBoxLayout(self.plate)
-        outer.setContentsMargins(8, 8, 8, 8)
-        outer.setSpacing(6)
-        self.grid = QCalendarWidget(self.plate)
-        self.grid.setObjectName("CalendarGrid")
-        self.grid.setVerticalHeaderFormat(
-            QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
-        )
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(10)
+        self.grid = MonthView(self.plate)
         outer.addWidget(self.grid)
+        separator = QFrame(self.plate)
+        separator.setObjectName("HeaderSeparator")
+        separator.setFixedHeight(1)
+        outer.addWidget(separator)
         self.notifications = QListWidget(self.plate)
         self.notifications.setObjectName("CalendarNotifications")
+        self.notifications.setFixedHeight(150)
+        self.notifications.setSelectionMode(
+            QAbstractItemView.SelectionMode.NoSelection
+        )
+        self.notifications.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         outer.addWidget(self.notifications)
 
     def open_at(self) -> None:
@@ -1491,6 +1659,10 @@ class Calendar(ShieldedSurface):
                 ]
                 if labels:
                     self.notifications.addItem(" - ".join(labels[:2]))
+        if self.notifications.count() == 0:
+            empty = QListWidgetItem("No notifications")
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.notifications.addItem(empty)
         self.plate.adjustSize()
         window = self.panel.window_size()
         bar = self.panel.bar_rect()

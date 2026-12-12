@@ -584,6 +584,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// panel above it. The coordinates are relative to the output, which is the
     /// space render elements are laid out in.
     fn minimize_target(&self, window: &WindowElement) -> Option<Point<f64, Logical>> {
+        if let Some(app_id) = window.app_id() {
+            if let Some(target) = self.dock_targets.get(&app_id) {
+                return Some(*target);
+            }
+        }
         let output = super::output_for_window(&self.space, window)?;
         let geometry = self.space.output_geometry(&output)?;
         Some(minimize_point(geometry.size))

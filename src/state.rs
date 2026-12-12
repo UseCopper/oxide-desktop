@@ -166,6 +166,9 @@ pub struct PendingSessionEnd {
     pub windows: Vec<u64>,
     /// When they were asked.
     pub asked_at: Instant,
+    /// When every asked window was gone. The close-animation grace is measured
+    /// from here, so a slow app cannot shorten it.
+    pub all_closed_at: Option<Instant>,
     /// Whether the panel has been told which of them refused.
     pub reported: bool,
     /// The windows the panel was last told were still open.
@@ -355,6 +358,8 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub show_window_preview: bool,
 
     pub minimized: Vec<(WindowElement, Point<i32, Logical>)>,
+    /// Where each app's square sits on the panel, so minimize can aim at it.
+    pub dock_targets: HashMap<String, Point<f64, Logical>>,
     pub ssd_drag: Option<SSDDrag>,
     /// The window being moved by a client-initiated move grab, if any.
     ///
@@ -1121,6 +1126,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             media_playing.clone(),
             screensaver_inhibits.clone(),
         );
+        crate::tray::start();
 
         let mut state = AnvilState {
             backend_data,
@@ -1185,6 +1191,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             renderdoc: renderdoc::RenderDoc::new().ok(),
             show_window_preview: false,
             minimized: Vec::new(),
+            dock_targets: HashMap::new(),
             ssd_drag: None,
             dragging_window: None,
             snap_candidate: None,

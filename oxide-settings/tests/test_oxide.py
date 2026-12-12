@@ -19,6 +19,15 @@ class SettingsFileTests(unittest.TestCase):
             os.environ["XDG_CONFIG_HOME"] = self.previous
         self.directory.cleanup()
 
+    def test_clock_format_defaults_to_twelve_hour_without_seconds(self):
+        self.assertEqual(oxide.clock_format(), (False, False))
+
+    def test_clock_format_round_trips_through_settings(self):
+        oxide.set_clock_format(True, True)
+        self.assertEqual(oxide.clock_format(), (True, True))
+        oxide.set_clock_format(False, False)
+        self.assertEqual(oxide.clock_format(), (False, False))
+
     def test_a_missing_file_is_no_settings(self):
         self.assertEqual(oxide.read_settings(), {})
         self.assertIsNone(oxide.accent())

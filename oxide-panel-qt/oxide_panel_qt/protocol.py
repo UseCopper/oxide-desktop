@@ -94,6 +94,13 @@ class SnapshotWindow:
 
 
 @dataclass(frozen=True)
+class TrayItem:
+    id: str
+    icon: str
+    title: str
+
+
+@dataclass(frozen=True)
 class SwitchCard:
     id: int
     width: int
@@ -115,7 +122,7 @@ class Event:
     """One compositor message, already parsed.
 
     ``kind`` is one of: snapshot, image, menu, switch, switch_end, accent,
-    closing, refusing.
+    closing, refusing, leaving, staying, tray.
     """
 
     kind: str
@@ -124,6 +131,7 @@ class Event:
     switch: SwitchEvent | None = None
     accent: tuple[float, float, float] | None = None
     ids: tuple[int, ...] = ()
+    trays: tuple[TrayItem, ...] = ()
 
 
 def parse_text(frame: bytes) -> list[str] | None:
@@ -291,8 +299,33 @@ def parse_frame(frame: bytes) -> Event | None:
         case "refusing":
             ids = _numbers(fields, 1)
             return Event("refusing", ids=tuple(ids or ()))
+        case "leaving" if len(fields) == 1:
+            return Event("leaving")
+        case "staying" if len(fields) == 1:
+            return Event("staying")
+        case "tray":
+            return _parse_tray(fields)
         case _:
             return None
+
+
+def _parse_tray(fields: list[str]) -> Event | None:
+    if len(fields) < 2:
+        return None
+    try:
+        count = int(fields[1])
+    except ValueError:
+        return None
+    if count < 0 or len(fields) != 2 + count * 3:
+        return None
+    trays: list[TrayItem] = []
+    for index in range(count):
+        base = 2 + index * 3
+        identifier, icon, title = fields[base : base + 3]
+        if not identifier:
+            return None
+        trays.append(TrayItem(identifier, icon, title))
+    return Event("tray", trays=tuple(trays))
 
 
 def _parse_snapshot(fields: list[str]) -> Event | None:

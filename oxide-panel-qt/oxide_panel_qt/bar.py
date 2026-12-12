@@ -18,15 +18,31 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QDateTime, QPoint, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QLabel, QPushButton, QWidget
+from PySide6.QtCore import QDateTime, QPoint, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPixmap,
+)
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from . import desktop, easings, images, theme
+from . import config, desktop, easings, images, theme
 from .animation import Animate, Driver, phase_value
+from .tray import TRAY_SIZE, TrayRow
 
 SQUARE_SIZE = 36
 TASK_GAP = 2
+STATUS_ICON_SIZE = 20
 ICON_SIZE = 26
 INDICATOR_HEIGHT = 6
 DOT_SIZE = 3.0
@@ -251,6 +267,139 @@ class Square(QWidget):
         event.accept()
 
 
+class TabularTimeLabel(QLabel):
+    """Draw the time in even, fixed-width cells, in the bar's own font.
+
+    Digits occupy the width of `0`, colons and letters their own widths, so
+    the time reads naturally. The whole string is centred in the clock's slot.
+    """
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        metrics = QFontMetrics(self.font())
+        digit = metrics.horizontalAdvance("0")
+        colon = metrics.horizontalAdvance(":")
+        text = self.text()
+        widths = [
+            colon if character == ":"
+            else metrics.horizontalAdvance(character) if not character.isdigit()
+            else digit
+            for character in text
+        ]
+        x = (self.width() - sum(widths)) / 2
+        painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
+        for character, width in zip(text, widths):
+            painter.drawText(
+                int(x), 0, width, self.height(), Qt.AlignmentFlag.AlignCenter, character
+            )
+            x += width
+        painter.end()
+
+
+class StatusGlyphs(QWidget):
+    """The status row as a plain widget, not a button.
+
+    It still opens the quick menu on a click, but it carries no button frame —
+    the frame belongs to the connected plate around it.
+    """
+
+    def __init__(self, panel, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("QuickButton")
+        self.panel = panel
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setToolTip("Quick settings")
+        self._pixmap = QPixmap()
+
+    def set_pixmap(self, pixmap: QPixmap) -> None:
+        self._pixmap = pixmap
+        self.setFixedWidth(pixmap.width() + 16)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().paintEvent(event)
+        if self._pixmap.isNull():
+            return
+        painter = QPainter(self)
+        painter.drawPixmap(
+            (self.width() - self._pixmap.width()) // 2,
+            (self.height() - self._pixmap.height()) // 2,
+            self._pixmap,
+        )
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        opener = getattr(self.panel, "open_quick_settings", None)
+        if opener is not None:
+            opener()
+        event.accept()
+
+
+class StatusCluster(QWidget):
+    """One connected plate: status glyphs, a hairline, then the clock."""
+
+    def __init__(self, panel, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("StatusCluster")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.glyphs = StatusGlyphs(panel, self)
+        divider = QFrame(self)
+        divider.setObjectName("StatusDivider")
+        divider.setFixedWidth(1)
+        self.clock = ClockButton(self)
+        layout.addWidget(self.glyphs)
+        layout.addWidget(divider)
+        layout.addWidget(self.clock)
+
+
+class ClockButton(QPushButton):
+    """The time, in a box whose width never changes.
+
+    The format comes from the settings app (12/24-hour, with or without
+    seconds). The slot is fixed-width, so only the format changes its size.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("ClockButton")
+        self.setFlat(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.use_24h = False
+        self.show_seconds = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(0)
+        self.time_label = TabularTimeLabel(self)
+        self.time_label.setObjectName("ClockTime")
+        self.time_label.setAlignment(
+            Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
+        )
+        layout.addWidget(self.time_label)
+        self.configure(False, False)
+
+    def configure(self, use_24h: bool, show_seconds: bool) -> None:
+        """Set the format and resize the slot for its widest possible text."""
+        self.use_24h = use_24h
+        self.show_seconds = show_seconds
+        template = ("88:88:88" if show_seconds else "88:88")
+        if not use_24h:
+            template += " AP"
+        time_width = QFontMetrics(self.font()).horizontalAdvance(template) + 4
+        self.time_label.setFixedWidth(time_width)
+        self.setFixedWidth(time_width + 16)
+
+    def set_now(self, now: QDateTime) -> None:
+        if self.use_24h:
+            fmt = "HH:mm:ss" if self.show_seconds else "HH:mm"
+        else:
+            fmt = "h:mm:ss AP" if self.show_seconds else "h:mm AP"
+        self.time_label.setText(now.toString(fmt))
+
+
 class Bar(QWidget):
     """The bar row, with squares laid out by hand.
 
@@ -271,22 +420,21 @@ class Bar(QWidget):
         self._order: list[str] = []
         self._launcher = Square(self, "launcher", self)
         self._launcher.setToolTip("Applications")
-        self._quick_button = QPushButton(self)
-        self._quick_button.setObjectName("QuickButton")
-        self._quick_button.setFlat(True)
         try:
             from oxide_settings import power
 
             has_battery = power.battery() is not None
         except Exception:  # noqa: BLE001 - no model, no battery row
             has_battery = False
-        self._quick_button.setIcon(images.status_pixmap(16, has_battery))
-        self._quick_button.setToolTip("Quick settings")
-        if hasattr(self.panel, "open_quick_settings"):
-            self._quick_button.clicked.connect(self.panel.open_quick_settings)
-        self._clock = QPushButton(self)
-        self._clock.setObjectName("ClockButton")
-        self._clock.setFlat(True)
+        self._battery_present = has_battery
+        self._wifi_icon = "wifi-off.svg"
+        self._status = StatusCluster(self.panel, self)
+        self.tray = TrayRow(self.panel, self)
+        self._quick_button = self._status.glyphs
+        self._quick_button.set_pixmap(
+            images.status_pixmap(STATUS_ICON_SIZE, has_battery, self._wifi_icon)
+        )
+        self._clock = self._status.clock
         self._clock.setToolTip("Calendar")
         if hasattr(self.panel, "open_calendar"):
             self._clock.clicked.connect(self.panel.open_calendar)
@@ -317,6 +465,7 @@ class Bar(QWidget):
         self._entered = False
         self._start_offset = 0
         self._intro_active = False
+        self._intro_serial = 0
         self._first_population = True
         self.setProperty("position", panel.panel_position)
         self._clock_width = 0
@@ -328,6 +477,19 @@ class Bar(QWidget):
         self._tick_clock()
 
     # -------------------------------------------------------------- helpers
+
+    def set_wifi_icon(self, name: str) -> None:
+        """Follow the radio: full, weaker, or crossed out when disconnected."""
+        if name == self._wifi_icon:
+            return
+        self._wifi_icon = name
+        self._quick_button.set_pixmap(
+            images.status_pixmap(STATUS_ICON_SIZE, self._battery_present, name)
+        )
+
+    def set_tray_items(self, trays: list) -> None:
+        """The compositor's tray list arrived; rebuild the row."""
+        self.tray.set_items(trays)
 
     def is_launcher(self, square: Square) -> bool:
         return square is self._launcher
@@ -347,35 +509,32 @@ class Bar(QWidget):
     # ---------------------------------------------------------------- clock
 
     def _tick_clock(self) -> None:
-        self._clock.setText(QDateTime.currentDateTime().toString("ddd HH:mm:ss"))
-        clock_width = self._clock.sizeHint().width()
-        quick_width = self._quick_button.sizeHint().width()
-        # Only a clock whose width actually changed needs the row relaid out.
-        # Doing it every second snapped a slot slide to its end under the
-        # pointer on the second it happened to be running.
-        def place() -> None:
-            clock_x = self.width() - BAR_PADDING - clock_width
-            quick_x = clock_x - 6 - quick_width
-            self._clock.setGeometry(clock_x, 0, clock_width, self.height())
-            self._quick_button.setGeometry(quick_x, 0, quick_width, self.height())
+        # Time only: the date lives in the calendar. The format is configurable
+        # in Settings and picked up on the next tick, with a width change only
+        # when the format itself changes.
+        use_24h, seconds = config.clock_format()
+        if (self._clock.use_24h, self._clock.show_seconds) != (use_24h, seconds):
+            self._clock.configure(use_24h, seconds)
+        self._clock.set_now(QDateTime.currentDateTime())
+        self._place_right()
 
-        right_width = clock_width + 6 + quick_width
-        if clock_width != self._clock_width:
-            self._clock_width = clock_width
-            self._right_width = right_width
-            place()
-            # A snap while a slot is opening used to put every square at its
-            # final place for one frame, then the still-running slide pulled
-            # them back. The clock's proportional digits change width now and
-            # then, which is what triggered it. Defer the row to the end of the
-            # slot change instead.
-            if self._slot_busy:
-                self._relayout_after_slot = True
-            else:
-                self._relayout(animate=False)
-        else:
-            self._right_width = right_width
-            place()
+    def _place_right(self) -> None:
+        # The cluster is one plate; its children keep their own widths but are
+        # positioned by its layout, so only the plate needs moving.
+        width = self._quick_button.width() + 1 + self._clock.width()
+        x = self.width() - BAR_PADDING - width
+        self._status.setGeometry(x, 0, width, self.height())
+        tray_width = (
+            sum(glyph.width() for glyph in self.tray.glyphs) + self.tray.arrow.width()
+        )
+        tray_height = min(TRAY_SIZE + 8, self.height())
+        self.tray.setGeometry(
+            x - 8 - tray_width, (self.height() - tray_height) // 2,
+            tray_width, tray_height,
+        )
+        self._clock_width = self._clock.width()
+        self._right_width = width + 8 + tray_width
+        self._send_dock_positions()
 
     # ---------------------------------------------------------------- sync
 
@@ -470,6 +629,7 @@ class Bar(QWidget):
             pass
         else:
             self._relayout(animate=False)
+        self._send_dock_positions()
 
     # --------------------------------------------------------- slot changes
 
@@ -614,6 +774,7 @@ class Bar(QWidget):
                 square.alpha = 1.0
                 square.update()
         self._relayout(animate=False)
+        self._send_dock_positions()
 
     # -------------------------------------------------------------- geometry
 
@@ -627,6 +788,33 @@ class Bar(QWidget):
             positions[key] = QPoint(x, max(0, (self.height() - SQUARE_SIZE) // 2))
             x += SQUARE_SIZE + TASK_GAP
         return positions
+
+    def _send_dock_positions(self) -> None:
+        """Tell the compositor where each app's square is.
+
+        Minimize aims at this point instead of the middle of the bar, so a
+        window shrinks towards its own icon like it does on macOS.
+        """
+        channel = getattr(self.panel, "channel", None)
+        if channel is None:
+            return
+        positions = self._positions()
+        fields: list[str] = []
+        for key in self._order:
+            if key.startswith("#"):
+                continue  # session-only key, never reused next time
+            position = positions.get(key)
+            if position is None:
+                continue
+            identifier = key.replace("\t", " ").replace("\n", " ")
+            fields.extend(
+                (
+                    identifier,
+                    str(position.x() + SQUARE_SIZE // 2),
+                    str(position.y() + SQUARE_SIZE // 2),
+                )
+            )
+        channel.send(f"dock\t{len(fields) // 3}\t" + "\t".join(fields))
 
     def _relayout(self, animate: bool = False) -> None:
         bar_height = self.height()
@@ -648,13 +836,7 @@ class Bar(QWidget):
                 self._move_to(square, final)
             elif not animate and key != self._drag_key:
                 square.move(final)
-        clock_width = self._clock.sizeHint().width()
-        quick_width = self._quick_button.sizeHint().width()
-        clock_x = self.width() - BAR_PADDING - clock_width
-        self._clock.setGeometry(clock_x, 0, clock_width, bar_height)
-        self._quick_button.setGeometry(
-            clock_x - 6 - quick_width, 0, quick_width, bar_height
-        )
+        self._place_right()
         if self._drag_square is not None:
             self._place_carried()
 
@@ -862,6 +1044,8 @@ class Bar(QWidget):
     def play_intro(self) -> None:
         """Slide the bar in from its own edge, once, at startup."""
         distance = -self.height() if self.panel.panel_position == "top" else self.height()
+        self._intro_serial += 1
+        serial = self._intro_serial
         self._intro_active = True
         # Tuck it away before the first frame. The panel does its service setup
         # before the event loop turns, so waiting for the first tick to move the
@@ -872,6 +1056,8 @@ class Bar(QWidget):
 
         def tick(_dt: float) -> bool:
             nonlocal start
+            if serial != self._intro_serial:
+                return False
             if start is None:
                 # Start the clock on the first frame, not when this was
                 # scheduled: a slow startup used to outlast the whole intro,
@@ -887,6 +1073,40 @@ class Bar(QWidget):
             return not done
 
         self.driver.add(tick)
+
+    def play_outro(self) -> None:
+        """Slide the bar back out of its edge when the session leaves.
+
+        The startup slide is an ease-out from off-screen to rest; this is
+        that same motion played backwards — an ease-in from rest back to the
+        edge — so the panel leaves the way it arrived.
+        """
+        distance = -self.height() if self.panel.panel_position == "top" else self.height()
+        self._intro_serial += 1
+        serial = self._intro_serial
+        start: float | None = None
+
+        def tick(_dt: float) -> bool:
+            nonlocal start
+            if serial != self._intro_serial:
+                return False
+            if start is None:
+                start = self.driver.now()
+                return True
+            t = min(1.0, (self.driver.now() - start) / (BAR_SLIDE_MS / 1000.0))
+            value, done = phase_value(easings.ease_in, t)
+            self._set_intro_offset(round(distance * value))
+            if done:
+                self._intro_active = False
+            return not done
+
+        self.driver.add(tick)
+
+    def cancel_outro(self) -> None:
+        """Bring the bar back when a shutdown turns out to be refused."""
+        self._intro_serial += 1
+        self._intro_active = False
+        self._set_intro_offset(0)
 
     def _set_intro_offset(self, offset: int) -> None:
         if self._start_offset == offset:

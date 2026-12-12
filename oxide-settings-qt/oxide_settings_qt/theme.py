@@ -134,7 +134,7 @@ QTreeWidget::item:selected {
     color: #ffffff;
 }
 QTreeWidget::item:hover:!selected {
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: rgba(255, 255, 255, 0.05);
 }
 QTreeWidget::item:disabled {
     color: rgba(232, 232, 232, 0.45);
@@ -162,7 +162,7 @@ QListWidget::item:selected {
     color: #ffffff;
 }
 QListWidget::item:hover:!selected {
-    background-color: rgba(255, 255, 255, 0.07);
+    background-color: rgba(255, 255, 255, 0.05);
 }
 QTreeView#FileView {
     background-color: #242424;
@@ -204,7 +204,7 @@ QListWidget#FilePlaces::item:selected {
     color: #ffffff;
 }
 QListWidget#FilePlaces::item:hover:!selected {
-    background-color: rgba(255, 255, 255, 0.07);
+    background-color: rgba(255, 255, 255, 0.05);
 }
 QScrollArea#CrumbScroll {
     background: transparent;
@@ -599,7 +599,7 @@ class Theme(QObject):
             "accent_hover": _rgba(self.accent, 0.38),
             "accent_faint": _rgba(self.accent, 0.18),
             "accent_soft_rgba": _rgba(self.accent, 0.22),
-            "accent_select": _rgba(self.accent, 0.28),
+            "accent_select": _rgba(self.accent, 0.16),
             "accent_badge": _rgba(self.accent, 0.28),
             "accent_badge_border": _rgba(self.accent, 0.50),
             "accent_fill": _rgba(self.accent, 0.65),

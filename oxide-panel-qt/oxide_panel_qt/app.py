@@ -118,6 +118,7 @@ class PanelWindow(QWidget):
             self.quick,
             self.calendar,
             self.switcher,
+            self.bar.tray.overflow,
         ]
 
     def _resize_to_screen(self) -> None:
@@ -521,6 +522,16 @@ class PanelWindow(QWidget):
             self.session.closing(event.ids)
         elif kind == "refusing":
             self.session.refusing(event.ids)
+        elif kind == "leaving":
+            # Both logout and shutdown: the desktop is leaving, so take the
+            # question off screen while its reverse-intro animation plays.
+            self.bar.play_outro()
+            self.quick.close_for_session_end()
+            self.session.close_for_session_end()
+        elif kind == "staying":
+            self.bar.cancel_outro()
+        elif kind == "tray":
+            self.bar.set_tray_items(list(event.trays))
 
     def _snapshot(self, windows) -> None:
         self.windows = list(windows)

@@ -135,18 +135,20 @@ def _placeholder(size: int) -> QPixmap:
     return pixmap
 
 
-def status_pixmap(size: int = 18, battery: bool = True) -> QPixmap:
+def status_pixmap(
+    size: int = 18, battery: bool = True, wifi: str = "wifi.svg"
+) -> QPixmap:
     """The status icons in one row for the bar's quick-settings button."""
-    key = ("status", size, battery)
+    key = ("status", size, battery, wifi)
     cached = _asset_cache.get(key)
     if cached is not None:
         return cached
-    names = ("wifi.svg", "volume.svg")
+    names = (wifi, "volume.svg")
     if battery:
         names += ("battery.svg",)
     # A little air between glyphs keeps them from reading as one smeared blob
     # at bar size; the trailing gap balances the row inside the button.
-    spacing = max(2, size // 6)
+    spacing = max(2, size // 10)
     width = size * len(names) + spacing * (len(names) - 1)
     result = QPixmap(width, size)
     result.fill(Qt.GlobalColor.transparent)

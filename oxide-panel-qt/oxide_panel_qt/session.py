@@ -249,6 +249,10 @@ class SessionDialog(ShieldedSurface):
             quick._set_confirming(False)
         self._close()
 
+    def close_for_session_end(self) -> None:
+        """Take the dialog down when the desktop starts leaving."""
+        self._close()
+
     def _close(self) -> None:
         if not self.is_open():
             return

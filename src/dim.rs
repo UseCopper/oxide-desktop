@@ -112,6 +112,7 @@ impl Dim {
 
 /// How long the screen takes to go black when the session ends.
 ///
+/// How long the blackout takes to cover the screen when the session leaves.
 /// Longer than the dim's fade: this one is not a piece of furniture arriving,
 /// it is the session leaving, and a cut to whatever is behind the compositor is
 /// what it is there to avoid.

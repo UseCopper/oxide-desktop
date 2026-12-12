@@ -85,6 +85,21 @@ def remove_setting(key: str) -> None:
         _write(values)
 
 
+def clock_format() -> tuple[bool, bool]:
+    """``(24-hour, show seconds)``; the defaults are 12-hour, no seconds."""
+    values = read_settings()
+
+    def enabled(key: str) -> bool:
+        return values.get(key, "").strip().lower() in ("true", "1", "yes", "on")
+
+    return enabled("clock-24h"), enabled("clock-seconds")
+
+
+def set_clock_format(use_24h: bool, show_seconds: bool) -> None:
+    write_setting("clock-24h", "true" if use_24h else "false")
+    write_setting("clock-seconds", "true" if show_seconds else "false")
+
+
 def accent() -> str | None:
     value = read_settings().get("accent")
     if not value:

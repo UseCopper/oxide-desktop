@@ -93,36 +93,93 @@ QWidget#PanelWindow {{
 QWidget#Bar {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {BAR_PANEL_ALPHA});
 }}
-QLabel#Clock, QPushButton#ClockButton, QPushButton#QuickButton {{
-    color: {TEXT};
-    font-weight: 500;
-    padding: 0 4px;
+/* The right-hand cluster: one plate; the status glyphs and the clock are two
+   separate elements inside it, divided by a hairline. */
+QWidget#StatusCluster {{
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 0;
 }}
-QPushButton#ClockButton, QPushButton#QuickButton {{
+QWidget#QuickButton {{
+    background: transparent;
+    border: none;
+}}
+QWidget#QuickButton:hover {{
+    background-color: rgba(255, 255, 255, 0.06);
+}}
+QPushButton#ClockButton {{
     background: transparent;
     border: none;
     border-radius: 0;
     min-height: 30px;
+    padding: 0;
+    color: {TEXT};
+    font-weight: 500;
 }}
-QPushButton#ClockButton:hover, QPushButton#QuickButton:hover {{
-    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
+QPushButton#ClockButton:hover {{
+    background-color: rgba(255, 255, 255, 0.06);
+}}
+QFrame#StatusDivider {{
+    background-color: rgba(255, 255, 255, 0.12);
+    border: none;
+}}
+/* The tray sits just left of the status cluster. Its icons are plain widgets;
+   dragging them reorders the row, and the chevron opens the hidden icons. */
+QWidget#TrayRow {{
+    background: transparent;
+    border: none;
+}}
+QWidget#TrayGlyph {{
+    background: transparent;
+    border: none;
+}}
+QWidget#TrayGlyph:hover {{
+    background-color: rgba(255, 255, 255, 0.06);
+}}
+QPushButton#TrayArrow {{
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 0;
+    padding: 0;
+}}
+QPushButton#TrayArrow:hover {{
+    border-color: rgba(255, 255, 255, 0.16);
+}}
+QFrame#TrayOverflow {{
+    background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {DIALOG_PANEL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {MENU_EDGE_ALPHA});
+    border-radius: 0;
+}}
+QWidget#TrayOverflowRow {{
+    background: transparent;
+}}
+QWidget#TrayOverflowRow:hover {{
+    background-color: rgba(255, 255, 255, 0.06);
+}}
+QLabel#TrayOverflowLabel {{
+    color: {TEXT};
+}}
+QLabel#ClockTime {{
+    color: {TEXT};
+    font-weight: 500;
+    background: transparent;
 }}
 QPushButton:pressed {{
     margin-top: 2px;
     margin-bottom: -2px;
 }}
-/* The app menu opened by a right click: the bar's fill, the same radius. */
+/* The app menu: one plate; its actions are flat rows divided by hairlines. */
 QFrame#ContextMenu {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {BAR_PANEL_ALPHA});
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: {MENU_RADIUS}px;
-    padding: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 0;
+    padding: 0;
 }}
 QPushButton#ContextRow {{
-    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
+    background: transparent;
     border: none;
-    border-radius: {CELL_RADIUS}px;
-    padding: 0 10px;
+    border-radius: 0;
+    padding: 6px 10px;
     min-height: 30px;
     text-align: left;
     color: {TEXT};
@@ -189,7 +246,7 @@ QWidget#QuickViewport {{
 }}
 
 QPushButton#QuickTopButton, QPushButton#QuickBack,
-QPushButton#QuickPageToggle, QComboBox#QuickCombo {{
+QComboBox#QuickCombo {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
@@ -202,8 +259,33 @@ QComboBox#QuickCombo {{
 }}
 /* Outlined controls brighten their border on hover; the fill stays put. */
 QPushButton#QuickTopButton:hover, QPushButton#QuickBack:hover,
-QPushButton#QuickPageToggle:hover, QComboBox#QuickCombo:hover {{
+QComboBox#QuickCombo:hover {{
     border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
+}}
+/* A menu is one plate. Its actions are flat rows with hairline separators,
+   not a stack of outlined buttons. */
+QFrame#MenuList {{
+    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
+    border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border-radius: 0;
+}}
+QFrame#MenuSeparator {{
+    background-color: rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    border: none;
+}}
+QPushButton#MenuRow {{
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    color: {TEXT};
+    text-align: left;
+    padding: 0 10px;
+}}
+QPushButton#MenuRow:hover {{
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
+}}
+QPushButton#MenuRow:checked {{
+    background-color: rgba({r}, {g}, {b}, {TASK_FOCUSED_ALPHA});
 }}
 /* The device dropdown is a small plate too, not the toolkit's white default.
    Its list is a separate popup window, so it needs its own rules. */
@@ -323,6 +405,8 @@ QListWidget#QuickList {{
 }}
 QListWidget#QuickList::item {{
     background: transparent;
+    border-bottom: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    padding: 6px 8px;
 }}
 QListWidget#QuickList::item:hover {{
     background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
@@ -370,33 +454,68 @@ QSlider#QuickSlider::handle:horizontal {{
     background-color: rgb({r}, {g}, {b});
     border: none;
 }}
-QCalendarWidget#CalendarGrid {{
-    background-color: #242424;
-    color: {TEXT};
+/* The calendar: the panel's own month, not a stock widget with its own idea
+   of what a header and a selected day look like. */
+QWidget#CalendarMonthView {{
+    background: transparent;
+}}
+QPushButton#CalendarNav {{
+    background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
+    min-width: 26px;
+    max-width: 26px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0;
 }}
-QCalendarWidget#CalendarGrid QWidget,
-QCalendarWidget#CalendarGrid QTableView {{
-    background-color: #242424;
+QPushButton#CalendarNav:hover {{
+    border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
+}}
+QLabel#CalendarTitle {{
     color: {TEXT};
-    selection-background-color: rgb({r}, {g}, {b});
-    selection-color: #ffffff;
-}}
-QCalendarWidget#CalendarGrid QToolButton {{
+    font-size: 11pt;
+    font-weight: 600;
     background: transparent;
-    border: none;
+}}
+QLabel#CalendarWeekday {{
+    color: rgba(232, 232, 232, 0.5);
+    font-size: 8pt;
+    font-weight: 600;
+    background: transparent;
+}}
+QPushButton#CalendarDay {{
+    background-color: rgba(255, 255, 255, 0.03);
+    border: 1px solid transparent;
+    border-radius: 0;
+    min-height: 34px;
     color: {TEXT};
 }}
-QCalendarWidget#CalendarGrid QHeaderView::section {{
-    background-color: #242424;
-    color: rgba(232, 232, 232, 0.6);
-    border: none;
+QPushButton#CalendarDay:hover {{
+    background-color: rgba(255, 255, 255, 0.10);
+}}
+QPushButton#CalendarDay[outside="true"] {{
+    color: rgba(232, 232, 232, 0.28);
+}}
+QPushButton#CalendarDay[today="true"] {{
+    border-color: rgba(255, 255, 255, 0.55);
+}}
+QPushButton#CalendarDay[selected="true"] {{
+    background-color: rgb({r}, {g}, {b});
+    border-color: transparent;
+    color: #ffffff;
 }}
 QListWidget#CalendarNotifications {{
-    background-color: transparent;
+    background-color: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
     border-radius: 0;
+}}
+QListWidget#CalendarNotifications::item {{
+    background: transparent;
+    border-radius: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
+    padding: 6px 8px;
+    color: {TEXT};
 }}
 QFrame#HeaderSeparator {{
     background-color: rgba(255, 255, 255, {CELL_EDGE_ALPHA});

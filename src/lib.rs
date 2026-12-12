@@ -26,6 +26,7 @@ pub mod settings;
 pub mod shell;
 pub mod state;
 pub mod text;
+pub mod tray;
 #[cfg(feature = "udev")]
 pub mod udev;
 #[cfg(feature = "winit")]
