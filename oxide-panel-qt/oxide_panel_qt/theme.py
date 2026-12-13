@@ -104,7 +104,7 @@ QWidget#QuickButton {{
     border: none;
 }}
 QWidget#QuickButton:hover {{
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
 }}
 QPushButton#ClockButton {{
     background: transparent;
@@ -116,7 +116,7 @@ QPushButton#ClockButton {{
     font-weight: 500;
 }}
 QPushButton#ClockButton:hover {{
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
 }}
 QFrame#StatusDivider {{
     background-color: rgba(255, 255, 255, 0.12);
@@ -133,7 +133,7 @@ QWidget#TrayGlyph {{
     border: none;
 }}
 QWidget#TrayGlyph:hover {{
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
 }}
 QPushButton#TrayArrow {{
     background: transparent;
@@ -142,7 +142,7 @@ QPushButton#TrayArrow {{
     padding: 0;
 }}
 QPushButton#TrayArrow:hover {{
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
 }}
 QFrame#TrayOverflow {{
     background-color: rgba({BAR_PANEL[0]}, {BAR_PANEL[1]}, {BAR_PANEL[2]}, {DIALOG_PANEL_ALPHA});
@@ -153,7 +153,7 @@ QWidget#TrayOverflowRow {{
     background: transparent;
 }}
 QWidget#TrayOverflowRow:hover {{
-    background-color: rgba(255, 255, 255, 0.06);
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
 }}
 QLabel#TrayOverflowLabel {{
     color: {TEXT};
