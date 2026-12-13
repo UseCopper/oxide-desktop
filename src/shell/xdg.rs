@@ -135,6 +135,9 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         // the surface is not already configured
         let window = WindowElement(Window::new_wayland_window(surface.clone()));
         tracing::debug!(app_id = ?window.app_id(), "new toplevel");
+        if super::is_lock_window(&window) {
+            window.set_ssd(false);
+        }
         if super::is_panel_window(&window) {
             // The panel is the desktop's furniture, not a window that was
             // opened: no open animation, no decoration, no keyboard, and its
@@ -470,8 +473,9 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
                     .map(|mode| mode == Mode::ServerSide);
                 if let Some(is_ssd) = decoration_is_ssd {
                     // The panel negotiates a decoration like any Qt window,
-                    // and never gets one.
-                    if !super::is_panel_window(window) {
+                    // and never gets one. Neither does the lock screen: a
+                    // header bar over a locked output is not a lock.
+                    if !super::is_panel_window(window) && !super::is_lock_window(window) {
                         window.set_ssd(is_ssd);
                     }
                 }

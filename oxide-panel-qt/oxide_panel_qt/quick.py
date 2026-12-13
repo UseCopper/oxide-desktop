@@ -1496,12 +1496,9 @@ class QuickSettings(ShieldedSurface):
         )
 
     def _lock(self) -> None:
-        import subprocess
-
-        try:
-            subprocess.Popen(["loginctl", "lock-session"])
-        except OSError:
-            pass
+        begin = getattr(self.panel, "begin_lock", None)
+        if begin is not None:
+            begin()
         self.dismissed()
 
     def _ask_confirm(self, what: str) -> None:

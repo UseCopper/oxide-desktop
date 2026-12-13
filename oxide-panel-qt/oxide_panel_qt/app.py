@@ -33,6 +33,7 @@ from PySide6.QtGui import QCursor, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 from . import config, notifications, polkit, sound, theme
+from . import lock
 from .animation import Driver
 from .bar import Bar, Square
 from . import channel as channel_module
@@ -91,6 +92,9 @@ class PanelWindow(QWidget):
         self.channel.connected.connect(self._connected)
         self.channel.disconnected.connect(self._disconnected)
         self.channel.event.connect(self._dispatch)
+        # The session's own lock request (loginctl) and the Lock button both
+        # end in the same Qt lock screen.
+        lock.watch_logind(self._lock_requested)
 
         screen = QApplication.primaryScreen()
         if screen is not None:
@@ -420,6 +424,21 @@ class PanelWindow(QWidget):
 
     def drag_ended(self, _square: Square) -> None:
         self._dragging = False
+
+    def _lock_requested(self) -> None:
+        """The session asked to lock (loginctl, or a lock handler)."""
+        self.begin_lock()
+
+    def begin_lock(self) -> None:
+        """Start the lock screen and slide the bar out with it.
+
+        The bar comes back when the lock process ends, which is the unlock.
+        """
+        if lock.running():
+            return
+        self.bar.play_outro()
+        if not lock.start(on_exit=self.bar.play_intro):
+            self.bar.cancel_outro()
 
     def open_quick_settings(self) -> None:
         if self.quick.is_open():

@@ -1,0 +1,10 @@
+[project]
+name = "oxide-lock-qt"
+version = "0.1.0"
+description = "The Oxide lock screen, in Qt (PySide6)"
+requires-python = ">=3.12"
+dependencies = ["PySide6"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"

@@ -420,6 +420,17 @@ pub(crate) fn is_panel_window(window: &WindowElement) -> bool {
         .is_some_and(|app_id| app_id.eq_ignore_ascii_case("org.oxide.Panel"))
 }
 
+/// Whether this is the lock screen.
+///
+/// The lock is a Qt application like the panel, and this app id is what makes
+/// its window the lock rather than another window: while it is up, nothing
+/// else may take the keyboard.
+pub(crate) fn is_lock_window(window: &WindowElement) -> bool {
+    window
+        .app_id()
+        .is_some_and(|app_id| app_id.eq_ignore_ascii_case("org.oxide.Lock"))
+}
+
 /// Whether this is the settings utility, which stays a floating window.
 pub(crate) fn is_settings_window(window: &WindowElement) -> bool {
     window.app_id().is_some_and(|app_id| {
@@ -440,7 +451,23 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// moves the activated state off every other window the way the window's
     /// own frame reads it (ssd or csd). No exceptions, no separate raise call,
     /// and no site that focuses without this.
+    /// Whether the lock screen is up.
+    ///
+    /// Read from the window list rather than kept as a flag: the lock is the
+    /// lock window existing, so it cannot be left set after the window goes
+    /// (a crash of the lock process must not leave the session locked with no
+    /// way to ask again, and a successful unlock is the window closing).
+    pub fn is_locked(&self) -> bool {
+        self.space.elements().any(is_lock_window)
+    }
+
     pub fn focus_window(&mut self, window: &WindowElement) {
+        // While the lock screen is up it is the only thing that may hold the
+        // keyboard: a client asking for focus, a new window arriving, or the
+        // switcher must not get past it.
+        if self.is_locked() && !is_lock_window(window) {
+            return;
+        }
         self.space.raise_element(window, true);
         // Focusing a window raises it, and the panel goes above anything that
         // is focused: it is the desktop's own row at the edge of the screen,
