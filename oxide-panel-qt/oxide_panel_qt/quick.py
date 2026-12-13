@@ -495,7 +495,9 @@ class QuickSettings(ShieldedSurface):
         row.setFixedHeight(STATUS_HEIGHT)
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        # Tight: the top strip is a cluster of square icon buttons, not a
+        # spread-out toolbar.
+        layout.setSpacing(2)
 
         avatar = QLabel(row)
         avatar.setObjectName("QuickUserAvatar")

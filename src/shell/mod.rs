@@ -545,17 +545,32 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         tracing::info!(size = ?window.geometry().size, "lock screen recognised");
         window.set_ssd(false);
         self.space.unmap_elem(&window);
-        let origin = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|output| self.space.output_geometry(output))
-            .map(|geometry| geometry.loc)
-            .unwrap_or_default();
-        self.space.map_element(window.clone(), origin, false);
+        // The whole desktop, every output unioned, not the work area: the
+        // panel's strip is part of what the lock covers.
+        let mut bounds: Option<Rectangle<i32, Logical>> = None;
+        for output in self.space.outputs() {
+            if let Some(geometry) = self.space.output_geometry(output) {
+                bounds = Some(match bounds {
+                    None => geometry,
+                    Some(current) => {
+                        let x = current.loc.x.min(geometry.loc.x);
+                        let y = current.loc.y.min(geometry.loc.y);
+                        let right = (current.loc.x + current.size.w)
+                            .max(geometry.loc.x + geometry.size.w);
+                        let bottom = (current.loc.y + current.size.h)
+                            .max(geometry.loc.y + geometry.size.h);
+                        Rectangle::new(Point::from((x, y)), Size::from((right - x, bottom - y)))
+                    }
+                });
+            }
+        }
+        let bounds = bounds.unwrap_or_else(|| Rectangle::new(Point::from((0, 0)), Size::from((0, 0))));
+        self.space.map_element(window.clone(), bounds.loc, false);
         if let Some(toplevel) = window.0.toplevel() {
-            // No work-area bound: the lock covers the outputs themselves.
-            toplevel.with_pending_state(|state| state.bounds = None);
+            toplevel.with_pending_state(|state| {
+                state.bounds = None;
+                state.size = Some(bounds.size);
+            });
             toplevel.send_configure();
         }
         window.with_state(|state| {
