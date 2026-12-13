@@ -9,6 +9,11 @@ HERE=$(dirname "$(readlink -f "$0")")
 ROOT=$(dirname "$HERE")
 REPO=$(dirname "$ROOT")
 PYTHONPATH="$HERE:$REPO/oxide-settings${PYTHONPATH:+:$PYTHONPATH}"
+# The Rust core, when this checkout has built it (see oxide-panel-core).
+CORE="$REPO/oxide-panel-core/python"
+if [ -d "$CORE" ]; then
+    PYTHONPATH="$CORE:$PYTHONPATH"
+fi
 export PYTHONPATH
 # The panel is not a desktop application with a portal app id: Qt's portal
 # registration fails in a session that already has one, and the SVG parser's

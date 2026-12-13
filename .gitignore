@@ -27,3 +27,6 @@ __pycache__/
 .venv/
 build/
 dist/
+
+# Built Python extension of the Rust core
+/oxide-panel-core/python/

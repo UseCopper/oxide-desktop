@@ -1,0 +1,20 @@
+[package]
+name = "oxide-panel-core"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "oxide_panel_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py312"] }
+
+[features]
+# A loaded extension resolves Python's symbols from the interpreter; a test
+# binary is a standalone executable and has to link them. `cargo test` runs
+# with `--no-default-features`.
+default = ["extension-module"]
+extension-module = ["pyo3/extension-module"]

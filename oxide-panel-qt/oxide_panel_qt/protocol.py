@@ -378,3 +378,20 @@ def _parse_switch(fields: list[str]) -> Event | None:
         "switch",
         switch=SwitchEvent(x, y, width, height, selected, cards),
     )
+
+
+# The Rust core, once it is built, is the real framing: one implementation
+# shared with the compositor instead of two kept in step by hand. The Python
+# above stays as the fallback for a checkout without the extension.
+try:
+    from oxide_panel_core import (  # type: ignore[import-not-found]
+        FrameError,
+        FrameReader,
+        FrameWriter,
+        encode_text,
+        parse_text,
+        sanitize,
+        truncate,
+    )
+except ImportError:
+    pass
