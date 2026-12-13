@@ -16,6 +16,13 @@ window only draws the plate and the blurred wallpaper, which fade in as that
 black arrives. The compositor also covers the session if the lock process
 dies, so a crash never exposes the desktop.
 
+The wallpaper is the one configured in Oxide Settings, resolved exactly as the
+compositor resolves it (`wallpaper` in
+`$XDG_CONFIG_HOME/oxide-desktop/settings.conf`, then its legacy locations), and
+fitted per output with the same arithmetic as `src/background.rs`: fill crops,
+fit letterboxes, stretch distorts, center crops at the picture's own size. It
+is then blurred, so the lock shows the desktop's own picture, not a copy.
+
 The password is checked against the system's PAM stack (`system-auth`), the
 same one `login` uses, through `libpam.so.0` loaded at runtime with ctypes.
 

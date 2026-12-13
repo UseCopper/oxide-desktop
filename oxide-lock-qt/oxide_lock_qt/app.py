@@ -23,6 +23,8 @@ from PySide6.QtCore import (
     QEasingCurve,
     QObject,
     QPoint,
+    QRectF,
+    QSize,
     QPropertyAnimation,
     QRect,
     Qt,
@@ -30,7 +32,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -87,29 +89,111 @@ def date_text(now: datetime) -> str:
     return f"{now.strftime('%A, %B')} {now.day}"
 
 
-def wallpaper_path() -> str | None:
-    """The desktop's wallpaper: the setting first, then the older places."""
-    try:
-        from oxide_settings import oxide
+def _env_dir(name: str, fallback: Path) -> Path:
+    """An XDG directory: the variable when it names one, the fallback else."""
+    value = os.environ.get(name, "")
+    return Path(value) if value else fallback
 
-        value = oxide.wallpaper()
-        if value:
-            return value
-    except Exception:  # noqa: BLE001 - the lock works without the settings package
-        pass
-    candidates = []
+
+def _config_dir() -> Path:
+    return _env_dir("XDG_CONFIG_HOME", Path.home() / ".config") / "oxide-desktop"
+
+
+def _settings_values() -> dict[str, str]:
+    """`settings.conf`, read the way the compositor reads it."""
+    try:
+        text = (_config_dir() / "settings.conf").read_text(
+            encoding="utf-8", errors="replace"
+        )
+    except OSError:
+        return {}
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
+
+
+def wallpaper_mode(values: dict[str, str] | None = None) -> str:
+    """The configured fit, spelled the way the compositor spells it."""
+    values = _settings_values() if values is None else values
+    raw = values.get("wallpaper-mode", "").strip().lower()
+    if raw in ("fit", "contain", "scaled"):
+        return "fit"
+    if raw in ("stretch", "stretched"):
+        return "stretch"
+    if raw in ("center", "centre", "centered", "centred"):
+        return "center"
+    return "fill"
+
+
+def wallpaper_settings() -> tuple[str, str] | None:
+    """The wallpaper and its mode, decided exactly as `src/settings.rs` does."""
+    values = _settings_values()
+    configured = values.get("wallpaper", "").strip()
+    if configured and Path(configured).is_file():
+        return configured, wallpaper_mode(values)
+    # The legacy locations, then the environment override, in the compositor's
+    # order: its `legacy_wallpaper` is what a machine with no configured path
+    # falls back to.
     explicit = os.environ.get("OXIDE_WALLPAPER")
-    if explicit:
-        candidates.append(Path(explicit))
+    if explicit and Path(explicit).is_file():
+        return explicit, wallpaper_mode(values)
     home = Path.home()
-    for root in (
-        Path(os.environ.get("XDG_CONFIG_HOME", home / ".config")),
-        Path(os.environ.get("XDG_DATA_HOME", home / ".local" / "share")),
-    ):
+    roots = [
+        _env_dir("XDG_CONFIG_HOME", home / ".config"),
+        _env_dir("XDG_DATA_HOME", home / ".local" / "share"),
+    ]
+    for root in roots:
         for name in ("wallpaper", "background"):
             for extension in ("png", "jpg", "jpeg", "webp"):
-                candidates.append(root / "oxide" / f"{name}.{extension}")
-    return next((str(path) for path in candidates if path.is_file()), None)
+                candidate = root / "oxide" / f"{name}.{extension}"
+                if candidate.is_file():
+                    return str(candidate), wallpaper_mode(values)
+    return None
+
+
+def wallpaper_path() -> str | None:
+    """The desktop's wallpaper, resolved the compositor's way."""
+    settings = wallpaper_settings()
+    return settings[0] if settings else None
+
+
+def wallpaper_placement(
+    image: tuple[int, int], output: tuple[int, int], mode: str
+) -> tuple[QRectF, tuple[int, int]]:
+    """The source rectangle and drawn size for a fit, exactly as background.rs.
+
+    Fill crops, Fit letterboxes, Stretch distorts, and Center keeps the picture
+    at its own size and crops what does not fit.
+    """
+    iw, ih = image
+    ow, oh = output
+    whole = QRectF(0.0, 0.0, float(iw), float(ih))
+    if iw <= 0 or ih <= 0 or ow <= 0 or oh <= 0:
+        return whole, (ow, oh)
+    if mode == "fill":
+        scale = max(ow / iw, oh / ih)
+        crop_w = min(ow / scale, float(iw))
+        crop_h = min(oh / scale, float(ih))
+        source = QRectF(
+            (iw - crop_w) / 2.0, (ih - crop_h) / 2.0, crop_w, crop_h
+        )
+        return source, (ow, oh)
+    if mode == "stretch":
+        return whole, (ow, oh)
+    if mode == "fit":
+        fit = min(ow / iw, oh / ih)
+        return whole, (round(iw * fit), round(ih * fit))
+    width = min(iw, ow)
+    height = min(ih, oh)
+    source = QRectF(
+        (iw - width) / 2.0, (ih - height) / 2.0, float(width), float(height)
+    )
+    return source, (width, height)
 
 
 def _soften(pixmap: QPixmap, radius: float) -> QPixmap:
@@ -135,30 +219,76 @@ def _soften(pixmap: QPixmap, radius: float) -> QPixmap:
     return result
 
 
-def blurred_wallpaper(path: str, width: int, height: int) -> QPixmap | None:
-    """The wallpaper, fitted to the plate and blurred.
+def _decoded_wallpaper(path: str, cap_width: int, cap_height: int) -> QPixmap | None:
+    """The picture brought down to the desktop's size, as the compositor does.
 
-    Shrunk first, blurred there, and grown back: a blur at full size costs
-    hundreds of milliseconds, and the smaller copy costs single digits for the
-    same softness.
+    A wallpaper is usually much larger than the screen, and decoding it whole
+    only to crop most of it away costs time the lock does not have. The
+    compositor caps the decode too, so this is also the same picture.
     """
-    if width <= 0 or height <= 0:
+    reader = QImageReader(path)
+    reader.setAutoTransform(False)
+    size = reader.size()
+    if size.isValid() and size.width() > 0 and size.height() > 0:
+        if size.width() > cap_width or size.height() > cap_height:
+            factor = min(
+                cap_width / size.width(), cap_height / size.height()
+            )
+            scaled = QSize(
+                max(1, round(size.width() * factor)),
+                max(1, round(size.height() * factor)),
+            )
+            if scaled != size:
+                reader.setScaledSize(scaled)
+        image = reader.read()
+        if not image.isNull():
+            return QPixmap.fromImage(image)
+    pixmap = QPixmap(path)
+    return None if pixmap.isNull() else pixmap
+
+
+def blurred_wallpaper(
+    path: str, rects: list[QRect], mode: str
+) -> QPixmap | None:
+    """Each output's fit of the wallpaper, blurred, on one canvas.
+
+    The picture is placed per output exactly as the desktop places it — the
+    same crop, the same letterbox, the same size — so the lock shows the
+    wallpaper that is on the desktop, not a differently fitted copy of it.
+    """
+    if not rects:
         return None
-    source = QPixmap(path)
-    if source.isNull():
+    union = QRect(rects[0])
+    for rect in rects[1:]:
+        union = union.united(rect)
+    if union.width() <= 0 or union.height() <= 0:
         return None
-    filled = source.scaled(
-        width,
-        height,
-        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-        Qt.TransformationMode.SmoothTransformation,
-    )
-    x = max(0, (filled.width() - width) // 2)
-    y = max(0, (filled.height() - height) // 2)
-    cropped = filled.copy(x, y, width, height)
-    small_w = max(1, width // 16)
-    small_h = max(1, height // 16)
-    small = cropped.scaled(
+    source = _decoded_wallpaper(path, union.width(), union.height())
+    if source is None:
+        return None
+    canvas = QPixmap(union.width(), union.height())
+    # The desktop's clear colour, which is what a letterboxed fit shows.
+    canvas.fill(Qt.GlobalColor.black)
+    painter = QPainter(canvas)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    for rect in rects:
+        source_rect, drawn = wallpaper_placement(
+            (source.width(), source.height()), (rect.width(), rect.height()), mode
+        )
+        dest = QRectF(
+            rect.x() - union.x() + (rect.width() - drawn[0]) / 2.0,
+            rect.y() - union.y() + (rect.height() - drawn[1]) / 2.0,
+            float(drawn[0]),
+            float(drawn[1]),
+        )
+        painter.drawPixmap(dest, source, source_rect)
+    painter.end()
+
+    # Shrink, blur there, grow back: the same softness at a fraction of the
+    # cost of blurring the full canvas.
+    small_w = max(1, canvas.width() // 16)
+    small_h = max(1, canvas.height() // 16)
+    small = canvas.scaled(
         small_w,
         small_h,
         Qt.AspectRatioMode.IgnoreAspectRatio,
@@ -166,8 +296,8 @@ def blurred_wallpaper(path: str, width: int, height: int) -> QPixmap | None:
     )
     small = _soften(small, 6.0)
     result = small.scaled(
-        width,
-        height,
+        union.width(),
+        union.height(),
         Qt.AspectRatioMode.IgnoreAspectRatio,
         Qt.TransformationMode.SmoothTransformation,
     )
@@ -247,6 +377,11 @@ class LockWindow(QWidget):
             union = QRect(0, 0, 1280, 720)
         self._union = union
         self._origin = union.topLeft()
+        # Every output's rectangle in window coordinates: the wallpaper is
+        # fitted per output, exactly as the desktop fits it.
+        self._screen_rects = [
+            screen.geometry().translated(-self._origin) for screen in chosen
+        ]
         primary = QApplication.primaryScreen()
         # The plate lives on the primary output; the rest of the window is
         # black. One window covers every output, so one surface is the lock.
@@ -454,18 +589,24 @@ class LockWindow(QWidget):
         column.addStretch(1)
 
     def _update_backdrop(self, rect) -> None:
-        """Fit the wallpaper to the plate, blurred, under both stages."""
+        """The desktop's own wallpaper, fitted per output and blurred."""
         if rect.isEmpty():
             return
-        path = wallpaper_path()
-        if path is None:
+        settings = wallpaper_settings()
+        if settings is None:
             self.backdrop.clear()
             return
-        key = (path, rect.width(), rect.height())
+        path, mode = settings
+        key = (path, mode, rect.width(), rect.height())
         if key == self._backdrop_key:
             return
-        pixmap = blurred_wallpaper(path, rect.width(), rect.height())
         self._backdrop_key = key
+        rects = [r.translated(-rect.x(), -rect.y()) for r in self._screen_rects]
+        rects = [r.intersected(QRect(0, 0, rect.width(), rect.height())) for r in rects]
+        rects = [r for r in rects if not r.isEmpty()] or [
+            QRect(0, 0, rect.width(), rect.height())
+        ]
+        pixmap = blurred_wallpaper(path, rects, mode)
         if pixmap is None:
             self.backdrop.clear()
             return

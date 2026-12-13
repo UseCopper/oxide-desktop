@@ -93,15 +93,49 @@ class Stages(unittest.TestCase):
         self.assertEqual(window.button.toolTip(), "Unlock")
 
     def test_a_blurred_wallpaper_is_fitted_to_the_size(self) -> None:
-        from pathlib import Path as _Path
+        from PySide6.QtCore import QRect
 
-        path = lock.wallpaper_path()
-        if path is None:
+        settings = lock.wallpaper_settings()
+        if settings is None:
             self.skipTest("no wallpaper configured")
-        pixmap = lock.blurred_wallpaper(path, 320, 200)
+        path, mode = settings
+        pixmap = lock.blurred_wallpaper(path, [QRect(0, 0, 320, 200)], mode)
         self.assertIsNotNone(pixmap)
         self.assertEqual(pixmap.size().width(), 320)
         self.assertEqual(pixmap.size().height(), 200)
+
+    def test_the_fits_match_the_compositors_arithmetic(self) -> None:
+        # The same numbers src/background.rs asserts: a square picture on a
+        # wide output is cropped to the middle band, not squeezed.
+        source, drawn = lock.wallpaper_placement((1000, 1000), (800, 400), "fill")
+        self.assertEqual(drawn, (800, 400))
+        self.assertEqual((source.width(), source.height()), (1000.0, 500.0))
+        self.assertEqual((source.x(), source.y()), (0.0, 250.0))
+
+        # Fit letterboxes, keeping the whole picture.
+        source, drawn = lock.wallpaper_placement((1000, 1000), (800, 400), "fit")
+        self.assertEqual((source.width(), source.height()), (1000.0, 1000.0))
+        self.assertEqual(drawn, (400, 400))
+
+        # Stretch fills the output with the whole picture.
+        source, drawn = lock.wallpaper_placement((1000, 1000), (800, 400), "stretch")
+        self.assertEqual((source.width(), source.height()), (1000.0, 1000.0))
+        self.assertEqual(drawn, (800, 400))
+
+        # Center never enlarges and crops what does not fit.
+        source, drawn = lock.wallpaper_placement((1000, 1000), (800, 400), "center")
+        self.assertEqual(drawn, (800, 400))
+        self.assertEqual((source.x(), source.y()), (100.0, 300.0))
+
+    def test_every_output_gets_its_own_fit(self) -> None:
+        from PySide6.QtCore import QRect
+
+        if lock.wallpaper_settings() is None:
+            self.skipTest("no wallpaper configured")
+        path, mode = lock.wallpaper_settings()
+        rects = [QRect(0, 0, 320, 200), QRect(320, 0, 320, 200)]
+        pixmap = lock.blurred_wallpaper(path, rects, mode)
+        self.assertEqual(pixmap.size().width(), 640)
 
 
 def LockWindowForTest() -> lock.LockWindow:
