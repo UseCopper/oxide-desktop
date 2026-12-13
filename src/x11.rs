@@ -431,6 +431,7 @@ pub fn run_x11() {
             let dim_alpha = state.dim_alpha(Instant::now());
             let blackout_alpha = state.blackout_alpha(Instant::now());
             let screensaver_alpha = state.screensaver_alpha(Instant::now());
+            let lock_curtain_alpha = state.lock_curtain_alpha(Instant::now());
 
             crate::shell::capture_window_snapshots(&state.space, &mut state.backend_data.renderer);
 
@@ -542,6 +543,7 @@ pub fn run_x11() {
                 dim_alpha,
                 blackout_alpha,
                 screensaver_alpha,
+                lock_curtain_alpha,
             );
 
             match render_res {

@@ -1773,6 +1773,7 @@ impl AnvilState<UdevData> {
         let dim_alpha = self.dim_alpha(Instant::now());
         let blackout_alpha = self.blackout_alpha(Instant::now());
         let screensaver_alpha = self.screensaver_alpha(Instant::now());
+        let lock_curtain_alpha = self.lock_curtain_alpha(Instant::now());
 
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
@@ -1852,6 +1853,7 @@ impl AnvilState<UdevData> {
             dim_alpha,
             blackout_alpha,
             screensaver_alpha,
+            lock_curtain_alpha,
         );
         let reschedule = match result {
             Ok((has_rendered, states)) => {
@@ -1944,6 +1946,7 @@ fn render_surface<'a>(
     dim_alpha: f32,
     blackout_alpha: f32,
     screensaver_alpha: f32,
+    lock_curtain_alpha: f32,
 ) -> Result<(bool, RenderElementStates), SwapBuffersError> {
     let Some(output_geometry) = space.output_geometry(output) else {
         // The output was unmapped between being selected and being rendered.
@@ -2031,6 +2034,7 @@ fn render_surface<'a>(
         dim_alpha,
         blackout_alpha,
         screensaver_alpha,
+        lock_curtain_alpha,
     );
 
     let frame_mode = if surface.disable_direct_scanout {

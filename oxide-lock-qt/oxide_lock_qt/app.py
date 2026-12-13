@@ -1,10 +1,13 @@
 """The lock screen.
 
-A Qt window, like the panel: it covers the output, asks for the password and
-stays until the system says it is the right one. It arrives in two steps - the
-desktop fades to black, then the lock plate fades out of the black - and it
-never closes on its own. Only a successful authentication can end it, so a
-window manager's close request is ignored while it is locked.
+A Qt window, like the panel: it covers the desktop, asks for the password and
+stays until the system says it is the right one. The black it arrives out of
+is the compositor's, not the window's: one solid quad per output that fades to
+black over 500 ms and covers the panel strip too, which no window can be relied
+on to do. The window only draws the plate, fading it in as the black arrives.
+
+Only a successful authentication can end the lock, so a close request is
+ignored while it is locked.
 """
 
 from __future__ import annotations
@@ -36,12 +39,13 @@ from PySide6.QtWidgets import (
 
 from .pam import Authenticator
 
-# Fade to black over the desktop, then bring the lock plate out of the black.
+# The compositor fades to black over this long; the plate fades in over the
+# same clock once the black has arrived.
 FADE_TO_BLACK_MS = 500
 FADE_IN_MS = 500
-# The way back out, once the password is accepted.
+# The plate leaves once the password is accepted; the compositor then fades the
+# desktop back in.
 FADE_OUT_MS = 200
-REVEAL_DESKTOP_MS = 500
 
 TEXT = "#e8e8e8"
 MUTED = "rgba(232, 232, 232, 0.55)"
@@ -98,7 +102,6 @@ class LockWindow(QWidget):
             (primary.geometry() if primary is not None else union)
             .translated(-self._origin)
         )
-        self._backdrop = 0.0
         self._unlocked = False
         self._busy = False
         self._answer = _Answer(self)
@@ -197,22 +200,17 @@ class LockWindow(QWidget):
         self._clock_timer.timeout.connect(self._tick)
         self._clock_timer.start()
 
-        self._backdrop_animation: QVariantAnimation | None = None
         self._content_animation: QVariantAnimation | None = None
         self._closing_animation: QVariantAnimation | None = None
-        # Nothing arrives until `begin`, and the first paint is where the
-        # arrival clock starts (see `paintEvent`).
-        self._arrival_started = True
-        self._arrival_waits = 0
 
     # ------------------------------------------------------------- lifecycle
 
     def begin(self, from_black: bool = False) -> None:
-        """Show and play the arrival: to black, then the plate out of it.
+        """Show the plate and let it out of the compositor's black.
 
-        `from_black` skips the first step: a restart after a crash is already
-        covered by the compositor's black screen, and fading in from the
-        desktop would flash it.
+        The fade to black is the compositor's (`LOCK_FADE` there): one quad per
+        output, over the panel as well. This window only brings the plate in,
+        once that black has arrived.
         """
         # A normal window, not fullscreen: the compositor draws the desktop
         # underneath, which is what the fade from (and back to) the desktop is.
@@ -226,29 +224,16 @@ class LockWindow(QWidget):
         self._place_content()
 
         self._effect.setOpacity(0.0)
-        self._arrival_started = False
-        self._arrival_waits = 0
         if from_black:
-            self._backdrop = 1.0
-            self._arrival_started = True
-            self.update()
+            # A restart after a crash is already covered: no wait for a fade
+            # that has long since happened.
             self._reveal()
             return
-        self._backdrop = 0.0
-        self.update()
-
-    def _start_arrival(self) -> None:
-        """Begin the fade to black, once the window can actually be seen."""
-        if self._unlocked or self._backdrop_animation is not None:
-            return
-        self._backdrop_animation = self._animate(
-            0.0, 1.0, FADE_TO_BLACK_MS, self._set_backdrop
-        )
-        self._backdrop_animation.finished.connect(self._reveal)
-        self._backdrop_animation.start()
+        # The plate arrives as the black finishes arriving.
+        QTimer.singleShot(FADE_TO_BLACK_MS, self._reveal)
 
     def _reveal(self) -> None:
-        if self._unlocked:
+        if self._unlocked or self._content_animation is not None:
             return
         self._content_animation = self._animate(
             0.0, 1.0, FADE_IN_MS, self._effect.setOpacity
@@ -256,24 +241,17 @@ class LockWindow(QWidget):
         self._content_animation.start()
 
     def _finish(self) -> None:
-        """The password was accepted: fade the plate, then the black, away."""
+        """The password was accepted: fade the plate out, then exit clean."""
         self.entry.setEnabled(False)
         self.button.setEnabled(False)
         self._content_animation = self._animate(
             1.0, 0.0, FADE_OUT_MS, self._effect.setOpacity
         )
-        self._content_animation.finished.connect(self._reveal_desktop)
+        # exit(0) tells the panel this was an unlock, which is what makes the
+        # compositor give the desktop back; quit() did not always end the loop
+        # here while an animation was alive.
+        self._content_animation.finished.connect(lambda: QApplication.exit(0))
         self._content_animation.start()
-
-    def _reveal_desktop(self) -> None:
-        self._closing_animation = self._animate(
-            1.0, 0.0, REVEAL_DESKTOP_MS, self._set_backdrop
-        )
-        # exit(0), not quit(): quit() did not end the loop here while the
-        # window's animations were alive, and an unlock that never exits would
-        # leave a black screen over an unlocked session.
-        self._closing_animation.finished.connect(lambda: QApplication.exit(0))
-        self._closing_animation.start()
 
     def _animate(self, start: float, end: float, duration: int, apply) -> QVariantAnimation:
         animation = QVariantAnimation(self)
@@ -283,10 +261,6 @@ class LockWindow(QWidget):
         animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
         animation.valueChanged.connect(apply)
         return animation
-
-    def _set_backdrop(self, value: float) -> None:
-        self._backdrop = float(value)
-        self.update()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
@@ -353,26 +327,11 @@ class LockWindow(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
-        painter.fillRect(
-            self.rect(),
-            QColor(0, 0, 0, round(255 * self._backdrop)),
-        )
+        # One step above nothing: the black is the compositor's, but a surface
+        # with no paint at all can end up with no input region, and a lock you
+        # can click through is not a lock.
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
         painter.end()
-        if not self._arrival_started:
-            # The first painted frame is the first moment the fade can be
-            # seen, but the window may still be at Qt's default size: the
-            # compositor configures it to the desktop only after it maps.
-            # Starting now would spend the fade on a small rect that then
-            # jumps to full size, so wait for the real geometry.
-            if (
-                self.width() >= self._union.width() - 1
-                and self.height() >= self._union.height() - 1
-            ) or self._arrival_waits >= 6:
-                self._arrival_started = True
-                QTimer.singleShot(0, self._start_arrival)
-            else:
-                self._arrival_waits += 1
-                QTimer.singleShot(50, self.update)
 
 
 class LockApplication(QApplication):

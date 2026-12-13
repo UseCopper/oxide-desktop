@@ -61,48 +61,40 @@ class Plate(unittest.TestCase):
     def window(self, auth: FakeAuthenticator | None = None) -> lock.LockWindow:
         return lock.LockWindow(auth or FakeAuthenticator(True))
 
-    def test_the_arrival_is_black_first_then_the_plate(self) -> None:
+    def test_the_plate_fades_in_after_the_compositor_goes_black(self) -> None:
         window = self.window()
         window.begin()
         try:
-            # The clock starts on the first painted frame, not at begin().
-            window._start_arrival()
-            self.assertEqual(window._backdrop_animation.duration(), lock.FADE_TO_BLACK_MS)
+            # The black is the compositor's; the plate waits for it.
             self.assertEqual(window._effect.opacity(), 0.0)
+            self.assertIsNone(window._content_animation)
             window._reveal()
             self.assertEqual(window._content_animation.duration(), lock.FADE_IN_MS)
         finally:
-            window._backdrop_animation.stop()
             window._content_animation.stop()
             window._unlocked = True
             window.close()
 
-    def test_the_plate_fills_the_window(self) -> None:
-        window = self.window()
-        window.resize(800, 480)
-        window.show()
-        window._place_content()
-        self.assertEqual(window.content.size(), window.size())
-
-    def test_a_restart_starts_from_black(self) -> None:
+    def test_a_restart_skips_the_wait(self) -> None:
         window = self.window()
         window.begin(from_black=True)
-        self.assertEqual(window._backdrop, 1.0)
         self.assertEqual(window._content_animation.duration(), lock.FADE_IN_MS)
         window._content_animation.stop()
         window._unlocked = True
         window.close()
 
-    def test_the_backdrop_paints_at_its_fade_value(self) -> None:
+    def test_the_window_paints_a_black_surface_of_its_own(self) -> None:
+        # The compositor draws the visible black, but the surface must not be
+        # empty: an empty surface can end up with no input region, and a lock
+        # you can click through is not a lock.
         window = self.window()
         image = QImage(40, 40, QImage.Format.Format_ARGB32)
         image.fill(0)
         window.resize(40, 40)
-        window._set_backdrop(0.5)
         window.render(image)
         colour = image.pixelColor(20, 20)
         self.assertEqual((colour.red(), colour.green(), colour.blue()), (0, 0, 0))
-        self.assertAlmostEqual(colour.alpha(), 128, delta=2)
+        self.assertGreaterEqual(colour.alpha(), 1)
 
     def test_a_wrong_password_keeps_the_plate_up(self) -> None:
         auth = FakeAuthenticator(False, "Incorrect password.")

@@ -494,11 +494,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// only way back, and until then the compositor covers the session.
     pub fn tick_lock(&mut self, now: Instant) {
         if self.space.elements().any(is_lock_window) {
+            // The first frame the lock exists is where the cover starts: the
+            // compositor fades to black under it over LOCK_FADE, and the
+            // client only has to draw the plate.
+            if self.lock_curtain.is_none() {
+                self.lock_curtain = Some(crate::dim::LockCurtain::start(now));
+            }
             self.lock_engaged = true;
             self.lock_missing_since = None;
         } else if self.lock_engaged && self.lock_missing_since.is_none() {
             self.lock_missing_since = Some(now);
         }
+        self.tick_lock_curtain(now);
     }
 
     /// Whether the lock process is gone but the session is still locked.
@@ -566,6 +573,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // here only the panel's unlock clears it.
             self.lock_engaged = true;
             self.lock_missing_since = None;
+            if self.lock_curtain.is_none() {
+                self.lock_curtain = Some(crate::dim::LockCurtain::start(Instant::now()));
+            }
             tracing::info!(size = ?window.geometry().size, "lock screen recognised");
             window.set_ssd(false);
             self.space.unmap_elem(&window);

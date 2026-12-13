@@ -124,6 +124,57 @@ pub const BLACKOUT_FADE: Duration = Duration::from_millis(400);
 /// within a poll; covering immediately would flash black in between.
 pub const LOCK_FALLBACK_GRACE: Duration = Duration::from_secs(1);
 
+/// How long the lock screen's black takes to cover the desktop, and to give it
+/// back on unlock.
+///
+/// The compositor draws this, not the lock client: it covers every output and
+/// the panel strip, which is the one thing a window cannot be relied on to do.
+pub const LOCK_FADE: Duration = Duration::from_millis(500);
+
+/// The screen going to the lock screen.
+///
+/// It rises over [`LOCK_FADE`] when the session locks and stays at black for as
+/// long as it is locked, then comes back down over the same clock when the
+/// panel says the lock is done. Drawn under the lock window, so the plate is
+/// what shows through it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LockCurtain {
+    since: Instant,
+    to: bool,
+}
+
+impl LockCurtain {
+    /// Start covering the desktop at `now`.
+    pub fn start(now: Instant) -> Self {
+        Self { since: now, to: true }
+    }
+
+    /// Start giving the desktop back at `now`.
+    pub fn unlock(&mut self, now: Instant) {
+        if self.to {
+            self.to = false;
+            self.since = now;
+        }
+    }
+
+    /// How black the screen is at `now` (`0.0..=1.0`).
+    pub fn alpha(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.since).as_secs_f32()
+            / LOCK_FADE.as_secs_f32())
+        .clamp(0.0, 1.0);
+        if self.to {
+            smoothstep(t)
+        } else {
+            smoothstep(1.0 - t)
+        }
+    }
+
+    /// Whether the curtain is completely gone and can be dropped.
+    pub fn gone(&self, now: Instant) -> bool {
+        !self.to && now.saturating_duration_since(self.since) >= LOCK_FADE
+    }
+}
+
 /// Slowest and fastest at the ends, quickest in the middle.
 ///
 /// The same curve the panel fades opacity on (`ease_in_out` there): a cubic is
@@ -227,6 +278,22 @@ struct DimBuffer(RefCell<SolidColorBuffer>);
 /// The buffer an output's blackout is drawn from, for the same reason and with
 /// a separate identity: it and the dim can be on screen together.
 struct BlackoutBuffer(RefCell<SolidColorBuffer>);
+
+/// The buffer the lock screen's black is drawn from, with its own identity so
+/// it can be on screen with the screensaver or the blackout.
+struct LockCurtainBuffer(RefCell<SolidColorBuffer>);
+
+/// The lock screen's black over `output` at `alpha`.
+pub fn lock_curtain_element(output: &Output, alpha: f32) -> SolidColorRenderElement {
+    output
+        .user_data()
+        .insert_if_missing(|| LockCurtainBuffer(RefCell::new(SolidColorBuffer::default())));
+    let buffer = output
+        .user_data()
+        .get::<LockCurtainBuffer>()
+        .expect("just inserted");
+    stretch(output, alpha, &buffer.0)
+}
 
 /// The buffer the screensaver is drawn from, with its own identity on the
 /// chance the session ends while the screen is already blank.
@@ -335,6 +402,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             / BLACKOUT_FADE.as_secs_f32())
         .clamp(0.0, 1.0);
         smoothstep(t)
+    }
+
+    /// How black the lock screen's cover is at `now`.
+    pub fn lock_curtain_alpha(&self, now: Instant) -> f32 {
+        self.lock_curtain.map(|curtain| curtain.alpha(now)).unwrap_or(0.0)
+    }
+
+    /// Start covering the desktop for the lock screen, or drop a finished one.
+    pub fn tick_lock_curtain(&mut self, now: Instant) {
+        if let Some(curtain) = self.lock_curtain
+            && curtain.gone(now)
+        {
+            self.lock_curtain = None;
+        }
     }
 
     /// How blank the screen is at `now`, as the screensaver comes and goes.

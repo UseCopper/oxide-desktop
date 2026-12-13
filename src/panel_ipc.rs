@@ -874,6 +874,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 PanelMessage::Unlock => {
                     self.lock_engaged = false;
                     self.lock_missing_since = None;
+                    // The cover comes back down over LOCK_FADE; the desktop
+                    // and the bar return through it.
+                    if let Some(curtain) = self.lock_curtain.as_mut() {
+                        curtain.unlock(Instant::now());
+                    }
                     self.refocus_after_lock();
                 }
                 PanelMessage::Preview {

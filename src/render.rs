@@ -274,6 +274,7 @@ pub fn output_elements<R>(
     dim_alpha: f32,
     blackout_alpha: f32,
     screensaver_alpha: f32,
+    lock_curtain_alpha: f32,
 ) -> (Vec<OutputRenderElements<R, WindowRenderElement<R>>>, Color32F)
 where
     R: Renderer + ImportAll + ImportMem,
@@ -325,8 +326,16 @@ where
         // panel included. Below the session blackout, which must still win.
         if let Some(geometry) = space.output_geometry(output) {
             let scale = Scale::from(output.current_scale().fractional_scale());
-            let locks = lock_elements(renderer, space, output, &geometry, scale);
-            elements.splice(custom_len..custom_len, locks);
+            let mut stack = lock_elements(renderer, space, output, &geometry, scale);
+            // Behind the lock window and in front of the panel: the client
+            // draws the plate, the compositor draws the black it sits on.
+            if lock_curtain_alpha > 0.0 {
+                stack.push(OutputRenderElements::Solid(dim::lock_curtain_element(
+                    output,
+                    lock_curtain_alpha,
+                )));
+            }
+            elements.splice(custom_len..custom_len, stack);
         }
 
         // Last of all, over the picture: the session going away is black over
@@ -408,8 +417,14 @@ where
         // below the session blackout that must still win.
         if let Some(geometry) = space.output_geometry(output) {
             let scale = Scale::from(output.current_scale().fractional_scale());
-            let locks = lock_elements(renderer, space, output, &geometry, scale);
-            output_render_elements.splice(custom_len..custom_len, locks);
+            let mut stack = lock_elements(renderer, space, output, &geometry, scale);
+            if lock_curtain_alpha > 0.0 {
+                stack.push(OutputRenderElements::Solid(dim::lock_curtain_element(
+                    output,
+                    lock_curtain_alpha,
+                )));
+            }
+            output_render_elements.splice(custom_len..custom_len, stack);
         }
 
         // The wallpaper, last, which is the back: these lists run front to
@@ -527,6 +542,7 @@ pub fn render_output<'a, 'd, R>(
     dim_alpha: f32,
     blackout_alpha: f32,
     screensaver_alpha: f32,
+    lock_curtain_alpha: f32,
 ) -> Result<RenderOutputResult<'d>, OutputDamageTrackerError<R::Error>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -541,6 +557,7 @@ where
         dim_alpha,
         blackout_alpha,
         screensaver_alpha,
+        lock_curtain_alpha,
     );
     damage_tracker.render_output(renderer, framebuffer, age, &elements, clear_color)
 }
