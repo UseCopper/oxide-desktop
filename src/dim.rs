@@ -117,6 +117,13 @@ impl Dim {
 /// what it is there to avoid.
 pub const BLACKOUT_FADE: Duration = Duration::from_millis(400);
 
+/// How long a missing lock screen is tolerated before the compositor covers
+/// the session itself.
+///
+/// A normal unlock exits the lock process first and the panel says "unlock"
+/// within a poll; covering immediately would flash black in between.
+pub const LOCK_FALLBACK_GRACE: Duration = Duration::from_secs(1);
+
 /// Slowest and fastest at the ends, quickest in the middle.
 ///
 /// The same curve the panel fades opacity on (`ease_in_out` there): a cubic is
@@ -308,12 +315,40 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.blackout.map(|blackout| blackout.alpha(now)).unwrap_or(0.0)
     }
 
+    /// How black the compositor's own cover is while the lock is missing.
+    ///
+    /// Zero through the grace (a normal unlock's window exits first, and the
+    /// panel's unlock follows), then the same fade the blackout uses, so a
+    /// crashed lock darkens the screen instead of cutting to black.
+    pub fn lock_fallback_alpha(&self, now: Instant) -> f32 {
+        if !self.lock_engaged {
+            return 0.0;
+        }
+        let Some(since) = self.lock_missing_since else {
+            return 0.0;
+        };
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed < LOCK_FALLBACK_GRACE {
+            return 0.0;
+        }
+        let t = ((elapsed - LOCK_FALLBACK_GRACE).as_secs_f32()
+            / BLACKOUT_FADE.as_secs_f32())
+        .clamp(0.0, 1.0);
+        smoothstep(t)
+    }
+
     /// How blank the screen is at `now`, as the screensaver comes and goes.
     pub fn screensaver_alpha(&self, now: Instant) -> f32 {
         // A crashed lock is still a lock: the compositor covers the session
         // itself rather than showing the desktop to whoever is standing there.
-        if self.lock_fallback(now) {
-            return 1.0;
+        let fallback = self.lock_fallback_alpha(now);
+        if fallback > 0.0 {
+            return fallback;
+        }
+        // The lock screen is the cover while it is up; blanking underneath it
+        // would be invisible at best and a black gap at worst.
+        if self.is_locked() && self.space.elements().any(crate::shell::is_lock_window) {
+            return 0.0;
         }
         self.screensaver.map(|s| s.alpha(now)).unwrap_or(0.0)
     }

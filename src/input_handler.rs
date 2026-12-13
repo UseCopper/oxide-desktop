@@ -779,6 +779,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 return;
             }
 
+            if self.is_locked() {
+                // The keyboard belongs to the lock screen and nothing else may
+                // take it; the press itself already went to the lock through
+                // the pointer focus.
+                let lock = self
+                    .space
+                    .elements()
+                    .rev()
+                    .find(|element| crate::shell::is_lock_window(element))
+                    .cloned();
+                if let Some(window) = lock {
+                    keyboard.set_focus(self, Some(window.into()), serial);
+                }
+                return;
+            }
+
             if let Some((window, _)) = self.space.element_under(location).map(|(w, p)| (w.clone(), p)) {
                 // A press on the panel is a press on the taskbar: it does not
                 // move the keyboard's attention off the window you were typing
@@ -840,6 +856,31 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         })?;
         let output_geo = self.space.output_geometry(output).unwrap();
         let layers = layer_map_for_output(output);
+
+        // While the session is locked, the lock screen is the only thing the
+        // pointer can reach. The lock is drawn in front of the panel, so this
+        // is the same rule the picture follows: a click on the bar while
+        // locked must not open a menu, and a click on a window behind the
+        // plate must not reach it either.
+        if self.is_locked() {
+            let lock = self
+                .space
+                .elements()
+                .rev()
+                .find(|element| crate::shell::is_lock_window(element))
+                .cloned();
+            return lock.and_then(|window| {
+                let location = self.space.element_location(&window)?;
+                window
+                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+                    .map(|(surface, surface_loc)| {
+                        (
+                            PointerFocusTarget::from(surface),
+                            (surface_loc + location).to_f64(),
+                        )
+                    })
+            });
+        }
 
         // While the question is up, the only thing the pointer can reach is the
         // panel: the question's own fullscreen shield on the output it was

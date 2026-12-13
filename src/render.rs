@@ -33,7 +33,7 @@ use crate::{
     drawing::{CLEAR_COLOR, CLEAR_COLOR_FULLSCREEN, PointerRenderElement},
     shell::{
         FullscreenSurface, SNAP_PREVIEW_ALPHA, SnapPreviewState, WindowElement, WindowRenderElement,
-        is_panel_window, preview_color,
+        is_lock_window, is_panel_window, preview_color,
     },
 };
 
@@ -199,6 +199,12 @@ where
         let Some(location) = space.element_location(element) else {
             continue;
         };
+        // The lock screen is drawn by `lock_elements`, in front of everything
+        // including the panel. Drawing it here as an ordinary window would put
+        // it *behind* the panel, which is exactly what a lock may not be.
+        if is_lock_window(element) {
+            continue;
+        }
         let render_location = location - SpaceElement::geometry(element).loc - geometry.loc;
         let elements: Vec<WindowRenderElement<R>> = AsRenderElements::<R>::render_elements(
             element,
@@ -217,6 +223,45 @@ where
         }));
     }
     (panels, windows)
+}
+
+/// The lock screen's elements for `output`, to draw in front of everything.
+///
+/// The lock spans every output, so the part of it that falls on this output is
+/// what is drawn; the framebuffer clips the rest. It goes above the panel
+/// because a lock that leaves a bar clickable is not a lock.
+fn lock_elements<R>(
+    renderer: &mut R,
+    space: &Space<WindowElement>,
+    output: &Output,
+    geometry: &Rectangle<i32, Logical>,
+    scale: Scale<f64>,
+) -> Vec<OutputRenderElements<R, WindowRenderElement<R>>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let mut elements = Vec::new();
+    for element in space.elements_for_output(output).rev() {
+        if !is_lock_window(element) {
+            continue;
+        }
+        let Some(location) = space.element_location(element) else {
+            continue;
+        };
+        let render_location = location - SpaceElement::geometry(element).loc - geometry.loc;
+        let rendered: Vec<WindowRenderElement<R>> = AsRenderElements::<R>::render_elements(
+            element,
+            renderer,
+            render_location.to_physical_precise_round(scale),
+            scale,
+            1.0,
+        );
+        elements.extend(rendered.into_iter().map(|element| {
+            OutputRenderElements::Space(SpaceRenderElements::Element(Wrap::from(element)))
+        }));
+    }
+    elements
 }
 
 #[profiling::function]
@@ -249,6 +294,9 @@ where
             .into_iter()
             .map(OutputRenderElements::from)
             .collect::<Vec<_>>();
+        // The cursor is a custom element and stays in front of the lock: a
+        // lock screen you cannot see the pointer on is a broken one.
+        let custom_len = elements.len();
 
         elements.extend(layer_elements(renderer, output, &overlay));
 
@@ -273,6 +321,14 @@ where
 
         elements.extend(layer_elements(renderer, output, &below));
 
+        // The lock screen, in front of everything it is allowed to cover — the
+        // panel included. Below the session blackout, which must still win.
+        if let Some(geometry) = space.output_geometry(output) {
+            let scale = Scale::from(output.current_scale().fractional_scale());
+            let locks = lock_elements(renderer, space, output, &geometry, scale);
+            elements.splice(custom_len..custom_len, locks);
+        }
+
         // Last of all, over the picture: the session going away is black over
         // everything, the panel and the cursor included. A blanked screen is
         // the same kind of black, and sits in front of it.
@@ -295,6 +351,8 @@ where
             .into_iter()
             .map(OutputRenderElements::from)
             .collect::<Vec<_>>();
+        // The cursor is a custom element and stays in front of the lock.
+        let custom_len = output_render_elements.len();
 
         // The snap preview sits just behind the cursor and above the windows,
         // so it highlights the target area without being hidden by them.
@@ -345,6 +403,14 @@ where
         }
 
         output_render_elements.extend(layer_elements(renderer, output, &below));
+
+        // The lock screen, in front of everything, the panel included, and
+        // below the session blackout that must still win.
+        if let Some(geometry) = space.output_geometry(output) {
+            let scale = Scale::from(output.current_scale().fractional_scale());
+            let locks = lock_elements(renderer, space, output, &geometry, scale);
+            output_render_elements.splice(custom_len..custom_len, locks);
+        }
 
         // The wallpaper, last, which is the back: these lists run front to
         // back, so everything above is already in place. It is built after the

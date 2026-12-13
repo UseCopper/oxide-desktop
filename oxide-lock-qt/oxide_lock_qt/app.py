@@ -203,6 +203,7 @@ class LockWindow(QWidget):
         # Nothing arrives until `begin`, and the first paint is where the
         # arrival clock starts (see `paintEvent`).
         self._arrival_started = True
+        self._arrival_waits = 0
 
     # ------------------------------------------------------------- lifecycle
 
@@ -226,6 +227,7 @@ class LockWindow(QWidget):
 
         self._effect.setOpacity(0.0)
         self._arrival_started = False
+        self._arrival_waits = 0
         if from_black:
             self._backdrop = 1.0
             self._arrival_started = True
@@ -358,11 +360,19 @@ class LockWindow(QWidget):
         painter.end()
         if not self._arrival_started:
             # The first painted frame is the first moment the fade can be
-            # seen: a Wayland window is not on screen when begin() returns,
-            # so starting the clock there spent part of the fade before the
-            # first pixel ever reached the display.
-            self._arrival_started = True
-            QTimer.singleShot(0, self._start_arrival)
+            # seen, but the window may still be at Qt's default size: the
+            # compositor configures it to the desktop only after it maps.
+            # Starting now would spend the fade on a small rect that then
+            # jumps to full size, so wait for the real geometry.
+            if (
+                self.width() >= self._union.width() - 1
+                and self.height() >= self._union.height() - 1
+            ) or self._arrival_waits >= 6:
+                self._arrival_started = True
+                QTimer.singleShot(0, self._start_arrival)
+            else:
+                self._arrival_waits += 1
+                QTimer.singleShot(50, self.update)
 
 
 class LockApplication(QApplication):

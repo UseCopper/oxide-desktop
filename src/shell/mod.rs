@@ -421,6 +421,32 @@ pub(crate) fn is_panel_window(window: &WindowElement) -> bool {
         .is_some_and(|app_id| app_id.eq_ignore_ascii_case("org.oxide.Panel"))
 }
 
+/// The whole desktop: every output's geometry, unioned.
+///
+/// Not the work area, which excludes the panel's strip and any dock. A lock
+/// screen has to cover the bar too, so this is the rectangle it is given.
+pub(crate) fn desktop_bounds(space: &Space<WindowElement>) -> Option<Rectangle<i32, Logical>> {
+    let mut bounds: Option<Rectangle<i32, Logical>> = None;
+    for output in space.outputs() {
+        let Some(geometry) = space.output_geometry(output) else {
+            continue;
+        };
+        bounds = Some(match bounds {
+            None => geometry,
+            Some(current) => {
+                let x = current.loc.x.min(geometry.loc.x);
+                let y = current.loc.y.min(geometry.loc.y);
+                let right =
+                    (current.loc.x + current.size.w).max(geometry.loc.x + geometry.size.w);
+                let bottom =
+                    (current.loc.y + current.size.h).max(geometry.loc.y + geometry.size.h);
+                Rectangle::new(Point::from((x, y)), Size::from((right - x, bottom - y)))
+            }
+        });
+    }
+    bounds
+}
+
 /// Whether this is the lock screen.
 ///
 /// The lock is a Qt application like the panel, and this app id is what makes
@@ -547,24 +573,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.space.unmap_elem(&window);
         // The whole desktop, every output unioned, not the work area: the
         // panel's strip is part of what the lock covers.
-        let mut bounds: Option<Rectangle<i32, Logical>> = None;
-        for output in self.space.outputs() {
-            if let Some(geometry) = self.space.output_geometry(output) {
-                bounds = Some(match bounds {
-                    None => geometry,
-                    Some(current) => {
-                        let x = current.loc.x.min(geometry.loc.x);
-                        let y = current.loc.y.min(geometry.loc.y);
-                        let right = (current.loc.x + current.size.w)
-                            .max(geometry.loc.x + geometry.size.w);
-                        let bottom = (current.loc.y + current.size.h)
-                            .max(geometry.loc.y + geometry.size.h);
-                        Rectangle::new(Point::from((x, y)), Size::from((right - x, bottom - y)))
-                    }
-                });
-            }
-        }
-        let bounds = bounds.unwrap_or_else(|| Rectangle::new(Point::from((0, 0)), Size::from((0, 0))));
+        let bounds = desktop_bounds(&self.space)
+            .unwrap_or_else(|| Rectangle::new(Point::from((0, 0)), Size::from((0, 0))));
         self.space.map_element(window.clone(), bounds.loc, false);
         if let Some(toplevel) = window.0.toplevel() {
             toplevel.with_pending_state(|state| {
