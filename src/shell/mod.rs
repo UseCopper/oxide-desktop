@@ -561,36 +561,51 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 true
             }
         });
-        if !first {
-            return;
-        }
-        // The lock exists: latch it before anything can ask again. From here
-        // only the panel's unlock clears it.
-        self.lock_engaged = true;
-        self.lock_missing_since = None;
-        tracing::info!(size = ?window.geometry().size, "lock screen recognised");
-        window.set_ssd(false);
-        self.space.unmap_elem(&window);
-        // The whole desktop, every output unioned, not the work area: the
-        // panel's strip is part of what the lock covers.
-        let bounds = desktop_bounds(&self.space)
-            .unwrap_or_else(|| Rectangle::new(Point::from((0, 0)), Size::from((0, 0))));
-        self.space.map_element(window.clone(), bounds.loc, false);
-        if let Some(toplevel) = window.0.toplevel() {
-            toplevel.with_pending_state(|state| {
-                state.bounds = None;
-                state.size = Some(bounds.size);
+        if first {
+            // The lock exists: latch it before anything can ask again. From
+            // here only the panel's unlock clears it.
+            self.lock_engaged = true;
+            self.lock_missing_since = None;
+            tracing::info!(size = ?window.geometry().size, "lock screen recognised");
+            window.set_ssd(false);
+            self.space.unmap_elem(&window);
+            // The whole desktop, every output unioned, not the work area: the
+            // panel's strip is part of what the lock covers.
+            let bounds = desktop_bounds(&self.space)
+                .unwrap_or_else(|| Rectangle::new(Point::from((0, 0)), Size::from((0, 0))));
+            self.space.map_element(window.clone(), bounds.loc, false);
+            if let Some(toplevel) = window.0.toplevel() {
+                toplevel.with_pending_state(|state| {
+                    state.bounds = None;
+                    state.size = Some(bounds.size);
+                });
+                toplevel.send_configure();
+            }
+            window.with_state(|state| {
+                // It is already covering everything; a half-played open
+                // transition would draw it somewhere else.
+                state.visibility.open_pending = false;
+                state.visibility.animation = None;
+                state.visibility.minimizing = false;
+                state.visibility.closing = false;
             });
-            toplevel.send_configure();
         }
+
+        // Every commit, not just the first: the ordinary window rules run
+        // after this handler in the same commit, and they are what put the
+        // lock in the work area the first time — its size arrived, so it was
+        // "centred", and centring a desktop-sized window in the work area
+        // moves it down by the panel's height. The lock is at the layout
+        // origin and is never centred.
         window.with_state(|state| {
-            // It is already covering everything; a half-played open
-            // transition would draw it somewhere else.
-            state.visibility.open_pending = false;
-            state.visibility.animation = None;
-            state.visibility.minimizing = false;
-            state.visibility.closing = false;
+            state.center_when_sized = false;
+            state.center_area = None;
         });
+        if let Some(bounds) = desktop_bounds(&self.space)
+            && self.space.element_location(&window) != Some(bounds.loc)
+        {
+            self.space.relocate_element(&window, bounds.loc);
+        }
         self.space.raise_element(&window, true);
         self.focus_window(&window);
     }
