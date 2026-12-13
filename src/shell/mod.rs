@@ -177,6 +177,7 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
         // xdg_toplevel object: this is the first moment the panel can be
         // recognised for what it is.
         self.note_panel_appearance(surface);
+        self.note_lock_appearance(surface);
 
         // A layer surface that is hidden rather than destroyed — the panel's app
         // menu closing itself — commits with no buffer and lives on as a protocol
@@ -512,6 +513,112 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
+    /// Apply the lock screen's rules the first time its app id is visible.
+    ///
+    /// Like the panel it mapped as an ordinary window before it had an id:
+    /// decorated, placed under the pointer, and animated in. A lock is none of
+    /// those. It is pinned to the layout origin, spans the whole desktop,
+    /// takes no decoration, does not arrive, and owns the keyboard. The
+    /// desktop stays drawn underneath it, which is what its fade is from.
+    fn note_lock_appearance(&mut self, surface: &WlSurface) {
+        let Some(window) = self.window_for_surface(surface) else {
+            return;
+        };
+        if !is_lock_window(&window) {
+            return;
+        }
+        let first = window.with_state(|state| {
+            if state.lock_pinned {
+                false
+            } else {
+                state.lock_pinned = true;
+                true
+            }
+        });
+        if !first {
+            return;
+        }
+        // The lock exists: latch it before anything can ask again. From here
+        // only the panel's unlock clears it.
+        self.lock_engaged = true;
+        self.lock_missing_since = None;
+        tracing::info!(size = ?window.geometry().size, "lock screen recognised");
+        window.set_ssd(false);
+        self.space.unmap_elem(&window);
+        let origin = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+            .map(|geometry| geometry.loc)
+            .unwrap_or_default();
+        self.space.map_element(window.clone(), origin, false);
+        if let Some(toplevel) = window.0.toplevel() {
+            // No work-area bound: the lock covers the outputs themselves.
+            toplevel.with_pending_state(|state| state.bounds = None);
+            toplevel.send_configure();
+        }
+        window.with_state(|state| {
+            // It is already covering everything; a half-played open
+            // transition would draw it somewhere else.
+            state.visibility.open_pending = false;
+            state.visibility.animation = None;
+            state.visibility.minimizing = false;
+            state.visibility.closing = false;
+        });
+        self.space.raise_element(&window, true);
+        self.focus_window(&window);
+    }
+
+    /// Put the lock screen back above every other window.
+    ///
+    /// A new window maps and raises itself without asking, and while the
+    /// session is locked it must not end up over the lock. Cheap and
+    /// idempotent, like [`Self::keep_panel_on_top`], and called from the same
+    /// per-frame backstop.
+    pub fn keep_lock_on_top(&mut self) {
+        if !self.lock_engaged {
+            return;
+        }
+        let mut above_lock = false;
+        for window in self.space.elements().rev() {
+            if is_lock_window(window) {
+                break;
+            }
+            above_lock = true;
+        }
+        if !above_lock {
+            return;
+        }
+        let locks: Vec<WindowElement> = self
+            .space
+            .elements()
+            .filter(|window| is_lock_window(window))
+            .cloned()
+            .collect();
+        for lock in locks {
+            self.space.raise_element(&lock, false);
+        }
+    }
+
+    /// Put the keyboard back on the front window after the lock lets go.
+    pub fn refocus_after_lock(&mut self) {
+        let next = self
+            .space
+            .elements()
+            .rev()
+            .find(|element| !is_panel_window(element) && !is_lock_window(element))
+            .cloned();
+        match next {
+            Some(window) => self.focus_window(&window),
+            None => {
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+                }
+            }
+        }
+    }
+
     /// Apply the panel's rules the first time its app id is visible.
     ///
     /// The window mapped as an ordinary one — it had no id yet — so it was
@@ -632,6 +739,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// ordinary window has got above one. Called from every raise path and,
     /// as the backstop, once per frame before rendering.
     pub fn keep_panel_on_top(&mut self) {
+        // The lock screen owns the front while it is up (or while the session
+        // is still locked after it crashed): never raise the bar over it.
+        if self.lock_engaged || self.space.elements().any(is_lock_window) {
+            return;
+        }
         let mut ordinary_above = false;
         let mut saw_ordinary = false;
         for window in self.space.elements().rev() {
@@ -1382,6 +1494,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // configure — has run by now. Re-assert the invariant before the frame
         // is drawn, so the bar can never be under a window even for one frame.
         self.keep_panel_on_top();
+        self.keep_lock_on_top();
     }
 
     /// Advance every window's open/close transition: start opens that were

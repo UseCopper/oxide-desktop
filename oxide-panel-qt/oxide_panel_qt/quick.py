@@ -249,8 +249,8 @@ class QuickTile(QFrame):
 
         icon = QLabel(self.body)
         icon.setObjectName("QuickTileIcon")
-        icon.setPixmap(images.asset_pixmap(icon_name, 26))
-        icon.setFixedSize(26, 26)
+        icon.setPixmap(images.asset_pixmap(icon_name, 22))
+        icon.setFixedSize(22, 22)
         self.icon = icon
         icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         body_line.addWidget(icon)
@@ -521,8 +521,8 @@ class QuickSettings(ShieldedSurface):
         ):
             button = QPushButton(row)
             button.setObjectName("QuickTopButton")
-            button.setIcon(images.asset_pixmap(icon, 16))
-            button.setIconSize(QSize(16, 16))
+            button.setIcon(images.asset_pixmap(icon, 14))
+            button.setIconSize(QSize(14, 14))
             button.setToolTip(tip)
             button.clicked.connect(action)
             layout.addWidget(button)
@@ -607,7 +607,7 @@ class QuickSettings(ShieldedSurface):
         # to the arrow does it, without one the margin does.
         main_line.setContentsMargins(12, 1, 12, 1)
         main_line.setSpacing(10)
-        icon = _icon(icon_name, 20)
+        icon = _icon(icon_name, 18)
         if icon_name == "volume.svg":
             self._volume_icons.append(icon)
         main_line.addWidget(icon)
@@ -617,8 +617,8 @@ class QuickSettings(ShieldedSurface):
         if page is not None:
             arrow = QPushButton(wrap)
             arrow.setObjectName("QuickSliderArrow")
-            arrow.setIcon(images.asset_pixmap("chevron-right.svg", 16))
-            arrow.setIconSize(QSize(16, 16))
+            arrow.setIcon(images.asset_pixmap("chevron-right.svg", 14))
+            arrow.setIconSize(QSize(14, 14))
             arrow.setFixedSize(20, SLIDER_ROW_HEIGHT)
             arrow.setToolTip("Sound")
             arrow.clicked.connect(lambda: self._show_page(page))
@@ -637,8 +637,8 @@ class QuickSettings(ShieldedSurface):
         line.setSpacing(10)
         back = QPushButton(row)
         back.setObjectName("QuickBack")
-        back.setIcon(images.asset_pixmap("chevron-left.svg", 16))
-        back.setIconSize(QSize(16, 16))
+        back.setIcon(images.asset_pixmap("chevron-left.svg", 14))
+        back.setIconSize(QSize(14, 14))
         back.setToolTip("Back")
         # 28px content + 1px borders = 30px total: matches the header row, so
         # no outline gets clipped.
@@ -656,7 +656,7 @@ class QuickSettings(ShieldedSurface):
     def _arrow() -> QPushButton:
         button = QPushButton()
         button.setObjectName("QuickTileArrow")
-        button.setIcon(images.asset_pixmap("chevron-right.svg", 16))
+        button.setIcon(images.asset_pixmap("chevron-right.svg", 14))
         button.setFlat(True)
         return button
 
@@ -1181,7 +1181,7 @@ class QuickSettings(ShieldedSurface):
             enabled = state["wifi_enabled"]
             active = state["wifi_active"]
             icon = _wifi_icon(enabled, active, state["wifi_strength"])
-            self._tiles["wifi"].set_icon_pixmap(images.asset_pixmap(icon, 26))
+            self._tiles["wifi"].set_icon_pixmap(images.asset_pixmap(icon, 22))
             status_bar = getattr(self.panel, "bar", None)
             if status_bar is not None and hasattr(status_bar, "set_wifi_icon"):
                 status_bar.set_wifi_icon(icon)
@@ -1247,7 +1247,7 @@ class QuickSettings(ShieldedSurface):
                 _volume_icon(muted, percent) if snapshot is not None else "volume.svg"
             )
             for label in self._volume_icons:
-                label.setPixmap(images.asset_pixmap(icon_name, 20))
+                label.setPixmap(images.asset_pixmap(icon_name, 18))
             status_bar = getattr(self.panel, "bar", None)
             if status_bar is not None and hasattr(status_bar, "set_volume_icon"):
                 status_bar.set_volume_icon(icon_name)

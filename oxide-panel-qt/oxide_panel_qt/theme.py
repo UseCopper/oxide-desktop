@@ -244,7 +244,6 @@ QWidget#QuickViewport {{
     background: transparent;
 }}
 
-QPushButton#QuickTopButton, QPushButton#QuickBack,
 QComboBox#QuickCombo {{
     background-color: rgba(255, 255, 255, {CELL_FILL_ALPHA});
     border: 1px solid rgba(255, 255, 255, {CELL_EDGE_ALPHA});
@@ -252,12 +251,23 @@ QComboBox#QuickCombo {{
     min-height: 28px;
     color: {TEXT};
 }}
+/* The top strip is ghost buttons: no frame at rest, a plain fill on hover,
+   and never a border that appears out of nowhere. */
+QPushButton#QuickTopButton, QPushButton#QuickBack {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 0;
+    min-height: 28px;
+    color: {TEXT};
+}}
+QPushButton#QuickTopButton:hover, QPushButton#QuickBack:hover {{
+    background-color: rgba(255, 255, 255, {TASK_HOVER_ALPHA});
+}}
 /* The closed combo's text starts at the frame edge without this. */
 QComboBox#QuickCombo {{
     padding-left: 10px;
 }}
 /* Outlined controls brighten their border on hover; the fill stays put. */
-QPushButton#QuickTopButton:hover, QPushButton#QuickBack:hover,
 QComboBox#QuickCombo:hover {{
     border-color: rgba(255, 255, 255, {CELL_EDGE_HOVER_ALPHA});
 }}

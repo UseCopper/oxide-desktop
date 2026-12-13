@@ -65,6 +65,8 @@ class Plate(unittest.TestCase):
         window = self.window()
         window.begin()
         try:
+            # The clock starts on the first painted frame, not at begin().
+            window._start_arrival()
             self.assertEqual(window._backdrop_animation.duration(), lock.FADE_TO_BLACK_MS)
             self.assertEqual(window._effect.opacity(), 0.0)
             window._reveal()
@@ -79,7 +81,7 @@ class Plate(unittest.TestCase):
         window = self.window()
         window.resize(800, 480)
         window.show()
-        window.layout().activate()
+        window._place_content()
         self.assertEqual(window.content.size(), window.size())
 
     def test_a_restart_starts_from_black(self) -> None:

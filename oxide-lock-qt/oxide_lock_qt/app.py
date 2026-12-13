@@ -17,6 +17,7 @@ from datetime import datetime
 from PySide6.QtCore import (
     QEasingCurve,
     QObject,
+    QRect,
     Qt,
     QTimer,
     QVariantAnimation,
@@ -72,10 +73,31 @@ class _Answer(QObject):
 class LockWindow(QWidget):
     """The full-output lock plate: clock, password, and nothing else."""
 
-    def __init__(self, authenticator: Authenticator | None = None, screen=None) -> None:
+    def __init__(self, authenticator: Authenticator | None = None, screens=None) -> None:
         super().__init__()
-        self.screen = screen
         self.authenticator = authenticator or Authenticator()
+        chosen = [
+            screen
+            for screen in (screens if screens is not None else QApplication.screens())
+            if screen is not None
+        ]
+        if not chosen:
+            primary = QApplication.primaryScreen()
+            chosen = [primary] if primary is not None else []
+        union = QRect()
+        for screen in chosen:
+            union = union.united(screen.geometry())
+        if union.isEmpty():
+            union = QRect(0, 0, 1280, 720)
+        self._union = union
+        self._origin = union.topLeft()
+        primary = QApplication.primaryScreen()
+        # The plate lives on the primary output; the rest of the window is
+        # black. One window covers every output, so one surface is the lock.
+        self._plate_rect = (
+            (primary.geometry() if primary is not None else union)
+            .translated(-self._origin)
+        )
         self._backdrop = 0.0
         self._unlocked = False
         self._busy = False
@@ -95,11 +117,6 @@ class LockWindow(QWidget):
         self._effect = QGraphicsOpacityEffect(self.content)
         self._effect.setOpacity(0.0)
         self.content.setGraphicsEffect(self._effect)
-        # The plate has to fill the output: a child with no geometry of its
-        # own is a 100x30 box in the corner, and its fade is a fade of that.
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(self.content)
 
         column = QVBoxLayout(self.content)
         column.setContentsMargins(0, 0, 0, 0)
@@ -183,6 +200,9 @@ class LockWindow(QWidget):
         self._backdrop_animation: QVariantAnimation | None = None
         self._content_animation: QVariantAnimation | None = None
         self._closing_animation: QVariantAnimation | None = None
+        # Nothing arrives until `begin`, and the first paint is where the
+        # arrival clock starts (see `paintEvent`).
+        self._arrival_started = True
 
     # ------------------------------------------------------------- lifecycle
 
@@ -193,23 +213,35 @@ class LockWindow(QWidget):
         covered by the compositor's black screen, and fading in from the
         desktop would flash it.
         """
-        screen = self.screen or QApplication.primaryScreen()
-        if screen is not None:
-            self.setGeometry(screen.geometry())
-        self.showFullScreen()
+        # A normal window, not fullscreen: the compositor draws the desktop
+        # underneath, which is what the fade from (and back to) the desktop is.
+        # It spans every output; the compositor pins it at the layout origin.
+        self.setGeometry(self._union)
+        self.show()
         self.raise_()
         self.activateWindow()
         self.setFocus(Qt.FocusReason.OtherFocusReason)
         self.entry.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._place_content()
 
         self._effect.setOpacity(0.0)
+        self._arrival_started = False
         if from_black:
             self._backdrop = 1.0
+            self._arrival_started = True
             self.update()
             self._reveal()
             return
         self._backdrop = 0.0
-        self._backdrop_animation = self._animate(0.0, 1.0, FADE_TO_BLACK_MS, self._set_backdrop)
+        self.update()
+
+    def _start_arrival(self) -> None:
+        """Begin the fade to black, once the window can actually be seen."""
+        if self._unlocked or self._backdrop_animation is not None:
+            return
+        self._backdrop_animation = self._animate(
+            0.0, 1.0, FADE_TO_BLACK_MS, self._set_backdrop
+        )
         self._backdrop_animation.finished.connect(self._reveal)
         self._backdrop_animation.start()
 
@@ -253,6 +285,17 @@ class LockWindow(QWidget):
     def _set_backdrop(self, value: float) -> None:
         self._backdrop = float(value)
         self.update()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._place_content()
+
+    def _place_content(self) -> None:
+        """The plate sits on the primary output; the rest of the span is black."""
+        rect = self._plate_rect.intersected(self.rect())
+        if rect.isEmpty():
+            rect = self.rect()
+        self.content.setGeometry(rect)
 
     def _tick(self) -> None:
         self.clock.setText(clock_text(datetime.now()))
@@ -313,6 +356,13 @@ class LockWindow(QWidget):
             QColor(0, 0, 0, round(255 * self._backdrop)),
         )
         painter.end()
+        if not self._arrival_started:
+            # The first painted frame is the first moment the fade can be
+            # seen: a Wayland window is not on screen when begin() returns,
+            # so starting the clock there spent part of the fade before the
+            # first pixel ever reached the display.
+            self._arrival_started = True
+            QTimer.singleShot(0, self._start_arrival)
 
 
 class LockApplication(QApplication):
@@ -325,12 +375,10 @@ class LockApplication(QApplication):
         # What the compositor sees as the window's app_id, and what makes it
         # a lock surface rather than another window.
         self.setDesktopFileName("org.oxide.Lock")
-        # One plate per output: a lock that leaves a second monitor showing
-        # the desktop is not a lock.
-        screens = self.screens() or [self.primaryScreen()]
-        self.windows = [
-            LockWindow(screen=screen) for screen in screens if screen is not None
-        ]
+        # One window over every output: a lock that leaves a second monitor
+        # showing the desktop is not a lock, and one surface is easier for the
+        # compositor to hold above everything.
+        self.windows = [LockWindow(screens=self.screens())]
 
     def begin(self) -> None:
         for window in self.windows:

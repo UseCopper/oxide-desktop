@@ -874,6 +874,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 PanelMessage::Unlock => {
                     self.lock_engaged = false;
                     self.lock_missing_since = None;
+                    self.refocus_after_lock();
                 }
                 PanelMessage::Preview {
                     id,

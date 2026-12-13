@@ -84,6 +84,12 @@ pub struct WindowState {
     /// its output's origin, which damages both the place it was drawn and the
     /// place it goes, and its decoration and open animation are taken away.
     pub panel_pinned: bool,
+    /// Set once the lock screen's window has been recognised and pinned.
+    ///
+    /// The same story as the panel's: the app id arrives with the first
+    /// commit, so the lock maps as an ordinary window and is taken out and
+    /// put back at the output origin the first time the id is visible.
+    pub lock_pinned: bool,
     /// Bumped every time the client commits a new buffer.
     ///
     /// The panel asks for previews to show live window content, but rendering
@@ -1260,6 +1266,7 @@ impl WindowElement {
                 last_frame: None,
                 panel_id: None,
                 panel_pinned: false,
+                lock_pinned: false,
                 content_generation: 0,
                 center_when_sized: false,
                 center_area: None,
