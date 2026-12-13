@@ -53,6 +53,64 @@ class ClockFormat(unittest.TestCase):
             self.assertEqual(lock.clock_text(now), "9:05 AM")
 
 
+class Stages(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.qapp = QApplication.instance() or QApplication([])
+
+    def window(self) -> lock.LockWindow:
+        return LockWindowForTest()
+
+    def test_the_first_screen_is_the_date_and_time(self) -> None:
+        window = self.window()
+        from datetime import datetime
+
+        now = datetime(2026, 12, 13, 14, 13)
+        self.assertEqual(lock.date_text(now), "Sunday, December 13")
+        self.assertIn(window.date_label.text(), ("Saturday, December 13", "Sunday, December 13"))
+        self.assertTrue(window.time_label.text())
+
+    def test_space_takes_the_account_screen(self) -> None:
+        import time
+
+        window = self.window()
+        window.resize(800, 600)
+        window.show()
+        window._place_content()
+        window._show_entry()
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            self.qapp.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(window._stage, "entry")
+        self.assertEqual(window.idle.pos().y(), -window._plate_geometry().height())
+        self.assertEqual(window.entry_stage.pos(), window._plate_geometry().topLeft())
+
+    def test_the_account_screen_shows_the_user_and_the_password(self) -> None:
+        window = self.window()
+        self.assertEqual(window.user_label.text(), window._user())
+        self.assertTrue(window.entry.placeholderText())
+        self.assertEqual(window.button.toolTip(), "Unlock")
+
+    def test_a_blurred_wallpaper_is_fitted_to_the_size(self) -> None:
+        from pathlib import Path as _Path
+
+        path = lock.wallpaper_path()
+        if path is None:
+            self.skipTest("no wallpaper configured")
+        pixmap = lock.blurred_wallpaper(path, 320, 200)
+        self.assertIsNotNone(pixmap)
+        self.assertEqual(pixmap.size().width(), 320)
+        self.assertEqual(pixmap.size().height(), 200)
+
+
+def LockWindowForTest() -> lock.LockWindow:
+    return lock.LockWindow(
+        authenticator=FakeAuthenticator(True),
+        screens=QApplication.screens(),
+    )
+
+
 class Plate(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

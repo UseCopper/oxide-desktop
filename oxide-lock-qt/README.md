@@ -1,18 +1,25 @@
 # Oxide Lock
 
-The lock screen for Oxide Desktop: a full-output Qt (PySide6) window with the
-time, a password field, and nothing else. It is a sibling of the panel, started
-by the compositor, and it never closes on its own - only a successful PAM
-authentication ends it.
+The lock screen for Oxide Desktop: a full-desktop Qt (PySide6) window over the
+blurred wallpaper, with two screens.
 
-The arrival is in two steps: the desktop fades to black over 500 ms, then the
-lock plate fades out of the black over another 500 ms. Unlocking fades the
-plate out and the desktop back in.
+1. **The date and time.** Click anywhere or press Space to continue.
+2. **The account.** The profile picture, the user name, and a password field
+   with an arrow on its right. Enter or the arrow checks the password.
+
+The two screens slide past each other on the panel's own curve (220 ms,
+InOutQuad). Unlocking fades the plate out and hands the desktop back.
+
+The black the lock arrives out of is the **compositor's**: one solid quad per
+output that fades to black over 500 ms and covers the panel strip too. The
+window only draws the plate and the blurred wallpaper, which fade in as that
+black arrives. The compositor also covers the session if the lock process
+dies, so a crash never exposes the desktop.
+
+The password is checked against the system's PAM stack (`system-auth`), the
+same one `login` uses, through `libpam.so.0` loaded at runtime with ctypes.
 
 ```sh
 # from the repository root
 ./oxide-lock-qt/oxide-lock-qt
 ```
-
-The password is checked against the system's PAM stack (`system-auth`), the
-same one `login` uses, through `libpam.so.0` loaded at runtime with ctypes.
