@@ -181,6 +181,8 @@ pub enum PanelMessage {
     Dock(Vec<(String, f64, f64)>),
     /// A tray item was clicked; ask it to activate itself.
     TrayActivate(String),
+    /// The lock screen finished successfully; the session may be shown again.
+    Unlock,
 }
 
 /// A window preview on its way to the panel.
@@ -641,6 +643,7 @@ fn parse_frame(frame: &[u8]) -> Incoming {
             )),
             _ => Incoming::Ignored,
         },
+        Some("unlock") if fields.len() == 1 => Incoming::Message(PanelMessage::Unlock),
         Some("accent") => match parse_accent(&fields) {
             Some(rgb) => Incoming::Message(PanelMessage::Accent(rgb)),
             None => Incoming::Ignored,
@@ -868,6 +871,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         .collect();
                 }
                 PanelMessage::TrayActivate(id) => crate::tray::activate(&id),
+                PanelMessage::Unlock => {
+                    self.lock_engaged = false;
+                    self.lock_missing_since = None;
+                }
                 PanelMessage::Preview {
                     id,
                     max_width,
@@ -1546,6 +1553,12 @@ mod tests {
         ));
         assert!(ignored("tray-activate"));
         assert!(ignored("tray-activate\t"));
+    }
+
+    #[test]
+    fn an_unlock_is_a_message_of_its_own() {
+        assert!(matches!(message("unlock"), Some(PanelMessage::Unlock)));
+        assert!(ignored("unlock\t1"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(feature = "xwayland")]
 use smithay::xwayland::XWaylandClientData;
@@ -451,14 +451,38 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// moves the activated state off every other window the way the window's
     /// own frame reads it (ssd or csd). No exceptions, no separate raise call,
     /// and no site that focuses without this.
-    /// Whether the lock screen is up.
+    /// Whether the session is locked.
     ///
-    /// Read from the window list rather than kept as a flag: the lock is the
-    /// lock window existing, so it cannot be left set after the window goes
-    /// (a crash of the lock process must not leave the session locked with no
-    /// way to ask again, and a successful unlock is the window closing).
+    /// A latch, not a window scan: once a lock window has been seen the
+    /// session stays locked until the panel says it is unlocked. A lock
+    /// client that crashes must not hand the session back.
     pub fn is_locked(&self) -> bool {
-        self.space.elements().any(is_lock_window)
+        self.lock_engaged
+    }
+
+    /// Notice the lock window coming and going.
+    ///
+    /// The first frame a lock window is on screen latches the lock. When it
+    /// goes, the time is noted but the latch stays: the panel's unlock is the
+    /// only way back, and until then the compositor covers the session.
+    pub fn tick_lock(&mut self, now: Instant) {
+        if self.space.elements().any(is_lock_window) {
+            self.lock_engaged = true;
+            self.lock_missing_since = None;
+        } else if self.lock_engaged && self.lock_missing_since.is_none() {
+            self.lock_missing_since = Some(now);
+        }
+    }
+
+    /// Whether the lock process is gone but the session is still locked.
+    ///
+    /// The grace keeps a normal unlock from flashing black: the lock window
+    /// exits first, and the panel's unlock message follows within a poll.
+    pub fn lock_fallback(&self, now: Instant) -> bool {
+        self.lock_engaged
+            && self.lock_missing_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= Duration::from_secs(1)
+            })
     }
 
     pub fn focus_window(&mut self, window: &WindowElement) {
@@ -1349,6 +1373,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
         self.tick_visibility_animations(&windows, now);
         self.tick_snap_preview(now);
+        self.tick_lock(now);
         self.tick_panel();
         self.tick_ending(now);
         self.tick_switcher();

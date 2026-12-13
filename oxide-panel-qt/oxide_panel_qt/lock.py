@@ -55,11 +55,13 @@ def running() -> bool:
     return _child is not None and _child.poll() is None
 
 
-def start(on_exit=None) -> bool:
+def start(on_exit=None, from_black: bool = False) -> bool:
     """Start the lock screen once. False if there is nothing to start.
 
-    `on_exit` runs on the GUI thread when the lock process ends - the unlock -
-    so the panel can come back in step with it.
+    `on_exit` runs on the GUI thread with the process's exit code when the lock
+    ends - the unlock - so the panel can come back in step with it. `from_black`
+    skips the fade to black, for a restart while the compositor is already
+    covering the session.
     """
     global _child
     if running():
@@ -67,8 +69,11 @@ def start(on_exit=None) -> bool:
     path = launcher()
     if path is None:
         return False
+    command = [str(path)]
+    if from_black:
+        command.append("--from-black")
     try:
-        _child = subprocess.Popen([str(path)])
+        _child = subprocess.Popen(command)
     except OSError:
         return False
     if on_exit is not None:
@@ -82,11 +87,12 @@ def _watch_exit(child: subprocess.Popen, callback) -> None:
     timer = QTimer()
 
     def check() -> None:
-        if child.poll() is None:
+        code = child.poll()
+        if code is None:
             return
         timer.stop()
         _watchers.discard(timer)
-        callback()
+        callback(code)
 
     timer.timeout.connect(check)
     timer.start(200)

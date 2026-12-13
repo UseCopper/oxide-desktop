@@ -75,6 +75,22 @@ class Plate(unittest.TestCase):
             window._unlocked = True
             window.close()
 
+    def test_the_plate_fills_the_window(self) -> None:
+        window = self.window()
+        window.resize(800, 480)
+        window.show()
+        window.layout().activate()
+        self.assertEqual(window.content.size(), window.size())
+
+    def test_a_restart_starts_from_black(self) -> None:
+        window = self.window()
+        window.begin(from_black=True)
+        self.assertEqual(window._backdrop, 1.0)
+        self.assertEqual(window._content_animation.duration(), lock.FADE_IN_MS)
+        window._content_animation.stop()
+        window._unlocked = True
+        window.close()
+
     def test_the_backdrop_paints_at_its_fade_value(self) -> None:
         window = self.window()
         image = QImage(40, 40, QImage.Format.Format_ARGB32)

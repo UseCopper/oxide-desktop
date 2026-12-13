@@ -268,6 +268,15 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// The screen blanking after a stretch of no input, when the idle timers
     /// ask for it. Any input wakes the screen over the same fade.
     pub screensaver: Option<crate::dim::Screensaver>,
+    /// Whether the session is locked.
+    ///
+    /// Set when a lock window appears and cleared only by the panel's explicit
+    /// unlock. A lock client that crashes must not hand the session back, so
+    /// this is a latch, not "is a lock window on screen".
+    pub lock_engaged: bool,
+    /// When the lock window last went missing, so a crash can fall back to the
+    /// compositor's own black screen after a grace instead of flashing it.
+    pub lock_missing_since: Option<std::time::Instant>,
     /// Minutes of inactivity before the screensaver, `0` for never.
     pub screensaver_minutes: u32,
     /// Minutes of inactivity before suspending, `0` for never.
@@ -1198,6 +1207,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             snap_candidate_since: Instant::now(),
             panel_ipc: None,
             screensaver: None,
+            lock_engaged: false,
+            lock_missing_since: None,
             screensaver_minutes: power.screensaver_minutes,
             suspend_minutes: power.suspend_minutes,
             last_activity: Instant::now(),

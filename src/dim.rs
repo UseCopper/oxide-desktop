@@ -310,6 +310,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
     /// How blank the screen is at `now`, as the screensaver comes and goes.
     pub fn screensaver_alpha(&self, now: Instant) -> f32 {
+        // A crashed lock is still a lock: the compositor covers the session
+        // itself rather than showing the desktop to whoever is standing there.
+        if self.lock_fallback(now) {
+            return 1.0;
+        }
         self.screensaver.map(|s| s.alpha(now)).unwrap_or(0.0)
     }
 }

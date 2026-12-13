@@ -84,6 +84,10 @@ class PanelWindow(QWidget):
         # A right click that has to wait for the preview menu to arrive and
         # leave before its context menu can open.
         self._context_after_preview = False
+        # The lock is a latch here too: while it is active the bar stays out,
+        # even between a crashed lock process and its restart.
+        self._lock_active = False
+        self._lock_retries = 0
 
         debug("panel starting")
         self.driver = Driver(self)
@@ -434,11 +438,36 @@ class PanelWindow(QWidget):
 
         The bar comes back when the lock process ends, which is the unlock.
         """
-        if lock.running():
+        if self._lock_active or lock.running():
             return
+        self._lock_active = True
+        self._lock_retries = 0
         self.bar.play_outro()
-        if not lock.start(on_exit=self.bar.play_intro):
+        if not lock.start(on_exit=self._lock_finished):
+            self._lock_active = False
             self.bar.cancel_outro()
+
+    def _lock_finished(self, code: int) -> None:
+        """The lock process ended: unlocked, or gone and still locked."""
+        if code == 0:
+            self._lock_active = False
+            self._lock_retries = 0
+            # The compositor keeps its own black screen up until it hears
+            # this, so the desktop never flashes between the two.
+            self.channel.send("unlock")
+            self.bar.play_intro()
+            return
+        # It died. The compositor covers the session with its own screen; put
+        # the lock back on top of it, a few times, then leave it locked.
+        if self._lock_retries >= 3:
+            return
+        self._lock_retries += 1
+        QTimer.singleShot(1000, self._restart_lock)
+
+    def _restart_lock(self) -> None:
+        if not self._lock_active:
+            return
+        lock.start(on_exit=self._lock_finished, from_black=True)
 
     def open_quick_settings(self) -> None:
         if self.quick.is_open():

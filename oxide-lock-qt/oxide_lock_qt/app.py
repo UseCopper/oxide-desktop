@@ -72,8 +72,9 @@ class _Answer(QObject):
 class LockWindow(QWidget):
     """The full-output lock plate: clock, password, and nothing else."""
 
-    def __init__(self, authenticator: Authenticator | None = None) -> None:
+    def __init__(self, authenticator: Authenticator | None = None, screen=None) -> None:
         super().__init__()
+        self.screen = screen
         self.authenticator = authenticator or Authenticator()
         self._backdrop = 0.0
         self._unlocked = False
@@ -94,6 +95,11 @@ class LockWindow(QWidget):
         self._effect = QGraphicsOpacityEffect(self.content)
         self._effect.setOpacity(0.0)
         self.content.setGraphicsEffect(self._effect)
+        # The plate has to fill the output: a child with no geometry of its
+        # own is a 100x30 box in the corner, and its fade is a fade of that.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.content)
 
         column = QVBoxLayout(self.content)
         column.setContentsMargins(0, 0, 0, 0)
@@ -180,9 +186,14 @@ class LockWindow(QWidget):
 
     # ------------------------------------------------------------- lifecycle
 
-    def begin(self) -> None:
-        """Show and play the arrival: to black, then the plate out of it."""
-        screen = QApplication.primaryScreen()
+    def begin(self, from_black: bool = False) -> None:
+        """Show and play the arrival: to black, then the plate out of it.
+
+        `from_black` skips the first step: a restart after a crash is already
+        covered by the compositor's black screen, and fading in from the
+        desktop would flash it.
+        """
+        screen = self.screen or QApplication.primaryScreen()
         if screen is not None:
             self.setGeometry(screen.geometry())
         self.showFullScreen()
@@ -191,8 +202,13 @@ class LockWindow(QWidget):
         self.setFocus(Qt.FocusReason.OtherFocusReason)
         self.entry.setFocus(Qt.FocusReason.OtherFocusReason)
 
-        self._backdrop = 0.0
         self._effect.setOpacity(0.0)
+        if from_black:
+            self._backdrop = 1.0
+            self.update()
+            self._reveal()
+            return
+        self._backdrop = 0.0
         self._backdrop_animation = self._animate(0.0, 1.0, FADE_TO_BLACK_MS, self._set_backdrop)
         self._backdrop_animation.finished.connect(self._reveal)
         self._backdrop_animation.start()
@@ -301,19 +317,30 @@ class LockWindow(QWidget):
 
 class LockApplication(QApplication):
     def __init__(self, argv: list[str]) -> None:
-        super().__init__(argv)
+        # --from-black is ours, not Qt's.
+        self.from_black = "--from-black" in argv
+        super().__init__([argument for argument in argv if argument != "--from-black"])
         self.setApplicationName("Oxide Lock")
         self.setOrganizationName("Oxide")
         # What the compositor sees as the window's app_id, and what makes it
         # a lock surface rather than another window.
         self.setDesktopFileName("org.oxide.Lock")
-        self.window = LockWindow()
+        # One plate per output: a lock that leaves a second monitor showing
+        # the desktop is not a lock.
+        screens = self.screens() or [self.primaryScreen()]
+        self.windows = [
+            LockWindow(screen=screen) for screen in screens if screen is not None
+        ]
+
+    def begin(self) -> None:
+        for window in self.windows:
+            window.begin(self.from_black)
 
 
 def main() -> int:
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     app = LockApplication(sys.argv)
-    app.window.begin()
+    app.begin()
     return app.exec()
 
 
