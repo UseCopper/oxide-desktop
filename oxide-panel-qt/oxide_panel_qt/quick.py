@@ -1544,6 +1544,12 @@ class QuickSettings(ShieldedSurface):
         self._prefetch_state()
         self.close_surface()
 
+    def reposition(self) -> None:
+        """The output changed size: pin the plate to the bar's corner again."""
+        if not self.is_open():
+            return
+        self._anchor(self.plate.width(), self.viewport.height())
+
     def close_for_session_end(self) -> None:
         """Close the menu as the session's exit animation starts.
 
@@ -1704,6 +1710,10 @@ class Calendar(ShieldedSurface):
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
             self.notifications.addItem(empty)
         self.plate.adjustSize()
+        self._place()
+        super().open_at()
+
+    def _place(self) -> None:
         window = self.panel.window_size()
         bar = self.panel.bar_rect()
         if self.panel.panel_position == "bottom":
@@ -1711,7 +1721,10 @@ class Calendar(ShieldedSurface):
         else:
             y = bar.bottom() + 1 + MENU_GAP
         self.place(QPoint(window.width() - WIDTH - 10, y))
-        super().open_at()
+
+    def reposition(self) -> None:
+        if self.is_open():
+            self._place()
 
     def dismissed(self) -> None:
         self.close_surface()

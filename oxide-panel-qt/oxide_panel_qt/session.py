@@ -272,6 +272,10 @@ class SessionDialog(ShieldedSurface):
             on_done=self._hidden,
         )
 
+    def reposition(self) -> None:
+        if self.is_open():
+            self._center()
+
     def dismissed(self) -> None:
         self.cancel_session()
 

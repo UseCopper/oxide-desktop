@@ -1,14 +1,13 @@
 # Oxide Lock
 
 The lock screen for Oxide Desktop: a full-desktop Qt (PySide6) window over the
-blurred wallpaper, with two screens.
+blurred wallpaper, in one page.
 
-1. **The date and time.** Click anywhere or press Space to continue.
-2. **The account.** The profile picture, the user name, and a password field
-   with an arrow on its right. Enter or the arrow checks the password.
-
-The two screens slide past each other on the panel's own curve (220 ms,
-InOutQuad). Unlocking fades the plate out and hands the desktop back.
+The date and time sit on the left, the account on the right — the profile
+picture, the user name, and a password field with an arrow on its right. Below
+880 px the two halves stack instead. Arriving fades the desktop to black
+(500 ms), then brings the plate out of it (500 ms); unlocking fades the plate
+out over 500 ms and hands the desktop back.
 
 The black the lock arrives out of is the **compositor's**: one solid quad per
 output that fades to black over 500 ms and covers the panel strip too. The

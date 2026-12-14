@@ -14,7 +14,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "oxide-settings"))
 
 from PySide6.QtGui import QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QRect  # noqa: E402
+from PySide6.QtWidgets import QApplication, QBoxLayout  # noqa: E402
 
 from oxide_lock_qt import app as lock  # noqa: E402
 from oxide_lock_qt import pam  # noqa: E402
@@ -61,36 +62,48 @@ class Stages(unittest.TestCase):
     def window(self) -> lock.LockWindow:
         return LockWindowForTest()
 
-    def test_the_first_screen_is_the_date_and_time(self) -> None:
-        window = self.window()
+    def test_the_board_shows_the_date_time_and_account_together(self) -> None:
         from datetime import datetime
 
+        window = self.window()
         now = datetime(2026, 12, 13, 14, 13)
         self.assertEqual(lock.date_text(now), "Sunday, December 13")
-        self.assertIn(window.date_label.text(), ("Saturday, December 13", "Sunday, December 13"))
+        self.assertEqual(window.date_label.text(), lock.date_text(datetime.now()))
         self.assertTrue(window.time_label.text())
+        self.assertEqual(window.user_label.text(), window._user())
 
-    def test_space_takes_the_account_screen(self) -> None:
-        import time
-
+    def test_the_halves_stack_when_the_plate_is_narrow(self) -> None:
         window = self.window()
-        window.resize(800, 600)
-        window.show()
-        window._place_content()
-        window._show_entry()
-        end = time.monotonic() + 0.5
-        while time.monotonic() < end:
-            self.qapp.processEvents()
-            time.sleep(0.01)
-        self.assertEqual(window._stage, "entry")
-        self.assertEqual(window.idle.pos().y(), -window._plate_geometry().height())
-        self.assertEqual(window.entry_stage.pos(), window._plate_geometry().topLeft())
+        window._plate_geometry = lambda: QRect(0, 0, 1400, 800)
+        window._apply_direction()
+        self.assertEqual(
+            window.board_layout.direction(), QBoxLayout.Direction.LeftToRight
+        )
+        window._plate_geometry = lambda: QRect(0, 0, 600, 800)
+        window._apply_direction()
+        self.assertEqual(
+            window.board_layout.direction(), QBoxLayout.Direction.TopToBottom
+        )
+
+    def test_a_display_change_relays_out_the_plate(self) -> None:
+        window = self.window()
+        window._plate_geometry = lambda: QRect(0, 0, 1200, 700)
+        window._screens_changed()
+        self.assertEqual(window.board.geometry(), QRect(0, 0, 1200, 700))
 
     def test_the_account_screen_shows_the_user_and_the_password(self) -> None:
         window = self.window()
         self.assertEqual(window.user_label.text(), window._user())
         self.assertTrue(window.entry.placeholderText())
         self.assertEqual(window.button.toolTip(), "Unlock")
+
+    def test_leaving_takes_the_same_half_second_as_arriving(self) -> None:
+        window = self.window()
+        window._unlocked = True
+        window._finish()
+        self.assertEqual(window._content_animation.duration(), lock.FADE_OUT_MS)
+        self.assertEqual(lock.FADE_OUT_MS, lock.FADE_IN_MS)
+        self.assertEqual(lock.FADE_OUT_MS, lock.FADE_TO_BLACK_MS)
 
     def test_a_blurred_wallpaper_is_fitted_to_the_size(self) -> None:
         from PySide6.QtCore import QRect

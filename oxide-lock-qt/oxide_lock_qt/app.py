@@ -1,13 +1,14 @@
 """The lock screen.
 
-A Qt window, like the panel: it covers the desktop, asks for the password and
-stays until the system says it is the right one. The black it arrives out of
-is the compositor's, not the window's: one solid quad per output that fades to
-black over 500 ms and covers the panel strip too, which no window can be relied
-on to do. The window only draws the plate, fading it in as the black arrives.
+A Qt window over the desktop, like the panel: the date and the time on the
+left, the account and its password on the right, with a hairline between them.
+It stays until the system says the password is right.
 
-Only a successful authentication can end the lock, so a close request is
-ignored while it is locked.
+The black it arrives out of is the compositor's, not the window's: one solid
+quad per output that fades to black over 500 ms and covers the panel strip too,
+which no window can be relied on to do. The window draws the desktop's own
+wallpaper (fitted per output exactly as the compositor fits it) and the plate,
+both fading in as that black arrives.
 """
 
 from __future__ import annotations
@@ -22,19 +23,25 @@ from pathlib import Path
 from PySide6.QtCore import (
     QEasingCurve,
     QObject,
-    QPoint,
+    QRect,
     QRectF,
     QSize,
-    QPropertyAnimation,
-    QRect,
     Qt,
     QTimer,
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QImageReader,
+    QPainter,
+    QPalette,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -47,24 +54,29 @@ from PySide6.QtWidgets import (
 
 from .pam import Authenticator, user_name
 
-# The compositor fades to black over this long; the plate fades in over the
-# same clock once the black has arrived.
+# Fade to black over the desktop, then bring the plate out of the black. The
+# black is the compositor's; these are the plate's own clocks, and the unlock
+# uses the same times so leaving feels like arriving.
 FADE_TO_BLACK_MS = 500
 FADE_IN_MS = 500
-# The plate leaves once the password is accepted; the compositor then fades the
-# desktop back in.
-FADE_OUT_MS = 200
+FADE_OUT_MS = 500
 
-# The two stages slide past each other on the panel's own curve.
-STAGE_SLIDE_MS = 220
-AVATAR_SIZE = 72
-FIELD_WIDTH = 280
-FIELD_HEIGHT = 40
+AVATAR_SIZE = 84
+FIELD_WIDTH = 300
+FIELD_HEIGHT = 42
 # How dark the wallpaper sits under the plate, so the text reads.
 BACKDROP_DIM = 0.35
+# Below this the two halves stack instead of sitting side by side.
+SPLIT_MIN_WIDTH = 880
 
 TEXT = "#e8e8e8"
 MUTED = "rgba(232, 232, 232, 0.55)"
+
+# The field's own colours. Opaque on purpose: the entry's style would fill any
+# transparency with the palette, and an opaque plate cannot show it.
+PLATE_FILL = QColor(26, 26, 26)
+PLATE_EDGE = QColor(255, 255, 255, 31)
+PLATE_EDGE_HOVER = QColor(255, 255, 255, 77)
 
 
 def clock_text(now: datetime) -> str:
@@ -85,8 +97,11 @@ def clock_text(now: datetime) -> str:
 
 
 def date_text(now: datetime) -> str:
-    """The date the way the lock's first screen shows it."""
+    """The date the way the lock shows it."""
     return f"{now.strftime('%A, %B')} {now.day}"
+
+
+# --------------------------------------------------------------- wallpaper
 
 
 def _env_dir(name: str, fallback: Path) -> Path:
@@ -231,9 +246,7 @@ def _decoded_wallpaper(path: str, cap_width: int, cap_height: int) -> QPixmap | 
     size = reader.size()
     if size.isValid() and size.width() > 0 and size.height() > 0:
         if size.width() > cap_width or size.height() > cap_height:
-            factor = min(
-                cap_width / size.width(), cap_height / size.height()
-            )
+            factor = min(cap_width / size.width(), cap_height / size.height())
             scaled = QSize(
                 max(1, round(size.width() * factor)),
                 max(1, round(size.height() * factor)),
@@ -247,9 +260,7 @@ def _decoded_wallpaper(path: str, cap_width: int, cap_height: int) -> QPixmap | 
     return None if pixmap.isNull() else pixmap
 
 
-def blurred_wallpaper(
-    path: str, rects: list[QRect], mode: str
-) -> QPixmap | None:
+def blurred_wallpaper(path: str, rects: list[QRect], mode: str) -> QPixmap | None:
     """Each output's fit of the wallpaper, blurred, on one canvas.
 
     The picture is placed per output exactly as the desktop places it — the
@@ -307,6 +318,9 @@ def blurred_wallpaper(
     return result
 
 
+# ------------------------------------------------------------------ account
+
+
 def avatar_path(user: str) -> str | None:
     """Where the account's picture is, if it has one."""
     for candidate in (
@@ -350,6 +364,69 @@ def avatar_pixmap(user: str, size: int) -> QPixmap:
     return pixmap
 
 
+class _Plate(QFrame):
+    """The password field's plate, painted by hand.
+
+    A stylesheet background on a QFrame is not applied when Qt draws the
+    window through its backing store (the white palette filled the field
+    instead), so the plate paints its own fill and hairline and cannot fall
+    back to anything.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().leaveEvent(event)
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.fillRect(rect, PLATE_FILL)
+        painter.setPen(PLATE_EDGE_HOVER if self.underMouse() else PLATE_EDGE)
+        painter.drawRect(rect)
+        painter.end()
+
+
+class _Arrow(QPushButton):
+    """The unlock arrow: borderless, filled only while the pointer is on it."""
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(text, parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setFlat(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.ButtonText, QColor(TEXT))
+        palette.setColor(QPalette.ColorRole.Button, PLATE_FILL)
+        palette.setColor(QPalette.ColorRole.WindowText, QColor(TEXT))
+        self.setPalette(palette)
+        font = QFont(self.font())
+        font.setPointSize(15)
+        self.setFont(font)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().leaveEvent(event)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self.underMouse() and self.isEnabled():
+            painter = QPainter(self)
+            painter.fillRect(self.rect(), QColor(255, 255, 255, 26))
+            painter.end()
+        super().paintEvent(event)
+
+
 class _Answer(QObject):
     """A background authentication's result, delivered on the GUI thread."""
 
@@ -357,38 +434,25 @@ class _Answer(QObject):
 
 
 class LockWindow(QWidget):
-    """The full-output lock plate: clock, password, and nothing else."""
+    """The lock plate: the date and time on the left, the account on the right."""
 
     def __init__(self, authenticator: Authenticator | None = None, screens=None) -> None:
         super().__init__()
         self.authenticator = authenticator or Authenticator()
-        chosen = [
+        self._screens = [
             screen
             for screen in (screens if screens is not None else QApplication.screens())
             if screen is not None
         ]
-        if not chosen:
+        if not self._screens:
             primary = QApplication.primaryScreen()
-            chosen = [primary] if primary is not None else []
-        union = QRect()
-        for screen in chosen:
-            union = union.united(screen.geometry())
-        if union.isEmpty():
-            union = QRect(0, 0, 1280, 720)
-        self._union = union
-        self._origin = union.topLeft()
-        # Every output's rectangle in window coordinates: the wallpaper is
-        # fitted per output, exactly as the desktop fits it.
-        self._screen_rects = [
-            screen.geometry().translated(-self._origin) for screen in chosen
-        ]
-        primary = QApplication.primaryScreen()
-        # The plate lives on the primary output; the rest of the window is
-        # black. One window covers every output, so one surface is the lock.
-        self._plate_rect = (
-            (primary.geometry() if primary is not None else union)
-            .translated(-self._origin)
-        )
+            self._screens = [primary] if primary is not None else []
+        self._union = QRect()
+        self._origin = self._union.topLeft()
+        self._screen_rects: list[QRect] = []
+        self._plate_rect = QRect()
+        self._refresh_screens()
+
         self._unlocked = False
         self._busy = False
         self._answer = _Answer(self)
@@ -408,20 +472,22 @@ class LockWindow(QWidget):
         self._effect.setOpacity(0.0)
         self.content.setGraphicsEffect(self._effect)
 
-        # Two stages: the date and time, then the account and its password.
-        # Both fill the plate and slide past each other when the first is
-        # taken (a click or Space), like the panel's own page changes.
         self.backdrop = QLabel(self.content)
         self.backdrop.setObjectName("LockBackdrop")
         self.backdrop.setScaledContents(False)
-        self._backdrop_key: tuple[str, int, int] | None = None
-        self.idle = QWidget(self.content)
-        self.entry_stage = QWidget(self.content)
-        self._stage = "idle"
-        self._stage_animations: list[QPropertyAnimation] = []
-        self._build_idle()
-        self._build_entry()
-        self._place_stages(0.0, 1.0)
+        self._backdrop_key: tuple[str, str, int, int] | None = None
+
+        self.board = QWidget(self.content)
+        # The plate's containers paint nothing of their own. A plain QWidget
+        # under an application stylesheet otherwise fills with the palette's
+        # window colour, which put a light rectangle under every control.
+        self.board.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.board.setStyleSheet("background: transparent;")
+        self.board_layout = QHBoxLayout(self.board)
+        self.board_layout.setContentsMargins(40, 0, 40, 0)
+        self.board_layout.setSpacing(40)
+        self._build_board()
+        self._apply_direction()
 
         self._clock_timer = QTimer(self)
         self._clock_timer.setInterval(1000)
@@ -429,31 +495,78 @@ class LockWindow(QWidget):
         self._clock_timer.start()
 
         self._content_animation: QVariantAnimation | None = None
-        self._closing_animation: QVariantAnimation | None = None
+
+        # The lock follows the screens: a monitor added, removed or resized
+        # while it is up must not leave the plate measuring against the old
+        # layout.
+        app = QApplication.instance()
+        if app is not None:
+            app.screenAdded.connect(lambda _screen: self._screens_changed())
+            app.screenRemoved.connect(lambda _screen: self._screens_changed())
+        for screen in self._screens:
+            screen.geometryChanged.connect(self._screens_changed)
+
+    # -------------------------------------------------------------- geometry
 
     def _user(self) -> str:
         """The account this lock is for, as PAM will be asked about it."""
         return getattr(self.authenticator, "user", None) or user_name()
 
-    # -------------------------------------------------------------- lay-out
+    def _refresh_screens(self, screens=None) -> None:
+        """Recompute the desktop's layout from the screens as they are now."""
+        if screens is not None:
+            self._screens = [screen for screen in screens if screen is not None]
+        union = QRect()
+        for screen in self._screens:
+            union = union.united(screen.geometry())
+        if union.isEmpty():
+            union = QRect(0, 0, 1280, 720)
+        self._union = union
+        self._origin = union.topLeft()
+        # Every output in window coordinates: the wallpaper is fitted per
+        # output, exactly as the desktop fits it.
+        self._screen_rects = [
+            screen.geometry().translated(-self._origin) for screen in self._screens
+        ]
+        primary = QApplication.primaryScreen()
+        self._plate_rect = (
+            (primary.geometry() if primary is not None else union).translated(
+                -self._origin
+            )
+        )
 
-    def _build_idle(self) -> None:
-        """The date, and the time under it: the first screen of the lock."""
-        column = QVBoxLayout(self.idle)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-        column.addStretch(1)
+    def _screens_changed(self, *_args) -> None:
+        """A display changed size or came or went."""
+        self._refresh_screens()
+        # The compositor sends the window the desktop's new size; until it
+        # arrives, lay out against what is known.
+        self._place_content()
 
-        self.date_label = QLabel(date_text(datetime.now()), self.idle)
+    def _plate_geometry(self) -> QRect:
+        """The plate: the primary output, in window coordinates."""
+        rect = self._plate_rect.intersected(self.rect())
+        return self.rect() if rect.isEmpty() else rect
+
+    # --------------------------------------------------------------- lay-out
+
+    def _build_board(self) -> None:
+        self.left = QWidget(self.board)
+        self.left.setStyleSheet("background: transparent;")
+        left_column = QVBoxLayout(self.left)
+        left_column.setContentsMargins(0, 0, 0, 0)
+        left_column.setSpacing(0)
+        left_column.addStretch(1)
+
+        self.date_label = QLabel(date_text(datetime.now()), self.left)
         self.date_label.setObjectName("LockDate")
         self.date_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         date_font = QFont(self.font())
         date_font.setPointSize(15)
         self.date_label.setFont(date_font)
         self.date_label.setStyleSheet(f"color: {MUTED}; background: transparent;")
-        column.addWidget(self.date_label)
+        left_column.addWidget(self.date_label)
 
-        self.time_label = QLabel(clock_text(datetime.now()), self.idle)
+        self.time_label = QLabel(clock_text(datetime.now()), self.left)
         self.time_label.setObjectName("LockTime")
         self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         time_font = QFont(self.font())
@@ -461,70 +574,57 @@ class LockWindow(QWidget):
         time_font.setWeight(QFont.Weight.Light)
         self.time_label.setFont(time_font)
         self.time_label.setStyleSheet(f"color: {TEXT}; background: transparent;")
-        column.addSpacing(2)
-        column.addWidget(self.time_label)
+        left_column.addSpacing(2)
+        left_column.addWidget(self.time_label)
+        left_column.addStretch(1)
 
-        hint = QLabel("Click or press Space", self.idle)
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint_font = QFont(self.font())
-        hint_font.setPointSize(9)
-        hint.setFont(hint_font)
-        hint.setStyleSheet(f"color: {MUTED}; background: transparent;")
-        column.addSpacing(26)
-        column.addWidget(hint)
-        column.addStretch(1)
+        self.divider = QFrame(self.board)
+        self.divider.setObjectName("LockDivider")
+        self.divider.setStyleSheet(
+            "QFrame#LockDivider {"
+            "   background-color: rgba(255, 255, 255, 0.12);"
+            "   border: none;"
+            "}"
+        )
 
-    def _build_entry(self) -> None:
-        """The account, its picture, and the password under them."""
-        column = QVBoxLayout(self.entry_stage)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-        column.addStretch(1)
+        self.right = QWidget(self.board)
+        self.right.setStyleSheet("background: transparent;")
+        right_column = QVBoxLayout(self.right)
+        right_column.setContentsMargins(0, 0, 0, 0)
+        right_column.setSpacing(0)
+        right_column.addStretch(1)
 
-        self.avatar = QLabel(self.entry_stage)
+        self.avatar = QLabel(self.right)
         self.avatar.setObjectName("LockAvatar")
         self.avatar.setFixedSize(AVATAR_SIZE, AVATAR_SIZE)
         self.avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.avatar.setPixmap(avatar_pixmap(self._user(), AVATAR_SIZE))
-        if avatar_path(self._user()) is not None:
-            # A real picture is the picture: no plate behind it.
-            self.avatar.setStyleSheet("QLabel#LockAvatar { background: transparent; }")
-        else:
+        if avatar_path(self._user()) is None:
             self.avatar.setStyleSheet(
                 "QLabel#LockAvatar {"
                 "   background-color: rgba(255, 255, 255, 0.06);"
                 "   border: 1px solid rgba(255, 255, 255, 0.12);"
                 "}"
             )
-        column.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignHCenter)
+        right_column.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self.user_label = QLabel(self._user(), self.entry_stage)
+        self.user_label = QLabel(self._user(), self.right)
         self.user_label.setObjectName("LockUser")
         self.user_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         user_font = QFont(self.font())
-        user_font.setPointSize(13)
+        user_font.setPointSize(14)
         user_font.setWeight(QFont.Weight.DemiBold)
         self.user_label.setFont(user_font)
         self.user_label.setStyleSheet(f"color: {TEXT}; background: transparent;")
-        column.addSpacing(14)
-        column.addWidget(self.user_label)
+        right_column.addSpacing(14)
+        right_column.addWidget(self.user_label)
 
         # One outlined plate: the field and its arrow are one control, so the
         # border belongs to the frame and the arrow only fills on hover.
-        self.field = QFrame(self.entry_stage)
+        self.field = _Plate(self.right)
         self.field.setObjectName("LockField")
         self.field.setFixedWidth(FIELD_WIDTH)
         self.field.setFixedHeight(FIELD_HEIGHT)
-        self.field.setStyleSheet(
-            "QFrame#LockField {"
-            "   background-color: rgba(255, 255, 255, 0.06);"
-            "   border: 1px solid rgba(255, 255, 255, 0.12);"
-            "   border-radius: 0;"
-            "}"
-            "QFrame#LockField:hover {"
-            "   border-color: rgba(255, 255, 255, 0.30);"
-            "}"
-        )
         row = QHBoxLayout(self.field)
         row.setContentsMargins(12, 0, 2, 0)
         row.setSpacing(0)
@@ -533,15 +633,20 @@ class LockWindow(QWidget):
         self.entry.setObjectName("LockEntry")
         self.entry.setEchoMode(QLineEdit.EchoMode.Password)
         self.entry.setPlaceholderText("Password")
-        self.entry.returnPressed.connect(self.submit)
-        self.entry.setStyleSheet(
-            "QLineEdit#LockEntry {"
-            f"  color: {TEXT};"
-            "   background: transparent;"
-            "   border: none;"
-            "   padding: 0;"
-            "}"
+        self.entry.setFrame(False)
+        # The entry paints on the plate's own colour, whichever path Qt takes
+        # to draw it. No stylesheet: the palette is what a QLineEdit obeys.
+        palette = self.entry.palette()
+        palette.setColor(QPalette.ColorRole.Base, PLATE_FILL)
+        palette.setColor(QPalette.ColorRole.Text, QColor(TEXT))
+        palette.setColor(
+            QPalette.ColorRole.PlaceholderText, QColor(232, 232, 232, 110)
         )
+        palette.setColor(
+            QPalette.ColorRole.Highlight, QColor(255, 255, 255, 56)
+        )
+        self.entry.setPalette(palette)
+        self.entry.returnPressed.connect(self.submit)
         row.addWidget(self.entry, 1)
 
         self.button = QPushButton("\u2192", self.field)
@@ -549,33 +654,12 @@ class LockWindow(QWidget):
         self.button.setFixedSize(FIELD_HEIGHT - 2, FIELD_HEIGHT - 2)
         self.button.setToolTip("Unlock")
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.button.clicked.connect(self.submit)
-        self.button.setStyleSheet(
-            "QPushButton#LockArrow {"
-            f"  color: {TEXT};"
-            "   background: transparent;"
-            "   border: none;"
-            "   border-radius: 0;"
-            "   font-size: 15pt;"
-            "   padding: 0;"
-            "}"
-            "QPushButton#LockArrow:hover {"
-            "   background-color: rgba(255, 255, 255, 0.10);"
-            "}"
-            "QPushButton#LockArrow:pressed {"
-            "   margin-top: 2px;"
-            "   margin-bottom: -2px;"
-            "}"
-            "QPushButton#LockArrow:disabled {"
-            "   opacity: 0.5;"
-            "}"
-        )
         row.addWidget(self.button, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        column.addSpacing(16)
-        column.addWidget(self.field, 0, Qt.AlignmentFlag.AlignHCenter)
+        right_column.addSpacing(16)
+        right_column.addWidget(self.field, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self.message = QLabel("", self.entry_stage)
+        self.message = QLabel("", self.right)
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         message_font = QFont(self.font())
         message_font.setPointSize(9)
@@ -584,9 +668,36 @@ class LockWindow(QWidget):
             "color: rgba(255, 138, 128, 0.9); background: transparent;"
         )
         self.message.setFixedHeight(20)
-        column.addSpacing(6)
-        column.addWidget(self.message)
-        column.addStretch(1)
+        right_column.addSpacing(6)
+        right_column.addWidget(self.message)
+        right_column.addStretch(1)
+
+        self.board_layout.addWidget(self.left, 1)
+        self.board_layout.addWidget(self.divider, 0)
+        self.board_layout.addWidget(self.right, 1)
+
+    def _apply_direction(self) -> None:
+        """Side by side when there is room, stacked when there is not."""
+        plate = self._plate_geometry()
+        wide = plate.width() >= SPLIT_MIN_WIDTH
+        self.board_layout.setDirection(
+            QBoxLayout.Direction.LeftToRight
+            if wide
+            else QBoxLayout.Direction.TopToBottom
+        )
+        if wide:
+            self.divider.setFixedSize(1, 240)
+            self.board_layout.setSpacing(40)
+        else:
+            self.divider.setFixedSize(240, 1)
+            self.board_layout.setSpacing(28)
+
+    def _place_content(self) -> None:
+        """The wallpaper covers the whole span; the plate holds the board."""
+        self.content.setGeometry(self.rect())
+        self._update_backdrop(self.rect())
+        self.board.setGeometry(self._plate_geometry())
+        self._apply_direction()
 
     def _update_backdrop(self, rect) -> None:
         """The desktop's own wallpaper, fitted per output and blurred."""
@@ -614,50 +725,6 @@ class LockWindow(QWidget):
         self.backdrop.setGeometry(0, 0, rect.width(), rect.height())
         self.backdrop.lower()
 
-    def _place_stages(self, idle: float, entry: float) -> None:
-        """Both stages fill the plate; `idle`/`entry` are their vertical
-        offsets in plate heights (0 = in place, -1 = above, 1 = below)."""
-        plate = self._plate_geometry()
-        self.idle.setGeometry(
-            plate.x(), plate.y() + round(idle * plate.height()), plate.width(), plate.height()
-        )
-        self.entry_stage.setGeometry(
-            plate.x(), plate.y() + round(entry * plate.height()), plate.width(), plate.height()
-        )
-
-    def _show_entry(self) -> None:
-        """Take the first screen: slide the date out, the account in."""
-        if self._stage != "idle" or self._unlocked:
-            return
-        self._stage = "entry"
-        plate = self._plate_geometry()
-        base = plate.topLeft()
-        self._stage_animations = [
-            self._slide(
-                self.idle,
-                base,
-                base - QPoint(0, plate.height()),
-            ),
-            self._slide(
-                self.entry_stage,
-                base + QPoint(0, plate.height()),
-                base,
-            ),
-        ]
-        for animation in self._stage_animations:
-            animation.start()
-        self.entry.setFocus(Qt.FocusReason.OtherFocusReason)
-
-    def _slide(
-        self, widget: QWidget, start: QPoint, end: QPoint
-    ) -> QPropertyAnimation:
-        animation = QPropertyAnimation(widget, b"pos", self)
-        animation.setStartValue(start)
-        animation.setEndValue(end)
-        animation.setDuration(STAGE_SLIDE_MS)
-        animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        return animation
-
     # ------------------------------------------------------------- lifecycle
 
     def begin(self, from_black: bool = False) -> None:
@@ -670,6 +737,7 @@ class LockWindow(QWidget):
         # A normal window, not fullscreen: the compositor draws the desktop
         # underneath, which is what the fade from (and back to) the desktop is.
         # It spans every output; the compositor pins it at the layout origin.
+        self._refresh_screens(self._screens)
         self.setGeometry(self._union)
         self.show()
         self.raise_()
@@ -719,22 +787,10 @@ class LockWindow(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
+        # The compositor sends the desktop's new size when an output changes;
+        # the screens' own geometries are the same news, read directly.
+        self._refresh_screens()
         self._place_content()
-
-    def _plate_geometry(self) -> QRect:
-        """The plate: the primary output, in window coordinates."""
-        rect = self._plate_rect.intersected(self.rect())
-        return self.rect() if rect.isEmpty() else rect
-
-    def _place_content(self) -> None:
-        """The wallpaper covers the whole span; the plate sits on the primary
-        output, so the account and the time are found where the eyes are."""
-        self.content.setGeometry(self.rect())
-        self._update_backdrop(self.rect())
-        if self._stage == "idle":
-            self._place_stages(0.0, 1.0)
-        else:
-            self._place_stages(-1.0, 0.0)
 
     def _tick(self) -> None:
         now = datetime.now()
@@ -754,9 +810,7 @@ class LockWindow(QWidget):
         self.entry.setEnabled(False)
         self.button.setEnabled(False)
         self.message.setText("Checking...")
-        self.message.setStyleSheet(
-            f"color: {MUTED}; background: transparent;"
-        )
+        self.message.setStyleSheet(f"color: {MUTED}; background: transparent;")
 
         def work() -> None:
             ok, detail = self.authenticator.authenticate(password)
@@ -780,19 +834,23 @@ class LockWindow(QWidget):
         )
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
-        if self._stage == "idle" and event.button() == Qt.MouseButton.LeftButton:
-            self._show_entry()
+        # A click anywhere puts the hand in the password field, which is the
+        # only thing to do on this screen.
+        if self._can_type():
+            self.entry.setFocus(Qt.FocusReason.MouseFocusReason)
         event.accept()
 
+    def _can_type(self) -> bool:
+        """Whether the password field may take the keyboard."""
+        return not self._busy and not self._unlocked and self.entry.isEnabled()
+
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
-        # No shortcut may take the lock down. Space takes the first screen;
-        # the password field handles the keys that matter after that.
-        if self._stage == "idle" and event.key() in (
-            Qt.Key.Key_Space,
-            Qt.Key.Key_Return,
-            Qt.Key.Key_Enter,
-        ):
-            self._show_entry()
+        # No shortcut may take the lock down. Anything typed goes to the
+        # password field if it has somehow lost focus.
+        if self._can_type() and not self.entry.hasFocus():
+            text = event.text()
+            if text and text.isprintable():
+                self.entry.setFocus(Qt.FocusReason.OtherFocusReason)
         event.accept()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API

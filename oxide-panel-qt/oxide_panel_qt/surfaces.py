@@ -199,5 +199,8 @@ class ShieldedSurface(QWidget):
             self.dismissed()
         event.accept()
 
+    def reposition(self) -> None:
+        """Re-anchor after the output changed size. Nothing by default."""
+
     def dismissed(self) -> None:
         pass

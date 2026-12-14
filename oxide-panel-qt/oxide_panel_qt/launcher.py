@@ -178,6 +178,10 @@ class Launcher(ShieldedSurface):
         )
         self._move(distance, SLIDE_MS, easings.ease_in)
 
+    def reposition(self) -> None:
+        if self.is_open():
+            self._place()
+
     def dismissed(self) -> None:
         self.close_launcher()
 

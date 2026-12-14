@@ -141,7 +141,19 @@ class PanelWindow(QWidget):
         self.bar.setGeometry(0, bar_y, geometry.width(), bar_height)
         for surface in self._surfaces:
             surface.setGeometry(0, 0, geometry.width(), geometry.height())
-        self.preview.setGeometry(self.preview.geometry())
+        # Anything already open moves with the output instead of being left at
+        # the coordinates the old size gave it. The live window preview and
+        # the switcher are anchored to windows that are moving with it, so they
+        # are simply put away.
+        self.preview.close(immediate=True)
+        self.switcher.hide_switch()
+        for surface in self._surfaces:
+            surface.reposition()
+        # The compositor forgot the strip with the old size; it needs the new
+        # one, and the dock map moved with the bar.
+        if self.channel.is_connected():
+            self.channel.send(f"reserve	{bar_height}")
+        self.bar.reset_dock_positions()
         self.update_mask()
 
     def _screen_changed(self, _geometry) -> None:

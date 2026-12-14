@@ -1545,6 +1545,63 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // is drawn, so the bar can never be under a window even for one frame.
         self.keep_panel_on_top();
         self.keep_lock_on_top();
+        self.tick_pinned_geometry();
+    }
+
+    /// Keep the panel and the lock the size of what they cover.
+    ///
+    /// Both are configured once, when they are first recognised. An output
+    /// that changes size afterwards — a monitor mode change, a laptop panel
+    /// closed, one more display — would otherwise leave them at the old size,
+    /// with the bar short of the edge and the lock short of the screen. Cheap
+    /// to check every frame: two integer comparisons per pinned window, and a
+    /// configure only when the client is actually the wrong size.
+    fn tick_pinned_geometry(&mut self) {
+        let panel = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output));
+        let desktop = desktop_bounds(&self.space);
+        let windows: Vec<WindowElement> = self.space.elements().cloned().collect();
+        for window in windows {
+            if is_panel_window(&window) {
+                if let Some(geometry) = panel {
+                    self.pin_to(&window, geometry.loc, geometry.size);
+                }
+            } else if is_lock_window(&window)
+                && let Some(bounds) = desktop
+            {
+                self.pin_to(&window, bounds.loc, bounds.size);
+            }
+        }
+    }
+
+    /// Put `window` at `loc`, the size of `size`, unless it already is.
+    fn pin_to(
+        &mut self,
+        window: &WindowElement,
+        loc: Point<i32, Logical>,
+        size: Size<i32, Logical>,
+    ) {
+        if self.space.element_location(window) != Some(loc) {
+            self.space.relocate_element(window, loc);
+        }
+        // A lock spans the desktop, so it has no work-area bound; the panel is
+        // the work area's own strip, and its bound is the output it covers.
+        let wants_bounds = !is_lock_window(window);
+        let toplevel = window.0.toplevel();
+        let needs = window.geometry().size != size;
+        if !needs {
+            return;
+        }
+        if let Some(toplevel) = toplevel {
+            toplevel.with_pending_state(|state| {
+                state.size = Some(size);
+                state.bounds = if wants_bounds { Some(size) } else { None };
+            });
+            toplevel.send_configure();
+        }
     }
 
     /// Advance every window's open/close transition: start opens that were

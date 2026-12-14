@@ -139,8 +139,12 @@ class TrayOverflow(ShieldedSurface):
         self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(0)
         self.on_unhide = None
+        self._anchor: QWidget | None = None
+        self._items: list[TrayItem] = []
 
     def open_for(self, anchor: QWidget, items: list[TrayItem]) -> None:
+        self._anchor = anchor
+        self._items = list(items)
         while self.rows.count():
             item = self.rows.takeAt(0)
             widget = item.widget()
@@ -160,6 +164,10 @@ class TrayOverflow(ShieldedSurface):
             y = bar.bottom() + 1 + MENU_GAP
         self.place(QPoint(x, y))
         super().open_at()
+
+    def reposition(self) -> None:
+        if self.is_open() and self._anchor is not None:
+            self.open_for(self._anchor, self._items)
 
     def _unhide(self, identifier: str) -> None:
         if self.on_unhide is not None:

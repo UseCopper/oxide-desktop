@@ -30,6 +30,7 @@ class ContextMenu(ShieldedSurface):
         self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(0)
         self._square = None
+        self._anchor_at: QPoint | None = None
         self._queued: tuple[object, QPoint] | None = None
         self._pin_button: QPushButton | None = None
 
@@ -40,10 +41,22 @@ class ContextMenu(ShieldedSurface):
         if self.is_open():
             self.close_now()
         self._square = square
+        self._anchor_at = at
         self._fill(square)
         self.plate.adjustSize()
         width = self.plate.sizeHint().width()
         height = self.plate.sizeHint().height()
+        self.plate.resize(width, height)
+        self._place_at()
+        self.open_at()
+
+    def _place_at(self) -> None:
+        """Put the plate under its square, inside whatever the output is now."""
+        at = self._anchor_at
+        if at is None:
+            return
+        width = self.plate.width()
+        height = self.plate.height()
         window = self.panel.window_size()
         bar = self.panel.bar_rect()
         x = at.x() - width // 2
@@ -52,9 +65,11 @@ class ContextMenu(ShieldedSurface):
             y = bar.top() - height - MENU_GAP
         else:
             y = bar.bottom() + 1 + MENU_GAP
-        self.plate.resize(width, height)
         self.place(QPoint(x, y))
-        self.open_at()
+
+    def reposition(self) -> None:
+        if self.is_open() or self._closing:
+            self._place_at()
 
     def is_closing(self) -> bool:
         return self._closing
