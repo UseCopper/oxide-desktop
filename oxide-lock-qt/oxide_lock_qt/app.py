@@ -22,7 +22,9 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QObject,
+    QPointF,
     QRect,
     QRectF,
     QSize,
@@ -37,6 +39,7 @@ from PySide6.QtGui import (
     QImageReader,
     QPainter,
     QPalette,
+    QPen,
     QPixmap,
 )
 from PySide6.QtWidgets import (
@@ -63,7 +66,7 @@ FADE_OUT_MS = 500
 
 AVATAR_SIZE = 84
 FIELD_WIDTH = 300
-FIELD_HEIGHT = 42
+FIELD_HEIGHT = 36
 # How dark the wallpaper sits under the plate, so the text reads.
 BACKDROP_DIM = 0.35
 # Below this the two halves stack instead of sitting side by side.
@@ -71,12 +74,19 @@ SPLIT_MIN_WIDTH = 880
 
 TEXT = "#e8e8e8"
 MUTED = "rgba(232, 232, 232, 0.55)"
+DANGER = "#ff8a80"
 
-# The field's own colours: the same faint white fill the rest of the desktop's
-# glass controls use, and a hairline that only brightens.
-PLATE_FILL = QColor(255, 255, 255, 16)
-PLATE_EDGE = QColor(255, 255, 255, 32)
-PLATE_EDGE_HOVER = QColor(255, 255, 255, 80)
+# The field's tokens, read off the panel's own theme (oxide-panel-qt/theme.py)
+# so the lock's controls are the same material as the desktop's:
+# CELL_FILL_ALPHA 0.05, CELL_EDGE_ALPHA 0.12, CELL_EDGE_HOVER_ALPHA 0.38,
+# TASK_HOVER_ALPHA 0.10. Focus and error edges follow the style's input rule.
+CELL_FILL = QColor(255, 255, 255, 13)
+CELL_EDGE = QColor(255, 255, 255, 31)
+CELL_EDGE_HOVER = QColor(255, 255, 255, 97)
+HOVER_FILL = QColor(255, 255, 255, 26)
+FOCUS_EDGE = QColor(232, 232, 232)
+ERROR_EDGE = QColor(255, 138, 128)
+MUTED_TEXT = QColor(232, 232, 232, 140)
 
 
 def clock_text(now: datetime) -> str:
@@ -370,12 +380,32 @@ class _Plate(QFrame):
     A stylesheet background on a QFrame is not applied when Qt draws the
     window through its backing store (the white palette filled the field
     instead), so the plate paints its own fill and hairline and cannot fall
-    back to anything.
+    back to anything. One border does all of it: resting hairline, brighter on
+    hover, `--text` while focused, danger on a refused password, half-opacity
+    while the answer is being checked.
     """
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.focused = False
+        self.error = False
+        self.disabled = False
+
+    def set_focused(self, on: bool) -> None:
+        if self.focused != on:
+            self.focused = on
+            self.update()
+
+    def set_error(self, on: bool) -> None:
+        if self.error != on:
+            self.error = on
+            self.update()
+
+    def set_disabled(self, on: bool) -> None:
+        if self.disabled != on:
+            self.disabled = on
+            self.update()
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().enterEvent(event)
@@ -388,28 +418,40 @@ class _Plate(QFrame):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.fillRect(rect, PLATE_FILL)
-        painter.setPen(PLATE_EDGE_HOVER if self.underMouse() else PLATE_EDGE)
+        dim = 0.5 if self.disabled else 1.0
+        fill = QColor(CELL_FILL)
+        fill.setAlphaF(fill.alphaF() * dim)
+        painter.fillRect(rect, fill)
+        if self.disabled:
+            edge = QColor(CELL_EDGE)
+        elif self.error:
+            edge = QColor(ERROR_EDGE)
+        elif self.focused:
+            edge = QColor(FOCUS_EDGE)
+        elif self.underMouse():
+            edge = QColor(CELL_EDGE_HOVER)
+        else:
+            edge = QColor(CELL_EDGE)
+        edge.setAlphaF(edge.alphaF() * dim)
+        painter.setPen(edge)
         painter.drawRect(rect)
         painter.end()
 
 
 class _Arrow(QPushButton):
-    """The unlock arrow: borderless, filled only while the pointer is on it."""
+    """The unlock arrow: a square ghost button on the field's right edge.
 
-    def __init__(self, text: str, parent=None) -> None:
-        super().__init__(text, parent)
+    Borderless, so it fills with `--surface-2` on hover rather than gaining a
+    border; it shifts down 2px while pressed; disabled it is half opacity and
+    answers nothing.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        self.setFlat(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        palette = self.palette()
-        palette.setColor(QPalette.ColorRole.ButtonText, QColor(TEXT))
-        palette.setColor(QPalette.ColorRole.Button, QColor(0, 0, 0, 0))
-        palette.setColor(QPalette.ColorRole.WindowText, QColor(TEXT))
-        self.setPalette(palette)
-        font = QFont(self.font())
-        font.setPointSize(15)
-        self.setFont(font)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFixedSize(FIELD_HEIGHT - 2, FIELD_HEIGHT - 2)
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().enterEvent(event)
@@ -419,12 +461,25 @@ class _Arrow(QPushButton):
         super().leaveEvent(event)
         self.update()
 
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
-        if self.underMouse() and self.isEnabled():
-            painter = QPainter(self)
-            painter.fillRect(self.rect(), QColor(255, 255, 255, 26))
-            painter.end()
-        super().paintEvent(event)
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        enabled = self.isEnabled()
+        if enabled and self.underMouse():
+            painter.fillRect(self.rect(), HOVER_FILL)
+        if not enabled:
+            painter.setOpacity(0.5)
+        dy = 2.0 if (enabled and self.isDown()) else 0.0
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0 + dy
+        pen = QPen(QColor(TEXT), 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(cx - 6.0, cy), QPointF(cx + 6.0, cy))
+        painter.drawLine(QPointF(cx + 1.5, cy - 4.5), QPointF(cx + 6.0, cy))
+        painter.drawLine(QPointF(cx + 1.5, cy + 4.5), QPointF(cx + 6.0, cy))
+        painter.end()
 
 
 class _Answer(QObject):
@@ -626,7 +681,7 @@ class LockWindow(QWidget):
         self.field.setFixedWidth(FIELD_WIDTH)
         self.field.setFixedHeight(FIELD_HEIGHT)
         row = QHBoxLayout(self.field)
-        row.setContentsMargins(12, 0, 2, 0)
+        row.setContentsMargins(12, 1, 1, 1)
         row.setSpacing(0)
 
         self.entry = QLineEdit(self.field)
@@ -634,27 +689,28 @@ class LockWindow(QWidget):
         self.entry.setEchoMode(QLineEdit.EchoMode.Password)
         self.entry.setPlaceholderText("Password")
         self.entry.setFrame(False)
-        # The entry paints on the plate's own colour, whichever path Qt takes
-        # to draw it. No stylesheet: the palette is what a QLineEdit obeys.
+        entry_font = QFont(self.font())
+        entry_font.setPointSize(11)
+        self.entry.setFont(entry_font)
+        # The entry paints on the plate's own fill, whichever path Qt takes to
+        # draw it. No stylesheet: the palette is what a QLineEdit obeys.
         palette = self.entry.palette()
         palette.setColor(QPalette.ColorRole.Base, QColor(0, 0, 0, 0))
         palette.setColor(QPalette.ColorRole.Window, QColor(0, 0, 0, 0))
         palette.setColor(QPalette.ColorRole.Text, QColor(TEXT))
-        palette.setColor(
-            QPalette.ColorRole.PlaceholderText, QColor(232, 232, 232, 110)
-        )
-        palette.setColor(
-            QPalette.ColorRole.Highlight, QColor(255, 255, 255, 56)
-        )
+        palette.setColor(QPalette.ColorRole.PlaceholderText, MUTED_TEXT)
+        palette.setColor(QPalette.ColorRole.Highlight, QColor(255, 255, 255, 56))
+        palette.setColor(QPalette.ColorRole.HighlightedText, QColor(TEXT))
         self.entry.setPalette(palette)
         self.entry.returnPressed.connect(self.submit)
+        self.entry.textEdited.connect(self._typed)
+        self.entry.installEventFilter(self)
         row.addWidget(self.entry, 1)
 
-        self.button = QPushButton("\u2192", self.field)
+        self.button = _Arrow(self.field)
         self.button.setObjectName("LockArrow")
-        self.button.setFixedSize(FIELD_HEIGHT - 2, FIELD_HEIGHT - 2)
         self.button.setToolTip("Unlock")
-        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.clicked.connect(self.submit)
         row.addWidget(self.button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         right_column.addSpacing(16)
@@ -808,8 +864,10 @@ class LockWindow(QWidget):
             return
         self.entry.clear()
         self._busy = True
+        self.field.set_error(False)
         self.entry.setEnabled(False)
         self.button.setEnabled(False)
+        self.field.set_disabled(True)
         self.message.setText("Checking...")
         self.message.setStyleSheet(f"color: {MUTED}; background: transparent;")
 
@@ -821,6 +879,7 @@ class LockWindow(QWidget):
 
     def _answered(self, ok: bool, detail: str) -> None:
         self._busy = False
+        self.field.set_disabled(False)
         if ok:
             self._unlocked = True
             self.message.setText("")
@@ -829,10 +888,26 @@ class LockWindow(QWidget):
         self.entry.setEnabled(True)
         self.button.setEnabled(True)
         self.entry.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.field.set_error(True)
         self.message.setText(detail)
-        self.message.setStyleSheet(
-            "color: rgba(255, 138, 128, 0.9); background: transparent;"
-        )
+        self.message.setStyleSheet(f"color: {DANGER}; background: transparent;")
+
+    def _typed(self, _text: str) -> None:
+        """Typing again takes the refusal off the field and the message away."""
+        if self.field.error:
+            self.field.set_error(False)
+        if self._busy:
+            return
+        if self.message.text():
+            self.message.setText("")
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API
+        if watched is self.entry and event.type() in (
+            QEvent.Type.FocusIn,
+            QEvent.Type.FocusOut,
+        ):
+            self.field.set_focused(event.type() == QEvent.Type.FocusIn)
+        return super().eventFilter(watched, event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
         # A click anywhere puts the hand in the password field, which is the

@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "oxide-settings"))
 
 from PySide6.QtGui import QImage  # noqa: E402
-from PySide6.QtCore import QRect  # noqa: E402
+from PySide6.QtCore import QRect, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QBoxLayout  # noqa: E402
 
 from oxide_lock_qt import app as lock  # noqa: E402
@@ -96,6 +96,23 @@ class Stages(unittest.TestCase):
         self.assertEqual(window.user_label.text(), window._user())
         self.assertTrue(window.entry.placeholderText())
         self.assertEqual(window.button.toolTip(), "Unlock")
+
+    def test_a_refused_password_marks_the_field_and_typing_clears_it(self) -> None:
+        window = self.window()
+        window._answered(False, "Incorrect password.")
+        self.assertTrue(window.field.error)
+        self.assertEqual(window.message.text(), "Incorrect password.")
+        window._typed("h")
+        self.assertFalse(window.field.error)
+        self.assertEqual(window.message.text(), "")
+
+    def test_the_arrow_is_a_square_ghost_button_on_the_field(self) -> None:
+        window = self.window()
+        self.assertEqual(window.field.height(), 36)
+        self.assertEqual(window.button.size().width(), 34)
+        self.assertEqual(window.button.size().height(), 34)
+        self.assertEqual(window.button.toolTip(), "Unlock")
+        self.assertEqual(window.button.focusPolicy(), Qt.FocusPolicy.NoFocus)
 
     def test_leaving_takes_the_same_half_second_as_arriving(self) -> None:
         window = self.window()
