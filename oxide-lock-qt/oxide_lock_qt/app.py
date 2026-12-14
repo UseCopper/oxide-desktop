@@ -72,11 +72,11 @@ SPLIT_MIN_WIDTH = 880
 TEXT = "#e8e8e8"
 MUTED = "rgba(232, 232, 232, 0.55)"
 
-# The field's own colours. Opaque on purpose: the entry's style would fill any
-# transparency with the palette, and an opaque plate cannot show it.
-PLATE_FILL = QColor(26, 26, 26)
-PLATE_EDGE = QColor(255, 255, 255, 31)
-PLATE_EDGE_HOVER = QColor(255, 255, 255, 77)
+# The field's own colours: the same faint white fill the rest of the desktop's
+# glass controls use, and a hairline that only brightens.
+PLATE_FILL = QColor(255, 255, 255, 16)
+PLATE_EDGE = QColor(255, 255, 255, 32)
+PLATE_EDGE_HOVER = QColor(255, 255, 255, 80)
 
 
 def clock_text(now: datetime) -> str:
@@ -404,7 +404,7 @@ class _Arrow(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         palette = self.palette()
         palette.setColor(QPalette.ColorRole.ButtonText, QColor(TEXT))
-        palette.setColor(QPalette.ColorRole.Button, PLATE_FILL)
+        palette.setColor(QPalette.ColorRole.Button, QColor(0, 0, 0, 0))
         palette.setColor(QPalette.ColorRole.WindowText, QColor(TEXT))
         self.setPalette(palette)
         font = QFont(self.font())
@@ -637,7 +637,8 @@ class LockWindow(QWidget):
         # The entry paints on the plate's own colour, whichever path Qt takes
         # to draw it. No stylesheet: the palette is what a QLineEdit obeys.
         palette = self.entry.palette()
-        palette.setColor(QPalette.ColorRole.Base, PLATE_FILL)
+        palette.setColor(QPalette.ColorRole.Base, QColor(0, 0, 0, 0))
+        palette.setColor(QPalette.ColorRole.Window, QColor(0, 0, 0, 0))
         palette.setColor(QPalette.ColorRole.Text, QColor(TEXT))
         palette.setColor(
             QPalette.ColorRole.PlaceholderText, QColor(232, 232, 232, 110)
