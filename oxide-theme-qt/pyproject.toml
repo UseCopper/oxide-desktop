@@ -1,0 +1,13 @@
+[project]
+name = "oxide-theme-qt"
+version = "0.1.0"
+description = "The Oxide Desktop Qt theme (MeJ UI Style)"
+requires-python = ">=3.12"
+dependencies = ["PySide6"]
+
+[project.scripts]
+oxide-theme-qt = "oxide_theme_qt.preview:main"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"

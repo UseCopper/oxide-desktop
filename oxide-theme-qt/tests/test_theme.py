@@ -1,0 +1,238 @@
+"""The theme: tokens, stylesheet coverage, and the custom controls."""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QColor  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from oxide_theme_qt import (  # noqa: E402
+    DEFAULT_ACCENT,
+    Spinner,
+    Tokens,
+    Toggle,
+    apply,
+    avatar,
+    badge,
+    button,
+    palette,
+    stylesheet,
+)
+from oxide_theme_qt.preview import build_preview  # noqa: E402
+from oxide_theme_qt.stylesheet import assets  # noqa: E402
+
+
+class TokensTest(unittest.TestCase):
+    def test_dark_reference_values(self) -> None:
+        tokens = Tokens.dark("#e66100")
+        self.assertEqual(tokens.css("surface_2"), "rgba(255, 255, 255, 15)")
+        self.assertEqual(tokens.css("line"), "rgba(255, 255, 255, 36)")
+        self.assertEqual(tokens.css("line_hover"), "rgba(255, 255, 255, 115)")
+        self.assertEqual(tokens.css("overlay"), "rgba(0, 0, 0, 102)")
+        self.assertEqual(tokens.css("bg"), "#1c1c1c")
+        self.assertEqual(tokens.css("accent"), "#e66100")
+        self.assertEqual(tokens.css("on_accent"), "#ffffff")
+
+    def test_accent_tint_is_accent_mixed_into_surface_two(self) -> None:
+        tokens = Tokens.dark("#e66100")
+        r, g, b, a = tokens.colors["accent_tint"]
+        # color-mix(accent 38%, rgba(255,255,255,0.06)):
+        # alpha = .38 + .62 * .06 = .4172 -> 106
+        self.assertAlmostEqual(a, round(0.4172 * 255), delta=1)
+        # Pre-multiplied mixed red stays close to the accent's red.
+        self.assertAlmostEqual(r, 232, delta=2)
+        self.assertLess(b, 40)
+
+    def test_accent_hover_brightens_toward_white(self) -> None:
+        tokens = Tokens.dark("#e66100")
+        hover = tokens.colors["accent_hover"]
+        self.assertGreater(hover[1], 97)
+        self.assertGreater(hover[2], 0)
+
+    def test_a_light_accent_gets_dark_text(self) -> None:
+        self.assertEqual(Tokens.dark("#ffffff").css("on_accent"), "#000000")
+        self.assertEqual(Tokens.dark("#101010").css("on_accent"), "#ffffff")
+
+    def test_an_invalid_accent_falls_back(self) -> None:
+        self.assertEqual(Tokens.dark("nope").css("accent"), DEFAULT_ACCENT)
+
+    def test_opaque_glass_is_glass_over_bg(self) -> None:
+        tokens = Tokens.dark()
+        # rgba(6,7,10,.68) over #1c1c1c (28,28,28) -> about (13,14,16).
+        r, g, b, a = tokens.colors["glass_strong_opaque"]
+        self.assertEqual(a, 255)
+        self.assertAlmostEqual(r, 13, delta=1)
+        self.assertAlmostEqual(g, 14, delta=1)
+        self.assertAlmostEqual(b, 16, delta=1)
+
+    def test_disabled_and_badge_tints_are_derived(self) -> None:
+        tokens = Tokens.dark()
+        self.assertEqual(tokens.colors["text_disabled"][3], 128)
+        self.assertEqual(tokens.colors["danger_tint"][3], round(0.14 * 255))
+        self.assertEqual(tokens.css("danger"), "#ff8a80")
+
+
+class StylesheetTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.qapp = QApplication.instance() or QApplication([])
+
+    def test_no_placeholders_survive(self) -> None:
+        qss = stylesheet("#e66100")
+        self.assertNotIn("$", qss)
+        self.assertIn("#e66100", qss)
+        self.assertIn("border-radius: 0;", qss)
+
+    def test_hover_press_and_disabled_rules_exist(self) -> None:
+        qss = stylesheet()
+        self.assertIn("QPushButton[kind=\"ghost\"]:hover", qss)
+        self.assertIn("QPushButton[kind=\"danger\"]", qss)
+        self.assertIn("QPushButton[iconOnly=\"true\"]", qss)
+        self.assertIn("QPushButton:pressed", qss)
+        self.assertIn("margin-top: 2px", qss)
+        self.assertIn("QPushButton:disabled", qss)
+        self.assertIn("QLineEdit:focus", qss)
+        self.assertIn("QLineEdit[error=\"true\"]", qss)
+
+    def test_the_components_are_all_in_the_stylesheet(self) -> None:
+        qss = stylesheet()
+        for selector in (
+            "QTabBar::tab:selected",
+            "QMenu::item",
+            "QMenu::separator",
+            "QTreeView::item:selected",
+            "QListWidget::item",
+            "QTableView::item",
+            "QHeaderView::section",
+            "QProgressBar::chunk",
+            "QSlider::handle:horizontal",
+            "QCheckBox::indicator:checked",
+            "QRadioButton::indicator:checked",
+            "QToolButton#AccordionHeader",
+            "QLabel[badge=\"danger\"]",
+            "QFrame#Dialog",
+            "QFrame#Toast",
+            "QFrame#Empty",
+            "QFrame#Skeleton",
+            "QToolTip",
+            "QLabel[avatar=\"lg\"]",
+            "QFrame#Sidebar",
+            "QFrame#Header",
+        ):
+            self.assertIn(selector, qss, selector)
+
+    def test_assets_are_written_and_pointed_at(self) -> None:
+        tokens = Tokens.dark("#e66100")
+        written = assets(tokens)
+        for name in ("chevron-down.svg", "chevron-up.svg", "check.svg", "radio-dot.svg"):
+            self.assertIn(name, written)
+            self.assertTrue(Path(written[name]).is_file(), name)
+        qss = stylesheet(tokens=tokens)
+        self.assertIn(written["chevron-down.svg"], qss)
+
+    def test_palette_matches_tokens(self) -> None:
+        result = palette("#e66100")
+        from PySide6.QtGui import QPalette
+
+        self.assertEqual(
+            result.color(QPalette.ColorRole.Highlight), QColor("#e66100")
+        )
+        self.assertEqual(result.color(QPalette.ColorRole.Window), QColor("#1c1c1c"))
+        self.assertEqual(
+            result.color(QPalette.ColorRole.WindowText), QColor("#e8e8e8")
+        )
+
+    def test_apply_styles_an_application(self) -> None:
+        app = QApplication.instance() or QApplication([])
+        previous = app.styleSheet()
+        try:
+            apply(app, "#e66100")
+            self.assertIn("#e66100", app.styleSheet())
+        finally:
+            app.setStyleSheet(previous)
+
+
+class WidgetsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.qapp = QApplication.instance() or QApplication([])
+
+    def test_toggle_geometry_and_timing(self) -> None:
+        toggle = Toggle()
+        # 40x22 track plus 2px focus room on each side.
+        self.assertEqual(toggle.size().width(), 44)
+        self.assertEqual(toggle.size().height(), 26)
+        self.assertTrue(toggle.isCheckable())
+        self.assertFalse(toggle.isChecked())
+        self.assertEqual(toggle._animation.duration(), 150)
+        self.assertEqual(
+            toggle._animation.easingCurve().type(),
+            __import__("PySide6.QtCore", fromlist=["QEasingCurve"]).QEasingCurve.Type.InOutQuad,
+        )
+
+    def test_toggle_click_animates_the_knob(self) -> None:
+        toggle = Toggle()
+        toggle.show()
+        toggle.click()
+        self.assertTrue(toggle.isChecked())
+        from PySide6.QtCore import QAbstractAnimation
+
+        self.assertEqual(
+            toggle._animation.state(), QAbstractAnimation.State.Running
+        )
+        toggle._animation.stop()
+        # Programmatic state jumps rather than animating.
+        toggle.setChecked(False)
+        self.assertEqual(toggle._progress, 0.0)
+        toggle.setChecked(True)
+        self.assertEqual(toggle._progress, 1.0)
+        toggle.hide()
+
+    def test_spinner_is_sixteen_pixels_and_turns(self) -> None:
+        spinner = Spinner()
+        self.assertEqual(spinner.size().width(), 16)
+        self.assertEqual(spinner.size().height(), 16)
+        spinner.show()
+        self.assertTrue(spinner.is_spinning())
+        spinner.hide()
+        self.assertFalse(spinner.is_spinning())
+
+    def test_widget_helpers_carry_the_style_properties(self) -> None:
+        self.assertTrue(button("Primary", kind="primary").property("kind") == "primary")
+        self.assertEqual(button("Go", size="lg").property("scale"), "lg")
+        self.assertTrue(button("+", icon_only=True).property("iconOnly"))
+        self.assertEqual(badge("Connected", "success").property("badge"), "success")
+        self.assertEqual(avatar("M", "lg").property("avatar"), "lg")
+
+    def test_style_tree_sets_indent_rows_and_the_accent_edge_delegate(self) -> None:
+        from PySide6.QtWidgets import QTreeWidget
+
+        from oxide_theme_qt import RowDelegate, style_tree
+
+        tree = QTreeWidget()
+        style_tree(tree, accent="#e66100")
+        self.assertEqual(tree.indentation(), 16)
+        self.assertTrue(tree.uniformRowHeights())
+        self.assertIsInstance(tree.itemDelegate(), RowDelegate)
+        self.assertEqual(tree.itemDelegate()._tokens.css("accent"), "#e66100")
+
+    def test_the_preview_builds_and_renders(self) -> None:
+        app = QApplication.instance() or QApplication([])
+        apply(app, "#e66100")
+        window = build_preview("#e66100")
+        window.show()
+        app.processEvents()
+        image = window.grab()
+        self.assertFalse(image.isNull())
+        window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
