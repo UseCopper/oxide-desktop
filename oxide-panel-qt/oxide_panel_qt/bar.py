@@ -462,6 +462,8 @@ class Bar(QWidget):
         except Exception:  # noqa: BLE001 - no model, no battery row
             has_battery = False
         self._battery_present = has_battery
+        self._wifi_present = True
+        self._volume_present = True
         self._wifi_icon = "wifi-off.svg"
         self._volume_icon = "volume.svg"
         self._status = StatusCluster(self.panel, self)
@@ -518,8 +520,8 @@ class Bar(QWidget):
             images.status_pixmap(
                 STATUS_ICON_SIZE,
                 self._battery_present,
-                self._wifi_icon,
-                self._volume_icon,
+                self._wifi_icon if self._wifi_present else None,
+                self._volume_icon if self._volume_present else None,
             )
         )
 
@@ -535,6 +537,27 @@ class Bar(QWidget):
         if name == self._volume_icon:
             return
         self._volume_icon = name
+        self._refresh_status_icon()
+
+    def set_battery_present(self, present: bool) -> None:
+        """The battery glyph is only on the bar while one exists."""
+        if present == self._battery_present:
+            return
+        self._battery_present = present
+        self._refresh_status_icon()
+
+    def set_wifi_present(self, present: bool) -> None:
+        """No Wi-Fi hardware, no Wi-Fi glyph."""
+        if present == self._wifi_present:
+            return
+        self._wifi_present = present
+        self._refresh_status_icon()
+
+    def set_volume_present(self, present: bool) -> None:
+        """No sound server, no volume glyph."""
+        if present == self._volume_present:
+            return
+        self._volume_present = present
         self._refresh_status_icon()
 
     def set_tray_items(self, trays: list) -> None:

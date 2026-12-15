@@ -141,18 +141,30 @@ def status_pixmap(
     wifi: str = "wifi.svg",
     volume: str = "volume.svg",
 ) -> QPixmap:
-    """The status icons in one row for the bar's quick-settings button."""
+    """The status icons in one row for the bar's quick-settings button.
+
+    A glyph whose hardware is missing is passed as `None` and left out: the
+    bar does not advertise a radio the machine does not have.
+    """
     key = ("status", size, battery, wifi, volume)
     cached = _asset_cache.get(key)
     if cached is not None:
         return cached
-    names = (wifi, volume)
-    if battery:
-        names += ("battery.svg",)
+    names = tuple(
+        name
+        for name in (wifi, volume, "battery.svg" if battery else None)
+        if name is not None
+    )
     # A little air between glyphs keeps them from reading as one smeared blob
     # at bar size.
     spacing = max(3, size // 6)
-    width = size * len(names) + spacing * (len(names) - 1)
+    # No hardware at all still leaves a strip the width of one glyph, so the
+    # button keeps its shape and stays a target.
+    width = (
+        size
+        if not names
+        else size * len(names) + spacing * (len(names) - 1)
+    )
     result = QPixmap(width, size)
     result.fill(Qt.GlobalColor.transparent)
     painter = QPainter(result)

@@ -133,6 +133,25 @@ class Intro(unittest.TestCase):
         # The last move republished the resting strip, so the icons can be hit.
         self.assertGreater(bar.panel.mask_updates, before)
 
+    def test_the_bar_hides_glyphs_for_hardware_that_is_not_there(self) -> None:
+        from oxide_panel_qt import images
+
+        bar, _driver = self.bar("top")
+        bar.set_battery_present(True)
+        bar.set_wifi_present(True)
+        bar.set_volume_present(True)
+        full = bar._quick_button._pixmap.width()
+        self.assertEqual(
+            full,
+            images.status_pixmap(20, True, "wifi-off.svg", "volume.svg").width(),
+        )
+        bar.set_wifi_present(False)
+        bar.set_volume_present(False)
+        bar.set_battery_present(False)
+        bare = bar._quick_button._pixmap.width()
+        self.assertLess(bare, full)
+        self.assertEqual(bare, 20)
+
     def test_leaving_slides_the_bar_back_out_with_the_reverse_curve(self) -> None:
         bar, driver = self.bar("top")
         bar.play_outro()

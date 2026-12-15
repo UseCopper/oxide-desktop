@@ -18,6 +18,47 @@ from oxide_panel_qt.animation import Driver  # noqa: E402
 from oxide_panel_qt.quick import Calendar, MonthView, QuickSettings  # noqa: E402
 
 
+def setUpModule() -> None:
+    """Make hardware presence deterministic for every test in this module.
+
+    The machine running the suite may have no Wi-Fi, no Bluetooth, no
+    battery — and the menu correctly hides those tiles when it does not. The
+    tests navigate the pages, so every read is forced to answer "present";
+    the hiding itself is covered by the availability tests below.
+    """
+    real = QuickSettings._collect_state
+
+    def collect() -> dict:
+        state = real()
+        if state is None:
+            return state
+        state = dict(state)
+        state.update(
+            wifi_available=True,
+            bt_available=True,
+            power_available=True,
+            sound_available=True,
+            airplane=False,
+        )
+        return state
+
+    QuickSettings._collect_state = staticmethod(collect)
+
+
+def close_stray_menus() -> None:
+    """Shut every quick menu a test left open.
+
+    A visible menu polls the daemons every few seconds, and one left open by
+    an earlier test keeps collecting into whatever fake the *current* test
+    installed. The real app only ever has one menu open; the tests are the
+    only place strays happen.
+    """
+    for widget in QApplication.allWidgets():
+        if isinstance(widget, QuickSettings):
+            widget._poll.stop()
+            widget.hide()
+
+
 class Channel:
     def send(self, _message: str) -> None:
         pass
@@ -53,6 +94,9 @@ class Panel(QWidget):
 
 
 class QuickPlacement(unittest.TestCase):
+    def tearDown(self) -> None:
+        close_stray_menus()
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
@@ -318,6 +362,9 @@ class QuickIcons(unittest.TestCase):
 
 
 class QuickDropdowns(unittest.TestCase):
+    def tearDown(self) -> None:
+        close_stray_menus()
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
@@ -347,6 +394,9 @@ class QuickDropdowns(unittest.TestCase):
 
 
 class QuickSession(unittest.TestCase):
+    def tearDown(self) -> None:
+        close_stray_menus()
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
@@ -673,6 +723,69 @@ class QuickSession(unittest.TestCase):
         self.assertFalse(quick.confirm_button.isEnabled())
         self.assertTrue(quick.isVisible())
         self.assertEqual(quick._current, "session")
+
+    def test_hardware_that_is_not_there_gets_no_tile_page_or_row(self) -> None:
+        """The menu does not advertise radios the machine does not have."""
+        _panel, quick = self._quick()
+        state = dict(quick._last_state or {})
+        state.update(
+            wifi_available=False,
+            bt_available=False,
+            power_available=False,
+            sound_available=False,
+            airplane=None,
+        )
+        quick._apply_state("main", state, snap_sizes=False)
+        for key in ("wifi", "bluetooth", "power", "airplane"):
+            self.assertFalse(quick._tiles[key].isVisible(), key)
+            arrow = quick._arrows.get(key)
+            if arrow is not None:
+                self.assertFalse(arrow.isVisible(), key)
+        self.assertFalse(quick.volume_row.isVisible())
+        # And nothing may route to a page whose hardware is gone.
+        quick._show_page("wifi")
+        self.assertEqual(quick._current, "main")
+        quick._show_page("power")
+        self.assertEqual(quick._current, "main")
+
+    def test_the_airplane_tile_follows_rfkill(self) -> None:
+        _panel, quick = self._quick()
+        state = dict(quick._last_state or {})
+        state["airplane"] = True
+        quick._apply_state("main", state, snap_sizes=False)
+        self.assertTrue(quick._tiles["airplane"].body.isChecked())
+        self.assertEqual(
+            quick._tiles["airplane"].subtitle_label.text(), "All radios off"
+        )
+        state["airplane"] = False
+        quick._apply_state("main", state, snap_sizes=False)
+        self.assertFalse(quick._tiles["airplane"].body.isChecked())
+        self.assertEqual(quick._tiles["airplane"].subtitle_label.text(), "")
+
+    def test_the_plate_sizes_for_whichever_rows_exist(self) -> None:
+        from oxide_panel_qt.quick import (
+            VIEWPORT_FULL,
+            VIEWPORT_NO_BACKLIGHT,
+            VIEWPORT_NO_SOUND,
+        )
+
+        _panel, quick = self._quick()
+        self.assertEqual(quick._main_height(True, True), VIEWPORT_FULL)
+        self.assertEqual(quick._main_height(False, True), VIEWPORT_NO_BACKLIGHT)
+        self.assertEqual(quick._main_height(False, False), VIEWPORT_NO_SOUND)
+        self.assertLess(VIEWPORT_NO_SOUND, VIEWPORT_NO_BACKLIGHT)
+
+    def test_the_menu_polls_while_open_and_stops_when_hidden(self) -> None:
+        _panel, quick = self._quick()
+        self.assertTrue(quick._poll.isActive())
+        # A hidden menu stops its own poll, whichever path closed it.
+        quick.hide()
+        quick._poll_state()
+        self.assertFalse(quick._poll.isActive())
+        # Opening arms it again.
+        quick.open_at()
+        self._settle()
+        self.assertTrue(quick._poll.isActive())
 
     def test_a_refused_shutdown_restores_the_answers(self) -> None:
         _panel, quick = self._quick()

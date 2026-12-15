@@ -19,6 +19,7 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QSize,
     Qt,
+    QTimer,
     QVariantAnimation,
 )
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -74,6 +75,11 @@ VIEWPORT_NO_BACKLIGHT = (
     + (GRID_ROWS - 1) * TILE_GAP
 )
 VIEWPORT_FULL = VIEWPORT_NO_BACKLIGHT + SLIDER_ROW_HEIGHT + PAGE_SPACING
+# The same page with no sound server either: the volume strip is gone too.
+VIEWPORT_NO_SOUND = VIEWPORT_NO_BACKLIGHT - SLIDER_ROW_HEIGHT - PAGE_SPACING
+# While the menu is up, the truth keeps arriving at this cadence. Heavy reads
+# stay off the GUI thread; the serial guard makes late answers harmless.
+OPEN_POLL_MS = 3000
 # A tile is a button plus a fixed-width arrow strip. The strip never changes
 # width when the tile turns on: only its colour does, so the grid stays put.
 TILE_ARROW_WIDTH = 22
@@ -441,6 +447,9 @@ class QuickSettings(ShieldedSurface):
         self._page_serial = 0
         self._tiles: dict[str, QuickTile] = {}
         self._arrows: dict[str, QPushButton] = {}
+        # Which pages their hardware allows; everything is available until a
+        # real answer says otherwise.
+        self._page_availability: dict[str, bool] = {}
         self._animations: list = []
         # Refresh generations: only the latest background read may paint.
         # Sliders write through the coalescing writer below instead, so a
@@ -448,6 +457,12 @@ class QuickSettings(ShieldedSurface):
         self._refresh_serial = 0
         self._last_state: dict | None = None
         self._writer = tasks.CoalescingWriter()
+        # A menu that is up keeps reading the truth: media keys and other
+        # apps change the volume, the radio changes on its own, a battery is
+        # plugged in. The open's own refresh and this poll share one path.
+        self._poll = QTimer(self)
+        self._poll.setInterval(OPEN_POLL_MS)
+        self._poll.timeout.connect(self._poll_state)
         # Last known default devices, refreshed with every snapshot. Slider
         # drags write through these names without paying for a snapshot.
         self._live_target: dict[str, str | None] = {}
@@ -545,7 +560,8 @@ class QuickSettings(ShieldedSurface):
 
         self.volume = self._slider()
         self.volume.valueChanged.connect(self._set_volume)
-        layout.addWidget(self._slider_strip(page, "volume.svg", self.volume, "sound"))
+        self.volume_row = self._slider_strip(page, "volume.svg", self.volume, "sound")
+        layout.addWidget(self.volume_row)
 
         self.backlight = self._slider()
         self.backlight.valueChanged.connect(self._set_backlight)
@@ -782,26 +798,20 @@ class QuickSettings(ShieldedSurface):
         self._output_combo.currentIndexChanged.connect(self._set_default_output)
         self._output = self._slider()
         self._output.valueChanged.connect(self._set_volume)
-        layout.addWidget(
-            self._device_group(
-                page, "Output", self._output_combo, self._output, "volume.svg"
-            )
+        self._output_group = self._device_group(
+            page, "Output", self._output_combo, self._output, "volume.svg"
         )
+        layout.addWidget(self._output_group)
 
         self._input_combo = QuickCombo()
         self._input_combo.setObjectName("QuickCombo")
         self._input_combo.currentIndexChanged.connect(self._set_default_input)
         self._input = self._slider()
         self._input.valueChanged.connect(self._set_input)
-        layout.addWidget(
-            self._device_group(
-                page,
-                "Microphone",
-                self._input_combo,
-                self._input,
-                "microphone.svg",
-            )
+        self._input_group = self._device_group(
+            page, "Microphone", self._input_combo, self._input, "microphone.svg"
         )
+        layout.addWidget(self._input_group)
         layout.addStretch(1)
         return page
 
@@ -858,6 +868,9 @@ class QuickSettings(ShieldedSurface):
 
     def _show_page(self, name: str) -> None:
         if name == self._current or name not in self.pages:
+            return
+        if not self._page_availability.get(name, True):
+            # The tile is hidden; nothing may route here either.
             return
         # Commit synchronously: a Back pressed mid-slide must act on the
         # real target, not be swallowed by the early return above.
@@ -971,8 +984,8 @@ class QuickSettings(ShieldedSurface):
         session = getattr(self.panel, "session", None)
         closing = session is not None and session.is_closing()
         self._set_confirming(closing)
-        # The prefetched state already carries the backlight answer; pay the
-        # sysfs read only when the prefetch has not landed yet.
+        # The prefetched state already carries the answers; pay the sysfs
+        # read only when the prefetch has not landed yet.
         from oxide_settings import display as _display
 
         state = self._last_state
@@ -981,7 +994,8 @@ class QuickSettings(ShieldedSurface):
             if state is not None
             else _safe(_display.brightness) is not None
         )
-        self._fit_viewport(has_backlight)
+        has_sound = state.get("sound_available", True) if state is not None else True
+        self._fit_viewport(has_backlight, has_sound)
         # Activate the layout tree so the viewport rect is real; without this
         # the pages below are sized from its pre-layout width on first open.
         self.plate.adjustSize()
@@ -991,6 +1005,7 @@ class QuickSettings(ShieldedSurface):
         self._anchor(self.plate.width(), self.viewport.height())
         self._refresh_page("main")
         super().open_at()
+        self._poll.start()
 
     def prewarm(self) -> None:
         """Size and render the plate at its open geometry, minus the opens.
@@ -1008,7 +1023,8 @@ class QuickSettings(ShieldedSurface):
             if state is not None
             else _safe(_display.brightness) is not None
         )
-        self._fit_viewport(has_backlight)
+        has_sound = state.get("sound_available", True) if state is not None else True
+        self._fit_viewport(has_backlight, has_sound)
         self.plate.adjustSize()
         for page in self.pages.values():
             page.setGeometry(0, 0, self.viewport.width(), self.viewport.height())
@@ -1100,9 +1116,9 @@ class QuickSettings(ShieldedSurface):
             arrow.style().polish(arrow)
             arrow.update()
 
-    def _fit_viewport(self, backlight: bool) -> None:
+    def _fit_viewport(self, backlight: bool, sound: bool = True) -> None:
         """Snap the plate to the main size: full width, height to fit."""
-        height = VIEWPORT_FULL if backlight else VIEWPORT_NO_BACKLIGHT
+        height = self._main_height(backlight, sound)
         if (
             self.plate.width() == WIDTH
             and self.viewport.height() == height
@@ -1111,6 +1127,16 @@ class QuickSettings(ShieldedSurface):
         self._anchor(WIDTH, height)
         for page in self.pages.values():
             page.setGeometry(0, 0, self.viewport.width(), height)
+
+    @staticmethod
+    def _main_height(backlight: bool, sound: bool) -> int:
+        """The main page's height for whichever slider rows exist."""
+        height = VIEWPORT_NO_BACKLIGHT
+        if backlight:
+            height = VIEWPORT_FULL
+        if not sound:
+            height = VIEWPORT_NO_SOUND
+        return height
 
     @staticmethod
     def _content_width(plate_w: int) -> int:
@@ -1129,10 +1155,10 @@ class QuickSettings(ShieldedSurface):
             hint = self.pages[name].sizeHint().height()
             height = max(120, min(hint, VIEWPORT_FULL))
             return COMPACT_WIDTH[name], height
-        height = (
-            VIEWPORT_FULL
-            if _safe(display.brightness) is not None
-            else VIEWPORT_NO_BACKLIGHT
+        state = self._last_state
+        height = self._main_height(
+            _safe(display.brightness) is not None,
+            state.get("sound_available", True) if state is not None else True,
         )
         return WIDTH, height
 
@@ -1150,6 +1176,63 @@ class QuickSettings(ShieldedSurface):
         else:
             y = bar.bottom() + 1 + MENU_GAP
         self.place(QPoint(x, y))
+
+    def _apply_availability(self, state: dict) -> None:
+        """Hardware that is not there does not get a tile, a page or a glyph.
+
+        Runs on every paint: the flags are cheap to set, the page guard keeps
+        hidden hardware unreachable, and the bar's glyphs follow the same
+        truth. Layout space collapses by itself — a hidden widget leaves its
+        row, and its row-mate simply takes the width.
+        """
+        wifi = state.get("wifi_available", True)
+        bluetooth = state.get("bt_available", True)
+        power = state.get("power_available", True)
+        sound = state.get("sound_available", True)
+        airplane = state.get("airplane") is not None
+        for key, present in (
+            ("wifi", wifi),
+            ("bluetooth", bluetooth),
+            ("power", power),
+            ("airplane", airplane),
+        ):
+            tile = self._tiles.get(key)
+            if tile is not None:
+                tile.setVisible(present)
+            arrow = self._arrows.get(key)
+            if arrow is not None:
+                arrow.setVisible(present)
+        self.volume_row.setVisible(sound)
+        self._page_availability = {
+            "wifi": wifi,
+            "bluetooth": bluetooth,
+            "power": power,
+            "sound": sound,
+        }
+        status_bar = getattr(self.panel, "bar", None)
+        if status_bar is not None:
+            for name, present in (
+                ("set_wifi_present", wifi),
+                ("set_volume_present", sound),
+                ("set_battery_present", state.get("battery_pct") is not None),
+            ):
+                setter = getattr(status_bar, name, None)
+                if setter is not None:
+                    setter(present)
+
+    def _poll_state(self) -> None:
+        """While the menu is up, the truth keeps arriving.
+
+        The poll rides the same serial-guarded refresh as the open, so a late
+        answer can never overwrite a toggle the person just made, and sliders
+        being dragged are left alone.
+        """
+        if not self.isVisible():
+            # Every close path lands here eventually, including the ones that
+            # bypass `dismissed`.
+            self._poll.stop()
+            return
+        self._refresh_page(self._current)
 
     def _prefetch_state(self) -> None:
         """Read the truth into the cache while the plate is closed.
@@ -1209,11 +1292,20 @@ class QuickSettings(ShieldedSurface):
         networks = _safe(lambda: network.wifi_networks(False), []) or []
         adapters = _safe(bluetooth.adapters, []) or []
         devices = _safe(bluetooth.devices, []) or []
-        _profiles, active_profile = _safe(power.profiles, ([], None)) or ([], None)
+        profiles, active_profile = _safe(power.profiles, ([], None)) or ([], None)
         snapshot = _safe(sound.snapshot)
         battery = _safe(_battery)
+        airplane = _safe(network.airplane_mode)
         active_network = next((item for item in networks if item.active), None)
         return {
+            # Hardware presence, decided from data this read already had
+            # wherever it could be: a tile for a machine's missing radio is
+            # a ghost, and ghosts are the one thing this menu must not show.
+            "wifi_available": _safe(network.wifi_available, False),
+            "bt_available": bool(adapters),
+            "power_available": bool(profiles),
+            "sound_available": snapshot is not None,
+            "airplane": airplane,
             "wifi_enabled": _safe(network.wifi_enabled, False),
             "wifi_active": active_network.ssid if active_network is not None else "",
             "wifi_strength": active_network.strength if active_network is not None else 0,
@@ -1253,6 +1345,14 @@ class QuickSettings(ShieldedSurface):
                 self._wifi_networks.clear()
                 for ssid in state["wifi_networks"]:
                     self._wifi_networks.addItem(ssid)
+
+        if name == "main":
+            airplane = state.get("airplane")
+            self._set_tile("airplane", bool(airplane), "Airplane Mode")
+            self._tiles["airplane"].set_subtitle("All radios off" if airplane else "")
+            self._tiles["airplane"].setToolTip(
+                "Radios are off" if airplane else "Airplane Mode"
+            )
 
         if name in ("main", "bluetooth"):
             powered = state["bt_powered"]
@@ -1348,6 +1448,8 @@ class QuickSettings(ShieldedSurface):
                         )
                         self._input.blockSignals(False)
 
+        self._apply_availability(state)
+
         level = state["brightness"]
         self.backlight_row.setVisible(level is not None)
         if level is not None and not self.backlight.isSliderDown():
@@ -1358,7 +1460,7 @@ class QuickSettings(ShieldedSurface):
         # transition preloads the next page's data first and animates to its
         # size, so a snap here would undo the morph mid-flight.
         if snap_sizes and not self._transition_running():
-            self._fit_viewport(level is not None)
+            self._fit_viewport(level is not None, state.get("sound_available", True))
 
         if name == "main":
             pct = state["battery_pct"]
@@ -1599,6 +1701,7 @@ class QuickSettings(ShieldedSurface):
     def dismissed(self) -> None:
         # Keep the cache warm while closed so the next open paints truth in
         # its very first frame instead of construction defaults.
+        self._poll.stop()
         self._prefetch_state()
         self.close_surface()
 
@@ -1613,6 +1716,7 @@ class QuickSettings(ShieldedSurface):
 
         No prefetch here: nothing will open again after the session ends.
         """
+        self._poll.stop()
         self.close_surface()
 
     def session_stayed(self) -> None:
