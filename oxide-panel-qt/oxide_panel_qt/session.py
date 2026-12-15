@@ -143,6 +143,20 @@ class SessionDialog(ShieldedSurface):
 
     # ------------------------------------------------------------- lifecycle
 
+    def prewarm(self) -> None:
+        """Pay the measuring pass once, at idle.
+
+        Every ask measures the plate before showing it, and the first ask
+        also paid for polish and font metrics inside the click. Measure and
+        render once while hidden so the first real ask only has to type.
+        """
+        self.ensurePolished()
+        self.plate.ensurePolished()
+        self.plate.adjustSize()
+        self.plate.layout().activate()
+        self._measured_size()
+        self.plate.grab()
+
     def ask(self, what: str, launcher=None) -> None:
         self._action = what
         self._launcher = launcher

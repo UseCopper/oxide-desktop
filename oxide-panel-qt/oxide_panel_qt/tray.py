@@ -28,8 +28,17 @@ DRAG_THRESHOLD = 12
 MENU_GAP = 6
 
 
+# Cached per (icon, size): a tray row rebuilds on every overflow open, and an
+# uncached decode of each hidden icon was most of that open's cost.
+_PIXMAP_CACHE: dict[tuple[str, int], QPixmap] = {}
+
+
 def tray_pixmap(icon: str, size: int = TRAY_SIZE) -> QPixmap:
-    """Load an SNI icon by path or by theme name."""
+    """Load an SNI icon by path or by theme name, decoded once."""
+    key = (icon, size)
+    cached = _PIXMAP_CACHE.get(key)
+    if cached is not None:
+        return cached
     if icon.startswith("/"):
         pixmap = QPixmap(icon)
     else:
@@ -41,6 +50,7 @@ def tray_pixmap(icon: str, size: int = TRAY_SIZE) -> QPixmap:
             size, size, Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
+    _PIXMAP_CACHE[key] = pixmap
     return pixmap
 
 

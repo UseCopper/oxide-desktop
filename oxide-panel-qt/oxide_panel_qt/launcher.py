@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import desktop, easings, images
+from . import desktop, easings, images, tasks
 from .surfaces import MENU_SLIDE, SLIDE_MS, ShieldedSurface
 
 LAUNCHER_WIDTH = 360
@@ -144,6 +144,29 @@ class Launcher(ShieldedSurface):
         elif not self.is_open() and not self._closing:
             debug("launcher opening")
             self.open_launcher()
+
+    def prewarm(self) -> None:
+        """Scan the desktop off-thread and build the rows at idle.
+
+        The first open used to pay for the whole .desktop scan plus every row
+        icon decode inside the click. The scan runs in a worker; the rows and
+        icons are built on the GUI thread once the cache is warm, so the first
+        real open finds them already there (`_rebuild`'s signature guard keeps
+        them) and only has to filter and place.
+        """
+
+        def scan():
+            desktop.apps()
+
+        def build(_result) -> None:
+            if self.is_open() or self._closing:
+                return
+            self._rebuild()
+            self._filter("")
+            self.plate.adjustSize()
+            self.plate.grab()
+
+        tasks.run_async(scan, done=build)
 
     def open_launcher(self) -> None:
         if self.is_open():

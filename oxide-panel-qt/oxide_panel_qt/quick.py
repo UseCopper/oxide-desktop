@@ -971,11 +971,17 @@ class QuickSettings(ShieldedSurface):
         session = getattr(self.panel, "session", None)
         closing = session is not None and session.is_closing()
         self._set_confirming(closing)
-        # Size synchronously from sysfs (sub-millisecond); the daemon reads
-        # follow in the background.
+        # The prefetched state already carries the backlight answer; pay the
+        # sysfs read only when the prefetch has not landed yet.
         from oxide_settings import display as _display
 
-        self._fit_viewport(_safe(_display.brightness) is not None)
+        state = self._last_state
+        has_backlight = (
+            state["brightness"] is not None
+            if state is not None
+            else _safe(_display.brightness) is not None
+        )
+        self._fit_viewport(has_backlight)
         # Activate the layout tree so the viewport rect is real; without this
         # the pages below are sized from its pre-layout width on first open.
         self.plate.adjustSize()
@@ -985,6 +991,58 @@ class QuickSettings(ShieldedSurface):
         self._anchor(self.plate.width(), self.viewport.height())
         self._refresh_page("main")
         super().open_at()
+
+    def prewarm(self) -> None:
+        """Size and render the plate at its open geometry, minus the opens.
+
+        The quick menu is the one surface whose open-time size depends on a
+        read (is there a backlight), so its prewarm mirrors `open_at`'s
+        geometry without touching the channel — and decodes the status-icon
+        variants that the first paint would otherwise decode mid-click.
+        """
+        from oxide_settings import display as _display
+
+        state = self._last_state
+        has_backlight = (
+            state["brightness"] is not None
+            if state is not None
+            else _safe(_display.brightness) is not None
+        )
+        self._fit_viewport(has_backlight)
+        self.plate.adjustSize()
+        for page in self.pages.values():
+            page.setGeometry(0, 0, self.viewport.width(), self.viewport.height())
+        self._anchor(self.plate.width(), self.viewport.height())
+        self.ensurePolished()
+        self.plate.ensurePolished()
+        if state is not None:
+            images.asset_pixmap(
+                _wifi_icon(
+                    state["wifi_enabled"], state["wifi_active"], state["wifi_strength"]
+                ),
+                22,
+            )
+            snapshot = state["snapshot"]
+            if snapshot is not None:
+                output = snapshot.default_output
+                percent = next(
+                    (
+                        device.volume
+                        for device in snapshot.outputs
+                        if device.name == output
+                    ),
+                    0,
+                )
+                muted = next(
+                    (
+                        device.muted
+                        for device in snapshot.outputs
+                        if device.name == output
+                    ),
+                    False,
+                )
+                images.asset_pixmap(_volume_icon(muted, percent), 18)
+        self.plate.grab()
 
     @staticmethod
     def _fill_combo(combo: QComboBox, devices: list, default: str | None) -> None:

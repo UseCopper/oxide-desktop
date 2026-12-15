@@ -101,13 +101,19 @@ autologin on single-user machines; the lock screen (already PAM-backed and
 fail-closed) is the security boundary; a picker greeter appears only when there
 are multiple users or it's explicitly wanted.
 
-Under evaluation (reports in flight):
-- **Stopgap:** SDDM with an oxide-styled theme (KDE ships their greeter as an
-  SDDM theme — `sddm-theme/` in plasma-desktop is the reference).
-- **Target:** a minimal supervisor (`greetd`-style or our own) plus
-  `oxide-greet`: a Qt greeter reusing the lock screen's PAM path and the
-  `oxide-theme-qt` look, or the compositor rendering the greeter itself.
-- **Later:** a full `oxide-dm` if the supervisor role justifies it.
+Decided (see `docs/research/display-manager.md`): **don't write a display
+manager — write a greeter, on greetd.** greetd owns PAM/logind/VT/respawn; our
+greeter is a client. This is the COSMIC/Otto shape.
+- **Phase 0:** `/usr/share/wayland-sessions/oxide.desktop` + an
+  `oxide-session` wrapper (env, then exec the compositor).
+- **Stopgap (config only):** greetd + cage + gtkgreet, `initial_session`
+  autologin straight into Oxide. Boot → desktop; idle → the existing lock
+  screen; the greeter only appears after logout.
+- **Target:** `oxide-greeter` — the lock screen's widgets + `oxide-theme-qt`,
+  speaking greetd's JSON IPC, hosted by the compositor in a new greeter mode.
+  Reuse the lock's *UI*, not its PAM: greetd owns authentication, and the
+  greeter's auth loop handles every prompt type, not just a password.
+- **Deferred:** a full `oxide-dm` — only if true multi-seat ever matters.
 
 Requirements checklist for whichever lands: runs before any session (own
 user/seat), PAM greeter stack, autologin config, respawn on crash with a
@@ -123,7 +129,8 @@ compiled **QPA platform theme plugin** (`plasma-integration` — applies style,
 palette, fonts, icons to every Qt app via `QT_QPA_PLATFORMTHEME`), a compiled
 **QStyle** (Breeze), `kdeglobals` as the on-disk truth, and live-change DBus
 signals fanned out to running apps. The look-and-feel KCM just writes config
-and pokes those signals. (Study only — GPL code we read, never copy.)
+and pokes those signals. Verified against the trees — the full mechanism and
+the translation table are in `docs/research/qt-theming-kde.md`.
 
 Oxide's equivalents:
 - **Have:** `OxideStyle` for our apps, `oxide.qss` + `gtk-3/4.css` writers for

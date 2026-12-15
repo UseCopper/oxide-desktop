@@ -13,7 +13,7 @@ clock and both finished at 85% of their span.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
 from . import easings
@@ -39,11 +39,36 @@ class ShieldedSurface(QWidget):
         self._closing = False
         self._move_serial = 0
         self._fade_serial = 0
+        # The content size the current effect captured its source at; an
+        # invalid size means "never", so the first refresh always rebuilds.
+        self._effect_size = QSize()
 
     # ------------------------------------------------------------- lifecycle
 
     def is_open(self) -> bool:
         return self.isVisible()
+
+    def prewarm(self) -> None:
+        """Pay the first-open cost while nobody is looking.
+
+        A hidden widget tree is not polished, laid out or painted until
+        something forces it, so a menu's first open paid for polish, fonts,
+        icon decodes and the opacity effect's source capture inside the click
+        handler. Polish, size and render the plate once at idle instead. No
+        signals, no channel messages: this must not behave like an open.
+        """
+        if self._content is None:
+            return
+        self.ensurePolished()
+        self._content.ensurePolished()
+        layout = self._content.layout()
+        if layout is not None:
+            self._content.adjustSize()
+            layout.activate()
+        # One offscreen render: this is the frame that pays the paint, the
+        # fonts and the icon decodes — and, with the effect already installed
+        # at this size, its source capture.
+        self._content.grab()
 
     def wants_keyboard(self) -> bool:
         return False
@@ -73,13 +98,22 @@ class ShieldedSurface(QWidget):
         source: the plate paints on the left and stops early while its buttons
         carry on. Re-creating it after the resize costs one effect and removes
         that whole class of half-painted popups.
+
+        But only when the size actually changed. The recreation also drops the
+        cached source pixmap, and re-rendering a whole never-painted subtree is
+        most of what made a menu's *first* open feel slow; re-creating the
+        effect on every open re-paid part of it.
         """
         if self._content is None:
+            return
+        size = self._content.size()
+        if self._effect_size == size and self._content.graphicsEffect() is self._effect:
             return
         self._content.setGraphicsEffect(None)
         self._effect = QGraphicsOpacityEffect(self._content)
         self._effect.setOpacity(1.0)
         self._content.setGraphicsEffect(self._effect)
+        self._effect_size = size
 
     def place(self, point: QPoint) -> None:
         self._resting = QPoint(point)

@@ -584,6 +584,13 @@ class PreviewMenu(QWidget):
             if identifier in self.entries
         )
 
+    def _any_preview(self) -> bool:
+        return any(
+            self.entries[identifier].image is not None
+            for identifier in self.order
+            if identifier in self.entries
+        )
+
     # ---------------------------------------------------------------- layout
 
     def _icon_center(self, square) -> int:
@@ -867,7 +874,11 @@ class PreviewMenu(QWidget):
         if not getattr(self, "_waiting_for_reveal", False):
             return
         elapsed = self.driver.now() - self._reveal_started
-        if not self._all_previews() and elapsed * 1000.0 < REVEAL_FALLBACK_MS:
+        # Reveal on the first capture rather than the last: the remaining
+        # cards pop in as their images arrive, instead of the whole menu
+        # waiting on the slowest window — or on the fallback clock when one
+        # never answers. The fallback still covers "no image at all".
+        if not self._any_preview() and elapsed * 1000.0 < REVEAL_FALLBACK_MS:
             return
         self._reveal()
 

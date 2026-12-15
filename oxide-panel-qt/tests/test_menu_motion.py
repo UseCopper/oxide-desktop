@@ -15,6 +15,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QRect, QSize  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from oxide_panel_qt import menu  # noqa: E402
@@ -67,6 +68,32 @@ def window(identifier: int) -> SimpleNamespace:
     return SimpleNamespace(
         id=identifier, title=f"Window {identifier}", focused=False, app_id="app"
     )
+
+
+class Reveal(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_the_menu_reveals_when_the_first_capture_lands(self) -> None:
+        # Waiting for every window (or the 250ms fallback) held the whole menu
+        # back behind the slowest capture; the first image is enough, and the
+        # rest pop in as they arrive.
+        panel = Panel()
+        panel.show()
+        preview = menu.PreviewMenu(panel, Driver(panel))
+        preview._icon = 500
+        preview._build_entries([window(1), window(2)], settled=True)
+        preview._waiting_for_reveal = True
+        preview._reveal_started = preview.driver.now()
+        preview._tick(0.001)
+        self.assertTrue(preview._waiting_for_reveal)
+        self.assertFalse(preview.isVisible())
+        preview.set_image(1, QImage(64, 32, QImage.Format.Format_ARGB32))
+        self.assertFalse(preview._waiting_for_reveal)
+        self.assertTrue(preview.isVisible())
+        preview.hide()
+        preview.deleteLater()
 
 
 class ClosingRow(unittest.TestCase):

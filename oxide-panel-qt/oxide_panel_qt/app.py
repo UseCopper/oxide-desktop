@@ -107,6 +107,9 @@ class PanelWindow(QWidget):
         self._resize_to_screen()
         self.bar.play_intro()
         self.show()
+        # Menus pay their first-open cost at idle, never inside a click.
+        self._prewarm_queue: list = []
+        QTimer.singleShot(800, self._prewarm_surfaces)
         debug(f"window {self.geometry()} bar {self.bar.geometry()} screen {QApplication.primaryScreen().geometry()}")
 
     # ------------------------------------------------------------------ build
@@ -166,6 +169,37 @@ class PanelWindow(QWidget):
 
     def window_size(self) -> QSize:
         return self.size()
+
+    def _prewarm_surfaces(self) -> None:
+        """Warm every menu once, cheapest first, a step at a time.
+
+        Each step is its own timer tick so no single surface's cost can stall
+        the bar; the launcher is last because its scan is the big one. The
+        switcher is skipped: its full-output canvas is rarely shown and the
+        heaviest to render for nothing.
+        """
+        if not self.isVisible():
+            return
+        self._prewarm_queue = [
+            self.context,
+            self.calendar,
+            self.session,
+            self.bar.tray.overflow,
+            self.quick,
+            self.launcher,
+        ]
+        self._prewarm_next()
+
+    def _prewarm_next(self) -> None:
+        if not self._prewarm_queue:
+            return
+        surface = self._prewarm_queue.pop(0)
+        try:
+            surface.prewarm()
+        except RuntimeError:  # a deleted widget is not worth a crash over
+            pass
+        if self._prewarm_queue:
+            QTimer.singleShot(40, self._prewarm_next)
 
     def add_surface(self, surface: ShieldedSurface) -> None:
         """Register a surface that arrives after the window was built."""

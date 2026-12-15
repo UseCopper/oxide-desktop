@@ -68,6 +68,15 @@ class TrayOrder(unittest.TestCase):
         row.unhide("two")
         self.assertEqual([glyph.item.id for glyph in row.glyphs], ["one", "two", "three"])
 
+    def test_a_tray_icon_is_decoded_once(self) -> None:
+        from oxide_panel_qt.tray import tray_pixmap
+
+        first = tray_pixmap("/home/../assets/wifi.svg" if False else "wifi.svg", 26)
+        again = tray_pixmap("wifi.svg", 26)
+        self.assertIs(first, again)
+        other = tray_pixmap("wifi.svg", 18)
+        self.assertIsNot(first, other)
+
     def test_a_click_activates_the_item(self) -> None:
         row = TrayRow(self.panel, self.panel)
         row.activate("one")

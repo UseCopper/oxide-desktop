@@ -19,6 +19,7 @@ from PySide6.QtCore import QDateTime, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from oxide_panel_qt.bar import Bar  # noqa: E402
+from oxide_panel_qt.quick import Calendar  # noqa: E402
 
 
 class Clock:
@@ -241,6 +242,34 @@ class Intro(unittest.TestCase):
         self.assertGreater(bar.tray.width(), 0)
         self.assertIsInstance(bar._quick_button, QWidget)
         self.assertIsNot(bar._quick_button, bar._clock)
+
+
+class Prewarm(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_the_effect_is_recreated_only_when_the_plate_resized(self) -> None:
+        # Re-creating it on every open dropped the cached source pixmap, and
+        # re-rendering a whole plate is most of what a first open cost.
+        panel = Panel("top")
+        calendar = Calendar(panel, Clock(), panel)
+        calendar._refresh_effect()
+        kept = calendar._effect
+        calendar._refresh_effect()
+        self.assertIs(calendar._effect, kept, "same size, same effect")
+        calendar.plate.setFixedSize(calendar.plate.width() + 40, calendar.plate.height())
+        calendar._refresh_effect()
+        self.assertIsNot(calendar._effect, kept, "a resize means a fresh effect")
+
+    def test_prewarm_pays_the_cost_without_opening(self) -> None:
+        # The first open's polish/layout/paint happens at idle instead; the
+        # surface stays hidden and says nothing to the compositor.
+        panel = Panel("top")
+        calendar = Calendar(panel, Clock(), panel)
+        calendar.prewarm()
+        self.assertFalse(calendar.isVisible())
+        self.assertEqual(panel.sent, [])
 
 
 class StartupSquares(unittest.TestCase):

@@ -36,6 +36,15 @@ class ContextMenu(ShieldedSurface):
 
     # ------------------------------------------------------------- lifecycle
 
+    def prewarm(self) -> None:
+        """Polish the plate and decode the row icons before the first fill."""
+        self.ensurePolished()
+        self.plate.ensurePolished()
+        for name in ("pin.svg", "unpin.svg", "close.svg", "clear-all.svg"):
+            images.asset_pixmap(name, 18)
+        self.plate.adjustSize()
+        self.plate.grab()
+
     def open_for(self, square, at: QPoint) -> None:
         self._queued = None
         if self.is_open():
