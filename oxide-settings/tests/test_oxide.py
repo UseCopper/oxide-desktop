@@ -19,6 +19,15 @@ class SettingsFileTests(unittest.TestCase):
             os.environ["XDG_CONFIG_HOME"] = self.previous
         self.directory.cleanup()
 
+    def test_system_theme_targets_default_on_and_round_trip(self):
+        self.assertEqual(oxide.system_theme_targets(), (True, True))
+        oxide.set_system_theme_targets(False, True)
+        self.assertEqual(oxide.system_theme_targets(), (False, True))
+        oxide.set_system_theme_targets(True, False)
+        self.assertEqual(oxide.system_theme_targets(), (True, False))
+        oxide.set_system_theme_targets(True, True)
+        self.assertEqual(oxide.system_theme_targets(), (True, True))
+
     def test_clock_format_defaults_to_twelve_hour_without_seconds(self):
         self.assertEqual(oxide.clock_format(), (False, False))
 

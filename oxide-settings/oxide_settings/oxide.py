@@ -100,6 +100,26 @@ def set_clock_format(use_24h: bool, show_seconds: bool) -> None:
     write_setting("clock-seconds", "true" if show_seconds else "false")
 
 
+def system_theme_targets() -> tuple[bool, bool]:
+    """``(match GTK apps, match other Qt apps)``; both default to on.
+
+    These two decide whether the theme writes the files other toolkits read:
+    gtk-3.0/gtk-4.0 gtk.css for GTK apps and oxide-desktop/oxide.qss for Qt
+    apps started with -stylesheet.
+    """
+    values = read_settings()
+
+    def enabled(key: str) -> bool:
+        return values.get(key, "true").strip().lower() in ("true", "1", "yes", "on")
+
+    return enabled("theme-gtk"), enabled("theme-qt")
+
+
+def set_system_theme_targets(match_gtk: bool, match_qt: bool) -> None:
+    write_setting("theme-gtk", "true" if match_gtk else "false")
+    write_setting("theme-qt", "true" if match_qt else "false")
+
+
 def accent() -> str | None:
     value = read_settings().get("accent")
     if not value:

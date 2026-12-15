@@ -6,6 +6,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -217,6 +218,33 @@ class StylesheetTest(unittest.TestCase):
                 self.assertIn("@define-color theme_bg_color #1c1c1c;", gtk)
                 self.assertIn("@define-color accent_color #e66100;", gtk)
                 self.assertIn("border-radius: 0;", gtk)
+
+    def test_the_switches_skip_and_remove_our_files_only(self) -> None:
+        import tempfile
+
+        from oxide_theme_qt.system import GENERATED_MARKER, write_theme
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_theme("#e66100", config_home=root)
+            self.assertTrue((root / "oxide-desktop" / "oxide.qss").is_file())
+            self.assertTrue((root / "gtk-3.0" / "gtk.css").is_file())
+            self.assertTrue((root / "gtk-4.0" / "gtk.css").is_file())
+
+            # GTK off: those files are removed, the Qt one stays.
+            write_theme("#e66100", gtk=False, config_home=root)
+            self.assertFalse((root / "gtk-3.0" / "gtk.css").exists())
+            self.assertFalse((root / "gtk-4.0" / "gtk.css").exists())
+            self.assertTrue((root / "oxide-desktop" / "oxide.qss").is_file())
+
+            # Qt off: the Qt file goes too, and a hand-edited file is spared.
+            edited = root / "oxide-desktop" / "oxide.qss"
+            edited.write_text("/* my own */", encoding="utf-8")
+            write_theme("#e66100", gtk=False, qt=False, config_home=root)
+            self.assertTrue(edited.exists(), "not ours, not removed")
+            edited.write_text(f"/* {GENERATED_MARKER} */", encoding="utf-8")
+            write_theme("#e66100", gtk=False, qt=False, config_home=root)
+            self.assertFalse(edited.exists())
 
     def test_install_from_the_command_line_writes_the_system_files(self) -> None:
         import tempfile

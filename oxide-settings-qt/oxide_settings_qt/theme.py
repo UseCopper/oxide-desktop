@@ -31,7 +31,13 @@ def _sync_system_theme(accent: str) -> None:
         except Exception:  # noqa: BLE001 - no theme package in this tree
             return
     try:
-        write_theme(accent)
+        from oxide_settings import oxide
+
+        match_gtk, match_qt = oxide.system_theme_targets()
+    except Exception:  # noqa: BLE001 - defaults if the settings model is absent
+        match_gtk, match_qt = True, True
+    try:
+        write_theme(accent, gtk=match_gtk, qt=match_qt)
     except Exception:  # noqa: BLE001 - a read-only config is not fatal
         pass
 _ARROW = str(Path(__file__).with_name("material-icons") / "expand_more-symbolic.svg")

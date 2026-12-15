@@ -184,7 +184,16 @@ class AppearancePage(Page):
         super().__init__(
             "Appearance",
             "appearance",
-            keywords=("appearance", "accent", "color", "wallpaper", "panel"),
+            keywords=(
+                "appearance",
+                "accent",
+                "color",
+                "wallpaper",
+                "panel",
+                "theme",
+                "gtk",
+                "qt",
+            ),
         )
         self._current: appearance.Appearance | None = None
         self._mode = "fill"
@@ -213,6 +222,26 @@ class AppearancePage(Page):
         self.panel_row.connect_changed(self._panel_chosen)
         panel_group.add(self.panel_row)
         self.add(panel_group)
+
+        theme_group = widgets.Group("")
+        self.gtk_row = widgets.SwitchRow(
+            "Match GTK Apps",
+            "Write the GTK theme so GTK applications follow the desktop.",
+            "appearance",
+        )
+        self.gtk_row.connect_toggled(self._gtk_toggled)
+        theme_group.add(self.gtk_row)
+        self.qt_row = widgets.SwitchRow(
+            "Match Other Qt Apps",
+            "Write the theme for Qt applications that load it.",
+            "appearance",
+        )
+        self.qt_row.connect_toggled(self._qt_toggled)
+        theme_group.add(self.qt_row)
+        match_gtk, match_qt = oxide.system_theme_targets()
+        self.gtk_row.set_active(match_gtk)
+        self.qt_row.set_active(match_qt)
+        self.add(theme_group)
 
         wallpaper = QFrame()
         wallpaper.setObjectName("WallpaperPanel")
@@ -285,11 +314,35 @@ class AppearancePage(Page):
         self._mode = current.mode
         self._panel_position = self._read_panel_position()
         self.panel_row.set_current_data(self._panel_position)
+        match_gtk, match_qt = oxide.system_theme_targets()
+        self.gtk_row.set_active(match_gtk)
+        self.qt_row.set_active(match_qt)
         self.status_notice.setVisible(not current.live)
         self.preview.set_wallpaper(current.wallpaper, current.mode)
         for mode, button in self.scaling_buttons.items():
             button.setChecked(mode == current.mode)
         self._set_accent(current.accent)
+
+    def _apply_theme_targets(self, match_gtk: bool, match_qt: bool) -> None:
+        """Save the two switches and rewrite (or remove) the files right away."""
+        oxide.set_system_theme_targets(match_gtk, match_qt)
+        accent = (
+            self._current.accent
+            if self._current is not None
+            else oxide.accent() or appearance.DEFAULT_ACCENT
+        )
+        app = QApplication.instance()
+        apply_accent = getattr(app, "apply_accent", None)
+        if apply_accent is not None:
+            apply_accent(accent)
+
+    def _gtk_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
+        _match_gtk, match_qt = oxide.system_theme_targets()
+        self._apply_theme_targets(enabled, match_qt)
+
+    def _qt_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
+        match_gtk, _match_qt = oxide.system_theme_targets()
+        self._apply_theme_targets(match_gtk, enabled)
 
     def _set_accent(self, accent: str) -> None:
         color = QColor(accent)

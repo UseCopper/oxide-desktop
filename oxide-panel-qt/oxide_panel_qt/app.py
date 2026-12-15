@@ -743,7 +743,17 @@ def _sync_system_theme(accent: theme.Accent) -> None:
         except Exception:  # noqa: BLE001 - no theme package in this tree
             return
     try:
-        write_theme(f"#{accent.red:02x}{accent.green:02x}{accent.blue:02x}")
+        from oxide_settings import oxide as _oxide
+
+        match_gtk, match_qt = _oxide.system_theme_targets()
+    except Exception:  # noqa: BLE001 - defaults if the settings model is absent
+        match_gtk, match_qt = True, True
+    try:
+        write_theme(
+            f"#{accent.red:02x}{accent.green:02x}{accent.blue:02x}",
+            gtk=match_gtk,
+            qt=match_qt,
+        )
     except Exception:  # noqa: BLE001 - a read-only config is not fatal
         pass
 
