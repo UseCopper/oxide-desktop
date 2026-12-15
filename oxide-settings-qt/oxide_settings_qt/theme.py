@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -11,6 +12,28 @@ from PySide6.QtWidgets import QApplication
 from oxide_settings import appearance
 
 DEFAULT_ACCENT = "#d8d8d8"
+
+
+def _sync_system_theme(accent: str) -> None:
+    """Write the theme files other toolkits read (Qt `-stylesheet` and GTK).
+
+    Best effort: the settings app is still usable if the theme package is not
+    in the checkout or the config directory is not writable.
+    """
+    try:
+        from oxide_theme_qt.system import write_theme
+    except ImportError:
+        checkout = Path(__file__).resolve().parents[2] / "oxide-theme-qt"
+        if checkout.is_dir() and str(checkout) not in sys.path:
+            sys.path.insert(0, str(checkout))
+        try:
+            from oxide_theme_qt.system import write_theme
+        except Exception:  # noqa: BLE001 - no theme package in this tree
+            return
+    try:
+        write_theme(accent)
+    except Exception:  # noqa: BLE001 - a read-only config is not fatal
+        pass
 _ARROW = str(Path(__file__).with_name("material-icons") / "expand_more-symbolic.svg")
 
 
@@ -610,4 +633,5 @@ class Theme(QObject):
         if app is not None:
             app.setStyleSheet(self.stylesheet)
             app.setPalette(_dark_palette(self.accent, accent_fg))
+        _sync_system_theme(self.accent)
         self.changed.emit(self.accent)

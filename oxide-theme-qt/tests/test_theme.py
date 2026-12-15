@@ -202,6 +202,37 @@ class StylesheetTest(unittest.TestCase):
             app.setPalette(previous_palette)
             app.setStyleSheet(previous_stylesheet)
 
+    def test_the_system_theme_files_follow_the_accent(self) -> None:
+        import tempfile
+
+        from oxide_theme_qt import write_theme
+
+        with tempfile.TemporaryDirectory() as directory:
+            written = write_theme("#e66100", config_home=directory)
+            self.assertEqual(len(written), 3)
+            qss = (Path(directory) / "oxide-desktop" / "oxide.qss").read_text()
+            self.assertIn("#e66100", qss)
+            for version in ("3.0", "4.0"):
+                gtk = (Path(directory) / f"gtk-{version}" / "gtk.css").read_text()
+                self.assertIn("@define-color theme_bg_color #1c1c1c;", gtk)
+                self.assertIn("@define-color accent_color #e66100;", gtk)
+                self.assertIn("border-radius: 0;", gtk)
+
+    def test_install_from_the_command_line_writes_the_system_files(self) -> None:
+        import tempfile
+        from unittest import mock
+
+        from oxide_theme_qt.preview import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}):
+                code = main(["oxide-theme-qt", "--install", "--accent", "#3f8cff"])
+            self.assertEqual(code, 0)
+            self.assertTrue(
+                (Path(directory) / "oxide-desktop" / "oxide.qss").is_file()
+            )
+            self.assertTrue((Path(directory) / "gtk-4.0" / "gtk.css").is_file())
+
     def test_the_stylesheet_can_be_exported_for_any_qt_app(self) -> None:
         import tempfile
 

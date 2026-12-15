@@ -534,10 +534,11 @@ const CHROME_COLOR: [f32; 4] = [CHROME_BASE[0], CHROME_BASE[1], CHROME_BASE[2], 
 /// fill does not move for focus — the title and the three glyphs come up to full
 /// strength for the window being used and sit back for the others, the way a
 /// dimmed title has always said it.
-const ICON_COLOR: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
-const ICON_COLOR_UNFOCUSED: [f32; 4] = [0.8, 0.8, 0.8, 0.55];
-const TITLE_COLOR: [f32; 4] = [0.85, 0.85, 0.87, 1.0];
-const TITLE_COLOR_UNFOCUSED: [f32; 4] = [0.85, 0.85, 0.87, 0.55];
+const TEXT: f32 = 232.0 / 255.0;
+const ICON_COLOR: [f32; 4] = [TEXT, TEXT, TEXT, 1.0];
+const ICON_COLOR_UNFOCUSED: [f32; 4] = [TEXT, TEXT, TEXT, 0.55];
+const TITLE_COLOR: [f32; 4] = [TEXT, TEXT, TEXT, 1.0];
+const TITLE_COLOR_UNFOCUSED: [f32; 4] = [TEXT, TEXT, TEXT, 0.55];
 /// A hovered button's patch, at the chrome's own transparency: an opaque patch
 /// on a see-through bar reads as a hole in it.
 const BUTTON_HOVER_COLOR: [f32; 4] = [0.3, 0.3, 0.3, CHROME_ALPHA];

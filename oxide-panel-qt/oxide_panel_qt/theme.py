@@ -26,7 +26,7 @@ _ASSETS = Path(__file__).resolve().parent.parent.parent / "assets"
 
 # The bar's own fill. The compositor's window chrome reads the same values, so
 # a titlebar and the panel are the same material.
-BAR_PANEL = (32, 32, 32)
+BAR_PANEL = (28, 28, 28)
 BAR_PANEL_ALPHA = 0.82
 DIALOG_PANEL_ALPHA = 0.95
 MENU_EDGE_ALPHA = 0.16

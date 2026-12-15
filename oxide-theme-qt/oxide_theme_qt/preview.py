@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from .stylesheet import stylesheet
 from .style import apply
+from .system import write_theme
 from .tokens import DEFAULT_ACCENT, Tokens
 from .widgets import (
     Spinner,
@@ -240,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     accent = DEFAULT_ACCENT
     qss_out: str | None = None
+    install = False
     rest: list[str] = []
     index = 0
     while index < len(argv):
@@ -247,6 +249,10 @@ def main(argv: list[str] | None = None) -> int:
         if argument == "--accent" and index + 1 < len(argv):
             accent = argv[index + 1]
             index += 2
+            continue
+        if argument == "--install":
+            install = True
+            index += 1
             continue
         if argument == "--qss":
             if index + 1 < len(argv):
@@ -259,6 +265,13 @@ def main(argv: list[str] | None = None) -> int:
         rest.append(argument)
         index += 1
 
+    if install:
+        # Write the files other toolkits read: oxide.qss for Qt apps started
+        # with -stylesheet, and gtk-3.0/gtk-4.0 gtk.css for GTK apps.
+        for path in write_theme(accent):
+            print(f"wrote {path}")
+        if qss_out is None:
+            return 0
     if qss_out is not None:
         text = stylesheet(accent)
         if qss_out == "-":

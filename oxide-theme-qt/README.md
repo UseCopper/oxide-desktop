@@ -25,11 +25,14 @@ resolved `Tokens`. `style.set_accent("#3f8cff")` changes the accent live.
 apps that install them by hand, and `Tokens.dark(accent)` gives the tokens for
 custom-painted widgets.
 
-An app that is not Python (or does not want to import the theme) can use the
-exported stylesheet with Qt's standard `-stylesheet` argument:
+For the rest of the desktop, `--install` writes the theme files other toolkits
+read, from the same tokens: `~/.config/oxide-desktop/oxide.qss` (for other Qt
+apps via `-stylesheet`), and `~/.config/gtk-3.0/gtk.css` plus
+`gtk-4.0/gtk.css` (the GTK equivalent). Oxide Settings and the panel call the
+same writer whenever the accent changes, so it follows the session's accent.
 
 ```sh
-oxide-theme-qt --accent "#e66100" --qss ~/.config/oxide-desktop/oxide.qss
+oxide-theme-qt --install --accent "#e66100"
 my-qt-app -stylesheet ~/.config/oxide-desktop/oxide.qss
 ```
 

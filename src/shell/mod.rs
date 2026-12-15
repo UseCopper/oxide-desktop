@@ -403,7 +403,7 @@ impl<BackendData: Backend> WlrLayerShellHandler for AnvilState<BackendData> {
 pub const PANEL_HEIGHT: i32 = 40;
 
 /// The bar's own fill: the same colour the Qt panel's stylesheet uses.
-pub const BAR_PANEL: (u8, u8, u8) = (32, 32, 32);
+pub const BAR_PANEL: (u8, u8, u8) = (28, 28, 28);
 pub const BAR_PANEL_ALPHA: f32 = 0.82;
 
 /// Whether this is the desktop's own panel.

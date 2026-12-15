@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import signal
 import sys
+from pathlib import Path
 
 DEBUG = bool(os.environ.get("OXIDE_PANEL_DEBUG"))
 
@@ -627,6 +628,7 @@ class PanelWindow(QWidget):
     def set_accent(self, accent: theme.Accent) -> None:
         self.accent = accent
         QApplication.instance().setStyleSheet(theme.stylesheet(accent))
+        _sync_system_theme(accent)
         self.bar.update()
         self.preview.update()
         self.switcher.canvas.update()
@@ -641,7 +643,9 @@ class PanelApplication(QApplication):
         # What the compositor sees as the window's app_id. This exact string is
         # what makes the window a panel rather than another window.
         self.setDesktopFileName("org.oxide.Panel")
-        self.setStyleSheet(theme.stylesheet(theme.Accent.parse(config.accent_hex())))
+        accent = theme.Accent.parse(config.accent_hex())
+        self.setStyleSheet(theme.stylesheet(accent))
+        _sync_system_theme(accent)
         self.window = PanelWindow()
         self._watch_position()
         self._glib_timer = QTimer(self)
@@ -687,6 +691,27 @@ class PanelApplication(QApplication):
             if not context.pending():
                 break
             context.iteration(False)
+
+
+def _sync_system_theme(accent: theme.Accent) -> None:
+    """Keep the Qt `-stylesheet` file and GTK's gtk.css in step with the session.
+
+    Best effort: the panel must still start if the theme package is missing.
+    """
+    try:
+        from oxide_theme_qt.system import write_theme
+    except ImportError:
+        try:
+            checkout = Path(__file__).resolve().parents[2] / "oxide-theme-qt"
+            if checkout.is_dir() and str(checkout) not in sys.path:
+                sys.path.insert(0, str(checkout))
+            from oxide_theme_qt.system import write_theme
+        except Exception:  # noqa: BLE001 - no theme package in this tree
+            return
+    try:
+        write_theme(f"#{accent.red:02x}{accent.green:02x}{accent.blue:02x}")
+    except Exception:  # noqa: BLE001 - a read-only config is not fatal
+        pass
 
 
 def main() -> int:
