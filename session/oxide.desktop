@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Oxide
+Comment=Oxide Desktop
+Exec=/usr/bin/oxide-session
+TryExec=/usr/bin/oxide-session
+Type=Application
+DesktopNames=Oxide

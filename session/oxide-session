@@ -1,0 +1,41 @@
+#!/bin/sh
+# Start an Oxide Desktop session.
+#
+# This is the one place the session's environment is set, so the session
+# behaves the same whether it was started by greetd, a greeter, or a TTY:
+# the compositor starts the shell and the lock screen itself.
+#
+# XDG_SESSION_TYPE must be set before logind records the session; a shell in
+# a .profile is too late. greetd's start_session env does the same thing for
+# its own sessions.
+set -eu
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Oxide
+export XDG_SESSION_DESKTOP=oxide
+# The shell's theme sets this for Qt apps once the platform-theme plugin
+# exists; harmless before then because Qt ignores an unknown theme name.
+# export QT_QPA_PLATFORMTHEME=oxide
+
+# Make the session environment visible to the systemd user manager (portals,
+# notification daemons and other user services read it from there).
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user import-environment \
+        XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
+        DISPLAY WAYLAND_DISPLAY XDG_SESSION_ID 2>/dev/null || true
+fi
+
+# Find the compositor: the checkout's binary while developing, the installed
+# one on an image.
+if [ -x /usr/bin/oxide-desktop ]; then
+    OXIDE=/usr/bin/oxide-desktop
+elif [ -n "${OXIDE_DESKTOP:-}" ] && [ -x "$OXIDE_DESKTOP" ]; then
+    OXIDE="$OXIDE_DESKTOP"
+else
+    OXIDE=$(command -v oxide-desktop 2>/dev/null || true)
+fi
+if [ -z "${OXIDE:-}" ] || [ ! -x "$OXIDE" ]; then
+    echo "oxide-session: could not find oxide-desktop" >&2
+    exit 1
+fi
+exec "$OXIDE" "$@"

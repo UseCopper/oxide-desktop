@@ -1,0 +1,21 @@
+# /etc/greetd/config.toml for copperOS — the stopgap display manager.
+#
+# Boot goes straight to the desktop (initial_session runs once per boot); the
+# existing lock screen is the security boundary. Logging out shows the greeter.
+# For a multi-user machine, remove [initial_session] and put
+#   command = "cage -s -- gtkgreet -c /usr/bin/oxide-session"
+# in [default_session] instead (gtkgreet from Fedora; `dnf install greetd
+# gtkgreet cage`). Keep Fedora's shipped /usr/lib/pam.d/greetd files untouched.
+#
+# Replace <USER> with the account the installer created.
+
+[terminal]
+vt = 7
+
+[default_session]
+command = "cage -s -- gtkgreet -c /usr/bin/oxide-session"
+user = "greetd"
+
+[initial_session]
+command = "/usr/bin/oxide-session"
+user = "<USER>"

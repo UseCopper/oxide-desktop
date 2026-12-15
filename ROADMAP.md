@@ -85,12 +85,15 @@ discarded), Power Mode (profile list, same), sound groups (snapshot), airplane
 same pattern, plus the bar's per-glyph presence flags.
 
 **0.4 Appearance is one place.** One Appearance section in Settings owning
-everything visual: accent, wallpaper + mode (exist), panel position, and new
-live toggles for *matching GTK apps* and *matching other Qt apps* (the
-`oxide-theme-qt` system writer). New keys follow the validated-key recipe:
-`settings.rs` reader/validator/saver → generic DBus change arm → live
-`apply_change` → page rows. File-only keys (the `panel-position` anti-pattern)
-are banned for anything that should apply live.
+everything visual: accent, wallpaper + mode (exist), panel position, and live
+toggles for *matching GTK apps* and *matching other Qt apps* (the
+`oxide-theme-qt` system writer, which also removes our generated files when a
+toggle goes off). **Done** — `theme-gtk` / `theme-qt` keys in `oxide.py`, the
+system writer follows them, settings and panel re-sync on every accent change.
+New keys follow the validated-key recipe: `settings.rs`
+reader/validator/saver → generic DBus change arm → live `apply_change` → page
+rows. File-only keys (the `panel-position` anti-pattern) are banned for
+anything that should apply live.
 
 ---
 
@@ -100,6 +103,10 @@ The XP answer to a greeter: **boot straight into the desktop.** Default is
 autologin on single-user machines; the lock screen (already PAM-backed and
 fail-closed) is the security boundary; a picker greeter appears only when there
 are multiple users or it's explicitly wanted.
+
+**Stopgap files shipped** (`session/oxide-session`, `session/oxide.desktop`,
+`session/greetd-config.toml`; setup + VM checklist in
+`docs/guides/display-manager-setup.md`).
 
 Decided (see `docs/research/display-manager.md`): **don't write a display
 manager — write a greeter, on greetd.** greetd owns PAM/logind/VT/respawn; our
