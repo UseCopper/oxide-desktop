@@ -7,17 +7,31 @@ system font stack (the accent comes from the session, default `#d8d8d8`).
 
 ## Use
 
+The theme is a Qt style (`OxideStyle`, a `QProxyStyle` over Fusion) carrying the
+palette, the stylesheet, the style hints and metrics. Any Qt application installs
+it like any other style:
+
 ```python
 from PySide6.QtWidgets import QApplication
-from oxide_theme_qt import apply
+from oxide_theme_qt import OxideStyle
 
 app = QApplication([])
-apply(app, "#e66100")  # the session's accent; stylesheet + palette
+app.setStyle(OxideStyle("#e66100"))   # palette + stylesheet apply themselves
 ```
 
-`stylesheet(accent)` returns the QSS on its own, `palette(accent)` the matching
-`QPalette`, and `Tokens.dark(accent)` the resolved tokens (for custom-painted
-widgets).
+`oxide_theme_qt.apply(app, accent)` is the same one-liner and returns the
+resolved `Tokens`. `style.set_accent("#3f8cff")` changes the accent live.
+`stylesheet(accent)` and `palette(accent)` give the two halves on their own for
+apps that install them by hand, and `Tokens.dark(accent)` gives the tokens for
+custom-painted widgets.
+
+An app that is not Python (or does not want to import the theme) can use the
+exported stylesheet with Qt's standard `-stylesheet` argument:
+
+```sh
+oxide-theme-qt --accent "#e66100" --qss ~/.config/oxide-desktop/oxide.qss
+my-qt-app -stylesheet ~/.config/oxide-desktop/oxide.qss
+```
 
 ```sh
 # preview every component (offline-friendly with QT_QPA_PLATFORM=offscreen)

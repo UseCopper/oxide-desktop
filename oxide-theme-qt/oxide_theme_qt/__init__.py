@@ -1,6 +1,7 @@
 """The Oxide Desktop Qt theme: MeJ UI Style as tokens, QSS and controls."""
 
-from .stylesheet import apply, assets, palette, stylesheet
+from .stylesheet import assets, palette, stylesheet
+from .style import OxideStyle, apply
 from .tokens import (
     DEFAULT_ACCENT,
     DEFAULT_BG,
@@ -27,6 +28,7 @@ __all__ = [
     "DEFAULT_ACCENT",
     "DEFAULT_BG",
     "DEFAULT_FONT",
+    "OxideStyle",
     "Tokens",
     "RowDelegate",
     "Spinner",

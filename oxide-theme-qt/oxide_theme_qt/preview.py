@@ -7,6 +7,7 @@ the tests render offscreen to check the theme applies.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -31,7 +32,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .stylesheet import apply
+from .stylesheet import stylesheet
+from .style import apply
 from .tokens import DEFAULT_ACCENT, Tokens
 from .widgets import (
     Spinner,
@@ -233,12 +235,40 @@ def build_preview(accent: str = DEFAULT_ACCENT) -> QMainWindow:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the preview, or write the stylesheet with `--qss PATH` (`-` for
+    stdout) so any Qt app can use it with `-stylesheet PATH`."""
     argv = list(sys.argv if argv is None else argv)
     accent = DEFAULT_ACCENT
-    for index, argument in enumerate(argv):
+    qss_out: str | None = None
+    rest: list[str] = []
+    index = 0
+    while index < len(argv):
+        argument = argv[index]
         if argument == "--accent" and index + 1 < len(argv):
             accent = argv[index + 1]
-    app = QApplication(argv)
+            index += 2
+            continue
+        if argument == "--qss":
+            if index + 1 < len(argv):
+                qss_out = argv[index + 1]
+                index += 2
+            else:
+                qss_out = "-"
+                index += 1
+            continue
+        rest.append(argument)
+        index += 1
+
+    if qss_out is not None:
+        text = stylesheet(accent)
+        if qss_out == "-":
+            sys.stdout.write(text)
+        else:
+            Path(qss_out).expanduser().write_text(text, encoding="utf-8")
+            print(f"wrote {qss_out}")
+        return 0
+
+    app = QApplication(rest)
     app.setApplicationName("Oxide Theme Preview")
     apply(app, accent)
     window = build_preview(accent)

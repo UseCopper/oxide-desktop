@@ -843,9 +843,3 @@ def palette(accent: str = DEFAULT_ACCENT, *, tokens: Tokens | None = None):
     return result
 
 
-def apply(app, accent: str = DEFAULT_ACCENT) -> Tokens:
-    """Style a `QApplication` with the theme. Returns the resolved tokens."""
-    resolved = Tokens.dark(accent)
-    app.setStyleSheet(stylesheet(tokens=resolved))
-    app.setPalette(palette(tokens=resolved))
-    return resolved

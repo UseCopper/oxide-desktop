@@ -158,6 +158,64 @@ class StylesheetTest(unittest.TestCase):
         finally:
             app.setStyleSheet(previous)
 
+    def test_the_theme_is_a_qt_style_an_app_can_install(self) -> None:
+        from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QStyle
+
+        from oxide_theme_qt import OxideStyle
+
+        app = QApplication.instance() or QApplication([])
+        previous_stylesheet = app.styleSheet()
+        previous_palette = app.palette()
+        style = OxideStyle()
+        try:
+            app.setStyle(style)
+            # Setting the style alone applies palette and stylesheet.
+            self.assertIn(DEFAULT_ACCENT, app.styleSheet())
+            self.assertEqual(
+                app.palette().color(QPalette.ColorRole.Highlight),
+                QColor(DEFAULT_ACCENT),
+            )
+            self.assertEqual(
+                style.styleHint(QStyle.StyleHint.SH_ItemView_ShowDecorationSelected), 0
+            )
+            self.assertEqual(
+                style.styleHint(QStyle.StyleHint.SH_EtchDisabledText), 0
+            )
+            self.assertEqual(
+                style.pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent), 10
+            )
+            self.assertEqual(
+                style.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth), 16
+            )
+            self.assertEqual(
+                style.standardPalette().color(QPalette.ColorRole.Window),
+                QColor("#1c1c1c"),
+            )
+            style.set_accent("#3f8cff")
+            self.assertIn("#3f8cff", app.styleSheet())
+            self.assertEqual(
+                app.palette().color(QPalette.ColorRole.Highlight).name(), "#3f8cff"
+            )
+        finally:
+            app.setStyle("Fusion")
+            app.setPalette(previous_palette)
+            app.setStyleSheet(previous_stylesheet)
+
+    def test_the_stylesheet_can_be_exported_for_any_qt_app(self) -> None:
+        import tempfile
+
+        from oxide_theme_qt.preview import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "oxide.qss"
+            code = main(["oxide-theme-qt", "--accent", "#e66100", "--qss", str(path)])
+            self.assertEqual(code, 0)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("#e66100", text)
+            self.assertIn("QPushButton[kind=\"primary\"]", text)
+            self.assertNotIn("$", text)
+
 
 class WidgetsTest(unittest.TestCase):
     @classmethod
