@@ -8,15 +8,27 @@ from oxide_settings import oxide, peripherals
 
 class PeripheralsTests(unittest.TestCase):
     def setUp(self):
+        from pathlib import Path
+
         self.directory = tempfile.TemporaryDirectory(prefix="oxide-config-")
-        self.previous = os.environ.get("XDG_CONFIG_HOME")
-        os.environ["XDG_CONFIG_HOME"] = self.directory.name
+        root = Path(self.directory.name)
+        self._previous = {}
+        for key, sub in (
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_DATA_HOME", "data"),
+        ):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+            self._previous[key] = os.environ.get(key)
+            os.environ[key] = str(root / sub)
 
     def tearDown(self):
-        if self.previous is None:
-            os.environ.pop("XDG_CONFIG_HOME", None)
-        else:
-            os.environ["XDG_CONFIG_HOME"] = self.previous
+        for key, value in self._previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self.directory.cleanup()
 
     def test_missing_settings_use_the_desktop_defaults(self):

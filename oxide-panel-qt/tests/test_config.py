@@ -101,17 +101,16 @@ class Settings(unittest.TestCase):
             self.assertEqual(config.read_values(path), {"clock-24h": "false"})
 
     def test_the_panel_position_has_a_safe_fallback(self):
+        from unittest import mock
+
         with tempfile.TemporaryDirectory() as directory:
-            os.environ["XDG_CONFIG_HOME"] = directory
-            try:
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}):
                 self.assertEqual(config.panel_position(), "top")
                 path = Path(directory) / "oxide-desktop" / "settings.conf"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("panel-position = bottom\naccent = #112233\n")
                 self.assertEqual(config.panel_position(), "bottom")
                 self.assertEqual(config.accent_hex(), "#112233")
-            finally:
-                del os.environ["XDG_CONFIG_HOME"]
 
 
 if __name__ == "__main__":

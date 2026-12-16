@@ -25,6 +25,50 @@ from oxide_settings import quick as quick_settings  # noqa: E402
 from oxide_panel_qt.animation import Driver  # noqa: E402
 from oxide_panel_qt.quick import QuickSettings  # noqa: E402
 
+_ENV_KEYS = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+)
+_ENV_DIR: tempfile.TemporaryDirectory | None = None
+_ENV_SAVED: dict[str, str | None] = {}
+
+
+def setUpModule() -> None:
+    global _ENV_DIR, _ENV_SAVED
+    _ENV_DIR = tempfile.TemporaryDirectory(prefix="oxide-tile-tests-env-")
+    root = Path(_ENV_DIR.name)
+    _ENV_SAVED = {key: os.environ.get(key) for key in _ENV_KEYS}
+    os.environ["HOME"] = str(root)
+    for key, sub in (
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ):
+        path = root / sub
+        path.mkdir(parents=True, exist_ok=True)
+        os.environ[key] = str(path)
+
+
+def tearDownModule() -> None:
+    global _ENV_DIR
+    for key, value in _ENV_SAVED.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    _ENV_SAVED.clear()
+    if _ENV_DIR is not None:
+        _ENV_DIR.cleanup()
+        _ENV_DIR = None
+
+
+setup_module = setUpModule
+teardown_module = tearDownModule
+
 
 class Channel:
     def send(self, _message: str) -> None:
@@ -100,13 +144,20 @@ class ConfiguredTiles(unittest.TestCase):
             quick._poll.stop()
             quick._hidden_refresh.stop()
             try:
+                quick._writer.drain()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
                 quick._config_watch.removePaths(
                     quick._config_watch.files()
                     + quick._config_watch.directories()
                 )
             except Exception:  # noqa: BLE001 - the temporary dir may be gone
                 pass
-            quick.deleteLater()
+            quick.hide()
+        # Let the writer/pump deliver callbacks while the temporary XDG tree
+        # is still in place.
+        self.settle(0.1)
         self.app.processEvents()
         self.patch.stop()
         self.directory.cleanup()

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -17,15 +19,41 @@ from oxide_panel_qt import easings, theme  # noqa: E402
 from oxide_panel_qt.animation import Driver  # noqa: E402
 from oxide_panel_qt.quick import Calendar, MonthView, QuickSettings  # noqa: E402
 
+_ENV_KEYS = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+)
+_ENV_DIR: tempfile.TemporaryDirectory | None = None
+_ENV_SAVED: dict[str, str | None] = {}
+
 
 def setUpModule() -> None:
-    """Make hardware presence deterministic for every test in this module.
+    """Isolate config paths, and make hardware presence deterministic.
 
     The machine running the suite may have no Wi-Fi, no Bluetooth, no
     battery — and the menu correctly hides those tiles when it does not. The
     tests navigate the pages, so every read is forced to answer "present";
-    the hiding itself is covered by the availability tests below.
+    the hiding itself is covered by the availability tests below. Every test
+    runs against a temporary home/config tree: the real user's settings must
+    never be read or written by a test.
     """
+    global _ENV_DIR, _ENV_SAVED
+    _ENV_DIR = tempfile.TemporaryDirectory(prefix="oxide-panel-tests-")
+    root = Path(_ENV_DIR.name)
+    _ENV_SAVED = {key: os.environ.get(key) for key in _ENV_KEYS}
+    os.environ["HOME"] = str(root)
+    for key, sub in (
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ):
+        path = root / sub
+        path.mkdir(parents=True, exist_ok=True)
+        os.environ[key] = str(path)
     real = QuickSettings._collect_state
 
     def collect() -> dict:
@@ -45,19 +73,64 @@ def setUpModule() -> None:
     QuickSettings._collect_state = staticmethod(collect)
 
 
+def tearDownModule() -> None:
+    global _ENV_DIR
+    app = QApplication.instance()
+    if app is not None:
+        for widget in QApplication.allWidgets():
+            timer = getattr(widget, "_clock_timer", None)
+            if timer is not None:
+                timer.stop()
+        close_stray_menus()
+        app.processEvents()
+    for key, value in _ENV_SAVED.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    _ENV_SAVED.clear()
+    if _ENV_DIR is not None:
+        _ENV_DIR.cleanup()
+        _ENV_DIR = None
+
+
+setup_module = setUpModule
+teardown_module = tearDownModule
+
+
 def close_stray_menus() -> None:
-    """Shut every quick menu a test left open.
+    """Shut every quick menu a test left open and stop its watchers/timers.
 
     A visible menu polls the daemons every few seconds, and one left open by
     an earlier test keeps collecting into whatever fake the *current* test
     installed. The real app only ever has one menu open; the tests are the
     only place strays happen.
     """
-    for widget in QApplication.allWidgets():
+    app = QApplication.instance()
+    for widget in list(QApplication.allWidgets()):
         if isinstance(widget, QuickSettings):
-            widget._poll.stop()
-            widget._hidden_refresh.stop()
-            widget.hide()
+            try:
+                widget._poll.stop()
+                widget._hidden_refresh.stop()
+            except RuntimeError:
+                continue
+            try:
+                widget._writer.drain()
+            except Exception:  # noqa: BLE001 - an already torn-down writer
+                pass
+            try:
+                widget._config_watch.removePaths(
+                    widget._config_watch.files()
+                    + widget._config_watch.directories()
+                )
+            except Exception:  # noqa: BLE001 - the temp dir may be gone
+                pass
+            try:
+                widget.hide()
+            except RuntimeError:
+                pass
+    if app is not None:
+        app.processEvents()
 
 
 class Channel:
@@ -406,15 +479,22 @@ class QuickSession(unittest.TestCase):
     def setUp(self) -> None:
         from unittest import mock
 
+        from oxide_settings import network as network_module
+        from oxide_settings import power as power_module
         from oxide_settings import sound as sound_module
 
-        # These tests move the real volume sliders, and those sliders are
-        # wired to the actual sound server. Never let a test change the
-        # person's volume or default device.
-        for name in ("set_volume", "set_mute", "set_default"):
-            patcher = mock.patch.object(sound_module, name)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        # These tests move the real volume sliders and click wired controls;
+        # never let a test change the person's sound, Wi-Fi radio, or power
+        # profile.
+        for module, names in (
+            (sound_module, ("set_volume", "set_mute", "set_default")),
+            (network_module, ("set_wifi_enabled", "set_wwan_enabled", "set_airplane_mode")),
+            (power_module, ("set_profile",)),
+        ):
+            for name in names:
+                patcher = mock.patch.object(module, name)
+                patcher.start()
+                self.addCleanup(patcher.stop)
 
     def _settle(self) -> None:
         end = time.monotonic() + 0.4

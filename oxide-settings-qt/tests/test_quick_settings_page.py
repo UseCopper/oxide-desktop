@@ -36,9 +36,17 @@ class QuickSettingsPageTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory(prefix="oxide-quick-page-")
-        self.patch = mock.patch.dict(
-            os.environ, {"XDG_CONFIG_HOME": self.directory.name}
-        )
+        root = Path(self.directory.name)
+        env = {"HOME": str(root)}
+        for key, sub in (
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+        ):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+            env[key] = str(root / sub)
+        self.patch = mock.patch.dict(os.environ, env)
         self.patch.start()
 
     def tearDown(self) -> None:

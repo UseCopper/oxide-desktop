@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,60 @@ from PySide6.QtWidgets import QApplication, QBoxLayout  # noqa: E402
 
 from oxide_lock_qt import app as lock  # noqa: E402
 from oxide_lock_qt import pam  # noqa: E402
+
+_ENV_KEYS = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+)
+_ENV_DIR: tempfile.TemporaryDirectory | None = None
+_ENV_SAVED: dict[str, str | None] = {}
+
+
+def setUpModule() -> None:
+    global _ENV_DIR, _ENV_SAVED
+    _ENV_DIR = tempfile.TemporaryDirectory(prefix="oxide-lock-tests-")
+    root = Path(_ENV_DIR.name)
+    _ENV_SAVED = {key: os.environ.get(key) for key in _ENV_KEYS}
+    os.environ["HOME"] = str(root)
+    for key, sub in (
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ):
+        path = root / sub
+        path.mkdir(parents=True, exist_ok=True)
+        os.environ[key] = str(path)
+
+
+def tearDownModule() -> None:
+    global _ENV_DIR
+    app = QApplication.instance()
+    if app is not None:
+        for widget in list(QApplication.allWidgets()):
+            timer = getattr(widget, "_clock_timer", None)
+            if timer is not None:
+                try:
+                    timer.stop()
+                except RuntimeError:
+                    pass
+        app.processEvents()
+    for key, value in _ENV_SAVED.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    _ENV_SAVED.clear()
+    if _ENV_DIR is not None:
+        _ENV_DIR.cleanup()
+        _ENV_DIR = None
+
+
+setup_module = setUpModule
+teardown_module = tearDownModule
 
 
 class FakeAuthenticator:

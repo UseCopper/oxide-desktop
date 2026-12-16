@@ -9,14 +9,25 @@ from oxide_settings import oxide
 class SettingsFileTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="oxide-config-")
-        self.previous = os.environ.get("XDG_CONFIG_HOME")
-        os.environ["XDG_CONFIG_HOME"] = self.directory.name
+        root = Path(self.directory.name)
+        self._env = {}
+        for key, sub in (
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_DATA_HOME", "data"),
+        ):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+            self._env[key] = str(root / sub)
+        self._previous = {key: os.environ.get(key) for key in self._env}
+        os.environ.update(self._env)
 
     def tearDown(self):
-        if self.previous is None:
-            os.environ.pop("XDG_CONFIG_HOME", None)
-        else:
-            os.environ["XDG_CONFIG_HOME"] = self.previous
+        for key, value in self._previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self.directory.cleanup()
 
     def test_other_qt_theme_switch_defaults_on_and_round_trips(self):
