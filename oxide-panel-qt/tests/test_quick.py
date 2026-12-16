@@ -775,6 +775,52 @@ class QuickSession(unittest.TestCase):
         self.assertEqual(quick._main_height(False, False), VIEWPORT_NO_SOUND)
         self.assertLess(VIEWPORT_NO_SOUND, VIEWPORT_NO_BACKLIGHT)
 
+    def test_the_plate_shrinks_when_hardware_tiles_are_missing(self) -> None:
+        from oxide_panel_qt import quick as quick_module
+
+        _panel, quick = self._quick()
+        state = dict(quick._last_state or {})
+        state.update(
+            wifi_available=False,
+            bt_available=False,
+            power_available=True,
+            airplane=None,
+            brightness=None,
+            sound_available=True,
+        )
+        quick._last_state = state
+        quick._apply_state("main", state, snap_sizes=True)
+        self._settle()
+        # Only the Power Mode / Night Light row survives: one tile row.
+        expected = quick._main_height(False, True, 1)
+        self.assertEqual(quick.viewport.height(), expected)
+        self.assertEqual(
+            quick.plate.height(), expected + 2 * quick_module.PLATE_MARGIN
+        )
+        self.assertTrue(quick._tile_rows[0][0].isHidden())
+        self.assertFalse(quick._tile_rows[1][0].isHidden())
+        self.assertTrue(quick._tile_rows[2][0].isHidden())
+        self.assertFalse(quick.volume_row.isHidden())
+        self.assertTrue(quick.backlight_row.isHidden())
+        # Subpages keep enough height for their lists and controls.
+        self.assertEqual(quick._page_size("main")[1], expected)
+        self.assertGreater(quick._page_size("power")[1], expected)
+
+        # A machine with neither sound nor a power profile still has the
+        # Night Light row: no sliders, one row.
+        state.update(power_available=False, sound_available=False)
+        quick._last_state = state
+        quick._apply_state("main", state, snap_sizes=True)
+        self._settle()
+        expected = quick._main_height(False, False, 1)
+        self.assertEqual(quick.viewport.height(), expected)
+        self.assertEqual(
+            quick.plate.height(), expected + 2 * quick_module.PLATE_MARGIN
+        )
+        self.assertTrue(quick.volume_row.isHidden())
+        self.assertTrue(quick._tile_rows[1][0].isVisible())
+        self.assertFalse(quick._tile_rows[1][0].isHidden())
+
     def test_the_menu_polls_while_open_and_stops_when_hidden(self) -> None:
         _panel, quick = self._quick()
         self.assertTrue(quick._poll.isActive())

@@ -551,6 +551,9 @@ class QuickSettings(ShieldedSurface):
         # Air between rows keeps each button's bottom outline separate from
         # the next row's top outline.
         grid.setSpacing(TILE_GAP)
+        # Rows are widgets of their own so an empty row can leave the layout
+        # entirely (with its gap) when the hardware behind it is missing.
+        self._tile_rows: list[tuple[QWidget, tuple[str, ...]]] = []
         for row in (
             (
                 ("wifi", "Wi-Fi", "wifi.svg", self._toggle_wifi, "wifi"),
@@ -564,11 +567,17 @@ class QuickSettings(ShieldedSurface):
                 ("airplane", "Airplane Mode", "airplane.svg", self._toggle_airplane, None),
             ),
         ):
-            line = QHBoxLayout()
+            row_widget = QWidget(page)
+            row_widget.setObjectName("QuickTileRow")
+            line = QHBoxLayout(row_widget)
+            line.setContentsMargins(0, 0, 0, 0)
             line.setSpacing(TILE_GAP)
+            keys: list[str] = []
             for spec in row:
+                keys.append(spec[0])
                 line.addWidget(self._tile(*spec), 1)
-            grid.addLayout(line)
+            grid.addWidget(row_widget)
+            self._tile_rows.append((row_widget, tuple(keys)))
         layout.addLayout(grid)
         return page
 
@@ -974,7 +983,7 @@ class QuickSettings(ShieldedSurface):
             else _safe(_display.brightness) is not None
         )
         has_sound = state.get("sound_available", True) if state is not None else True
-        self._fit_viewport(has_backlight, has_sound)
+        self._fit_viewport(has_backlight, has_sound, rows=self._rows_for_state(state))
         # Activate the layout tree so the viewport rect is real; without this
         # the pages below are sized from its pre-layout width on first open.
         self.plate.adjustSize()
@@ -982,7 +991,7 @@ class QuickSettings(ShieldedSurface):
         for page in self.pages.values():
             page.setGeometry(0, 0, self.viewport.width(), self.viewport.height())
         self._anchor(self.plate.width(), self.viewport.height())
-        self._refresh_page("main")
+        self._refresh_page("main", snap_sizes=True)
         super().open_at()
         self._poll.start()
 
@@ -1003,7 +1012,7 @@ class QuickSettings(ShieldedSurface):
             else _safe(_display.brightness) is not None
         )
         has_sound = state.get("sound_available", True) if state is not None else True
-        self._fit_viewport(has_backlight, has_sound)
+        self._fit_viewport(has_backlight, has_sound, rows=self._rows_for_state(state))
         self.plate.adjustSize()
         for page in self.pages.values():
             page.setGeometry(0, 0, self.viewport.width(), self.viewport.height())
@@ -1095,9 +1104,37 @@ class QuickSettings(ShieldedSurface):
             arrow.style().polish(arrow)
             arrow.update()
 
-    def _fit_viewport(self, backlight: bool, sound: bool = True) -> None:
+    def _visible_main_rows(self) -> int:
+        """How many tile rows are actually on the main page right now."""
+        rows = getattr(self, "_tile_rows", None)
+        if not rows:
+            return GRID_ROWS
+        return sum(1 for row, _keys in rows if not row.isHidden())
+
+    def _rows_for_state(self, state: dict | None) -> int:
+        """How many tile rows a state's hardware leaves visible."""
+        if state is None:
+            return self._visible_main_rows()
+        present = {
+            "wifi": bool(state.get("wifi_available", True)),
+            "bluetooth": bool(state.get("bt_available", True)),
+            "power": bool(state.get("power_available", True)),
+            "airplane": state.get("airplane") is not None,
+            "night": True,
+        }
+        return sum(
+            1
+            for _row, keys in self._tile_rows
+            if any(present.get(key, True) for key in keys)
+        )
+
+    def _fit_viewport(
+        self, backlight: bool, sound: bool = True, rows: int | None = None
+    ) -> None:
         """Snap the plate to the main size: full width, height to fit."""
-        height = self._main_height(backlight, sound)
+        if rows is None:
+            rows = self._visible_main_rows()
+        height = self._main_height(backlight, sound, rows)
         if (
             self.plate.width() == WIDTH
             and self.viewport.height() == height
@@ -1108,13 +1145,20 @@ class QuickSettings(ShieldedSurface):
             page.setGeometry(0, 0, self.viewport.width(), height)
 
     @staticmethod
-    def _main_height(backlight: bool, sound: bool) -> int:
-        """The main page's height for whichever slider rows exist."""
-        height = VIEWPORT_NO_BACKLIGHT
+    def _main_height(
+        backlight: bool, sound: bool = True, rows: int | None = None
+    ) -> int:
+        """The main page's height for whichever slider rows and tile rows exist."""
+        if rows is None:
+            rows = GRID_ROWS
+        rows = max(0, min(GRID_ROWS, int(rows)))
+        height = STATUS_HEIGHT
+        if sound:
+            height += PAGE_SPACING + SLIDER_ROW_HEIGHT
         if backlight:
-            height = VIEWPORT_FULL
-        if not sound:
-            height = VIEWPORT_NO_SOUND
+            height += PAGE_SPACING + SLIDER_ROW_HEIGHT
+        if rows:
+            height += PAGE_SPACING + rows * TILE_HEIGHT + (rows - 1) * TILE_GAP
         return height
 
     @staticmethod
@@ -1135,10 +1179,15 @@ class QuickSettings(ShieldedSurface):
             height = max(120, min(hint, VIEWPORT_FULL))
             return COMPACT_WIDTH[name], height
         state = self._last_state
-        height = self._main_height(
-            _safe(display.brightness) is not None,
-            state.get("sound_available", True) if state is not None else True,
-        )
+        if state is not None:
+            has_backlight = state.get("brightness") is not None
+            has_sound = state.get("sound_available", True)
+            rows = self._rows_for_state(state) if name == "main" else GRID_ROWS
+        else:
+            has_backlight = _safe(display.brightness) is not None
+            has_sound = True
+            rows = self._visible_main_rows() if name == "main" else GRID_ROWS
+        height = self._main_height(has_backlight, has_sound, rows)
         return WIDTH, height
 
     def _anchor(self, plate_w: int, view_h: int) -> None:
@@ -1169,18 +1218,24 @@ class QuickSettings(ShieldedSurface):
         power = state.get("power_available", True)
         sound = state.get("sound_available", True)
         airplane = state.get("airplane") is not None
-        for key, present in (
-            ("wifi", wifi),
-            ("bluetooth", bluetooth),
-            ("power", power),
-            ("airplane", airplane),
-        ):
+        presence = {
+            "wifi": wifi,
+            "bluetooth": bluetooth,
+            "power": power,
+            "airplane": airplane,
+            "night": True,
+        }
+        for key, present in presence.items():
             tile = self._tiles.get(key)
             if tile is not None:
                 tile.setVisible(present)
             arrow = self._arrows.get(key)
             if arrow is not None:
                 arrow.setVisible(present)
+        # An empty row must leave the layout too, otherwise its fixed tile
+        # height still reserves a blank band in the plate.
+        for row_widget, keys in getattr(self, "_tile_rows", []):
+            row_widget.setVisible(any(presence.get(key, True) for key in keys))
         self.volume_row.setVisible(sound)
         self._page_availability = {
             "wifi": wifi,
@@ -1211,7 +1266,9 @@ class QuickSettings(ShieldedSurface):
             # bypass `dismissed`.
             self._poll.stop()
             return
-        self._refresh_page(self._current)
+        # Hardware presence can change while the menu is open; let the main
+        # page shrink or grow to match it.
+        self._refresh_page(self._current, snap_sizes=self._current == "main")
 
     def _prefetch_state(self) -> None:
         """Read the truth into the cache while the plate is closed.
