@@ -218,6 +218,34 @@ class StylesheetTest(unittest.TestCase):
                 self.assertIn("@define-color theme_bg_color #1c1c1c;", gtk)
                 self.assertIn("@define-color accent_color #e66100;", gtk)
                 self.assertIn("border-radius: 0;", gtk)
+                # GTK's rgba() alpha is 0..1, not Qt's 0..255. An integer
+                # alpha in GTK CSS clamps to opaque, which turns every hairline
+                # and translucent fill solid white.
+                self.assertNotIn("rgba(255, 255, 255, 36)", gtk)
+                self.assertIn("rgba(255, 255, 255, 0.1412)", gtk)
+                self.assertIn("headerbar button", gtk)
+                self.assertIn("border-color: transparent;", gtk)
+            gtk3 = (Path(directory) / "gtk-3.0" / "gtk.css").read_text()
+            gtk4 = (Path(directory) / "gtk-4.0" / "gtk.css").read_text()
+            self.assertNotIn("windowcontrols > button", gtk3)
+            self.assertIn("popover > contents", gtk4)
+            self.assertIn("windowcontrols > button", gtk4)
+
+    def test_gtk_named_colors_cover_libadwaita_widgets(self) -> None:
+        from oxide_theme_qt import gtk_stylesheet
+
+        css = gtk_stylesheet("#e66100")
+        for name in (
+            "window_bg_color",
+            "view_bg_color",
+            "headerbar_bg_color",
+            "sidebar_bg_color",
+            "popover_bg_color",
+            "card_bg_color",
+            "dialog_bg_color",
+            "destructive_bg_color",
+        ):
+            self.assertIn(f"@define-color {name} ", css)
 
     def test_the_switches_skip_and_remove_our_files_only(self) -> None:
         import tempfile
