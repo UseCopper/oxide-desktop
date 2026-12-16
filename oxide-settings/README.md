@@ -18,7 +18,7 @@ the GUI say so.
 | `bluetooth` | `org.bluez` | adapters, devices, power, discovery, pair/connect |
 | `users` | `org.freedesktop.Accounts` | list, create, rename, delete accounts; passwords, account type, lock and automatic login |
 | `drivers` | sysfs, `/proc/modules`, `lspci`, PackageKit | cards by their real name, kernel module, available driver versions |
-| `appearance` | `org.oxide.Desktop`, GTK settings, XDG portal | accent, wallpaper and scaling, theme for display |
+| `appearance` | `org.oxide.Desktop`, XDG portal | accent, wallpaper and scaling, theme for display |
 | `oxide` | `~/.config/oxide-desktop/settings.conf` | reading the desktop's own settings |
 
 The compositor owns its appearance. `appearance.set_accent` and

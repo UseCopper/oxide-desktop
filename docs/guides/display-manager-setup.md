@@ -91,14 +91,14 @@ What the greeter resolves by itself:
 - [ ] A broken greeter is a VT flicker loop: if the boot fails, switch to tty2
       (`Ctrl+Alt+F2`) and disable `greetd.service` to recover.
 
-## Where the theme switches live
+## Where the theme switch lives
 
-Settings → **Appearance** has two switches for the rest of the OS:
+Settings → **Appearance** has one switch for the rest of the OS:
 
-- **Match GTK Apps** — writes `~/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css`
-  so GTK apps follow the accent and dark style.
 - **Match Other Qt Apps** — writes `~/.config/oxide-desktop/oxide.qss` for Qt
   apps launched with `-stylesheet` (the compiled platform-theme plugin is
   Phase 2 of the roadmap).
 
-Both default on; changing the accent rewrites them immediately.
+It defaults on; changing the accent rewrites it immediately. GTK theming was
+removed — GTK apps are not reliably themable through `gtk.css` — and any old
+generated `~/.config/gtk-3.0/gtk.css` / `gtk-4.0/gtk.css` is deleted.

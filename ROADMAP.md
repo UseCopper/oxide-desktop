@@ -87,15 +87,16 @@ discarded), Power Mode (profile list, same), sound groups (snapshot), airplane
 same pattern, plus the bar's per-glyph presence flags.
 
 **0.4 Appearance is one place.** One Appearance section in Settings owning
-everything visual: accent, wallpaper + mode (exist), panel position, and live
-toggles for *matching GTK apps* and *matching other Qt apps* (the
-`oxide-theme-qt` system writer, which also removes our generated files when a
-toggle goes off). **Done** — `theme-gtk` / `theme-qt` keys in `oxide.py`, the
-system writer follows them, settings and panel re-sync on every accent change.
-New keys follow the validated-key recipe: `settings.rs`
-reader/validator/saver → generic DBus change arm → live `apply_change` → page
-rows. File-only keys (the `panel-position` anti-pattern) are banned for
-anything that should apply live.
+everything visual: accent, wallpaper + mode (exist), panel position, and a live
+toggle for *matching other Qt apps* (the `oxide-theme-qt` system writer, which
+also removes our generated file when the toggle goes off). **Done** —
+`theme-qt` in `oxide.py`, the system writer follows it, settings and panel
+re-sync on every accent change. GTK theming was dropped: GTK apps are not
+reliably themable through gtk.css, so Qt is the only themed toolkit and any
+previously generated GTK CSS is cleaned up. New keys follow the validated-key
+recipe: `settings.rs` reader/validator/saver → generic DBus change arm → live
+`apply_change` → page rows. File-only keys (the `panel-position` anti-pattern)
+are banned for anything that should apply live.
 
 ---
 
@@ -147,14 +148,15 @@ signals fanned out to running apps. The look-and-feel KCM just writes config
 and pokes those signals. Verified against the trees — the full mechanism and
 the translation table are in `docs/research/qt-theming-kde.md`.
 
-Oxide's equivalents:
-- **Have:** `OxideStyle` for our apps, `oxide.qss` + `gtk-3/4.css` writers for
-  everyone else, accent propagation through the compositor DBus + panel IPC.
+Oxide's equivalents (Qt only — GTK theming was dropped as unreliable across
+GTK apps):
+- **Have:** `OxideStyle` for our apps, the `oxide.qss` writer for other Qt
+  apps, accent propagation through the compositor DBus + panel IPC.
 - **Need:** a compiled `oxide-platformtheme` plugin (needs `qt6-base-devel`;
   apply palette/style/fonts/icon-theme from `settings.conf`, emit/receive the
   live-change signal), and a decision on whether `OxideStyle` becomes a
-  compiled `QStyle` too. Until then, `-stylesheet oxide.qss` and the GTK css
-  are the honest fallback.
+  compiled `QStyle` too. Until then, `-stylesheet oxide.qss` is the honest
+  fallback.
 - **Keep:** the Appearance section (0.4) is the single writer, so config never
   forks between KCM-equivalents.
 

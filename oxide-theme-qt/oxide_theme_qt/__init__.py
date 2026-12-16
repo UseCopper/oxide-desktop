@@ -2,7 +2,7 @@
 
 from .stylesheet import assets, palette, stylesheet
 from .style import OxideStyle, apply
-from .system import gtk_stylesheet, write_theme
+from .system import write_theme
 from .tokens import (
     DEFAULT_ACCENT,
     DEFAULT_BG,
@@ -41,7 +41,6 @@ __all__ = [
     "button",
     "chip",
     "empty_state",
-    "gtk_stylesheet",
     "palette",
     "parse_hex",
     "repolish",

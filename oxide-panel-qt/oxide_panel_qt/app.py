@@ -734,7 +734,7 @@ class PanelApplication(QApplication):
 
 
 def _sync_system_theme(accent: theme.Accent) -> None:
-    """Keep the Qt `-stylesheet` file and GTK's gtk.css in step with the session.
+    """Keep the Qt `-stylesheet` file in step with the session.
 
     Best effort: the panel must still start if the theme package is missing.
     """
@@ -751,13 +751,12 @@ def _sync_system_theme(accent: theme.Accent) -> None:
     try:
         from oxide_settings import oxide as _oxide
 
-        match_gtk, match_qt = _oxide.system_theme_targets()
+        match_qt = _oxide.match_other_qt_apps()
     except Exception:  # noqa: BLE001 - defaults if the settings model is absent
-        match_gtk, match_qt = True, True
+        match_qt = True
     try:
         write_theme(
             f"#{accent.red:02x}{accent.green:02x}{accent.blue:02x}",
-            gtk=match_gtk,
             qt=match_qt,
         )
     except Exception:  # noqa: BLE001 - a read-only config is not fatal

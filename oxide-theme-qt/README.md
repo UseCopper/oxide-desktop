@@ -25,11 +25,12 @@ resolved `Tokens`. `style.set_accent("#3f8cff")` changes the accent live.
 apps that install them by hand, and `Tokens.dark(accent)` gives the tokens for
 custom-painted widgets.
 
-For the rest of the desktop, `--install` writes the theme files other toolkits
-read, from the same tokens: `~/.config/oxide-desktop/oxide.qss` (for other Qt
-apps via `-stylesheet`), and `~/.config/gtk-3.0/gtk.css` plus
-`gtk-4.0/gtk.css` (the GTK equivalent). Oxide Settings and the panel call the
-same writer whenever the accent changes, so it follows the session's accent.
+For the rest of the desktop, `--install` writes the theme file other Qt apps
+read, from the same tokens: `~/.config/oxide-desktop/oxide.qss` (for Qt apps
+via `-stylesheet`). Oxide Settings and the panel call the same writer whenever
+the accent changes, so it follows the session's accent. GTK theming was
+removed intentionally — GTK apps are not reliably stylable through gtk.css —
+so any old generated GTK CSS is removed rather than written.
 
 ```sh
 oxide-theme-qt --install --accent "#e66100"

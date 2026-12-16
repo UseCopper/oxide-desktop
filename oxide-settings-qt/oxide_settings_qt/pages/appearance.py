@@ -209,7 +209,6 @@ class AppearancePage(Page):
                 "wallpaper",
                 "panel",
                 "theme",
-                "gtk",
                 "qt",
             ),
         )
@@ -243,13 +242,6 @@ class AppearancePage(Page):
         self.add(panel_group)
 
         theme_group = widgets.Group("")
-        self.gtk_row = widgets.SwitchRow(
-            "Match GTK Apps",
-            "Write the GTK theme so GTK applications follow the desktop.",
-            "appearance",
-        )
-        self.gtk_row.connect_toggled(self._gtk_toggled)
-        theme_group.add(self.gtk_row)
         self.qt_row = widgets.SwitchRow(
             "Match Other Qt Apps",
             "Write the theme for Qt applications that load it.",
@@ -257,9 +249,7 @@ class AppearancePage(Page):
         )
         self.qt_row.connect_toggled(self._qt_toggled)
         theme_group.add(self.qt_row)
-        match_gtk, match_qt = oxide.system_theme_targets()
-        self.gtk_row.set_active(match_gtk)
-        self.qt_row.set_active(match_qt)
+        self.qt_row.set_active(oxide.match_other_qt_apps())
         self.add(theme_group)
 
         wallpaper = QFrame()
@@ -333,9 +323,7 @@ class AppearancePage(Page):
         self._mode = current.mode
         self._panel_position = self._read_panel_position()
         self.panel_row.set_current_data(self._panel_position)
-        match_gtk, match_qt = oxide.system_theme_targets()
-        self.gtk_row.set_active(match_gtk)
-        self.qt_row.set_active(match_qt)
+        self.qt_row.set_active(oxide.match_other_qt_apps())
         self.status_notice.setVisible(not current.live)
         self.preview.set_mode(current.mode)
         self._load_preview(current.wallpaper)
@@ -374,9 +362,9 @@ class AppearancePage(Page):
 
         run_async(lambda: self._preview_image(path), loaded, failed)
 
-    def _apply_theme_targets(self, match_gtk: bool, match_qt: bool) -> None:
-        """Save the two switches and rewrite (or remove) the files right away."""
-        oxide.set_system_theme_targets(match_gtk, match_qt)
+    def _apply_theme_targets(self, match_qt: bool) -> None:
+        """Save the switch and rewrite (or remove) the Qt theme file right away."""
+        oxide.set_match_other_qt_apps(match_qt)
         accent = (
             self._current.accent
             if self._current is not None
@@ -387,13 +375,8 @@ class AppearancePage(Page):
         if apply_accent is not None:
             apply_accent(accent)
 
-    def _gtk_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
-        _match_gtk, match_qt = oxide.system_theme_targets()
-        self._apply_theme_targets(enabled, match_qt)
-
     def _qt_toggled(self, _row: widgets.SwitchRow, enabled: bool) -> None:
-        match_gtk, _match_qt = oxide.system_theme_targets()
-        self._apply_theme_targets(match_gtk, enabled)
+        self._apply_theme_targets(enabled)
 
     def _set_accent(self, accent: str) -> None:
         color = QColor(accent)

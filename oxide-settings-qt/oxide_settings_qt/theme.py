@@ -15,7 +15,7 @@ DEFAULT_ACCENT = "#d8d8d8"
 
 
 def _sync_system_theme(accent: str) -> None:
-    """Write the theme files other toolkits read (Qt `-stylesheet` and GTK).
+    """Write the Qt theme file other Qt apps read (`-stylesheet`).
 
     Best effort: the settings app is still usable if the theme package is not
     in the checkout or the config directory is not writable.
@@ -33,11 +33,11 @@ def _sync_system_theme(accent: str) -> None:
     try:
         from oxide_settings import oxide
 
-        match_gtk, match_qt = oxide.system_theme_targets()
+        match_qt = oxide.match_other_qt_apps()
     except Exception:  # noqa: BLE001 - defaults if the settings model is absent
-        match_gtk, match_qt = True, True
+        match_qt = True
     try:
-        write_theme(accent, gtk=match_gtk, qt=match_qt)
+        write_theme(accent, qt=match_qt)
     except Exception:  # noqa: BLE001 - a read-only config is not fatal
         pass
 _ARROW = str(Path(__file__).with_name("material-icons") / "expand_more-symbolic.svg")

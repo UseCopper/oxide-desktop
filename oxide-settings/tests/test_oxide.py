@@ -19,14 +19,15 @@ class SettingsFileTests(unittest.TestCase):
             os.environ["XDG_CONFIG_HOME"] = self.previous
         self.directory.cleanup()
 
-    def test_system_theme_targets_default_on_and_round_trip(self):
-        self.assertEqual(oxide.system_theme_targets(), (True, True))
-        oxide.set_system_theme_targets(False, True)
-        self.assertEqual(oxide.system_theme_targets(), (False, True))
-        oxide.set_system_theme_targets(True, False)
-        self.assertEqual(oxide.system_theme_targets(), (True, False))
-        oxide.set_system_theme_targets(True, True)
-        self.assertEqual(oxide.system_theme_targets(), (True, True))
+    def test_other_qt_theme_switch_defaults_on_and_round_trips(self):
+        self.assertTrue(oxide.match_other_qt_apps())
+        oxide.set_match_other_qt_apps(False)
+        self.assertFalse(oxide.match_other_qt_apps())
+        # A legacy GTK key from an older version is ignored.
+        oxide.write_setting("theme-gtk", "false")
+        self.assertFalse(oxide.match_other_qt_apps())
+        oxide.set_match_other_qt_apps(True)
+        self.assertTrue(oxide.match_other_qt_apps())
 
     def test_clock_format_defaults_to_twelve_hour_without_seconds(self):
         self.assertEqual(oxide.clock_format(), (False, False))

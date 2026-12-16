@@ -203,51 +203,43 @@ class StylesheetTest(unittest.TestCase):
             app.setPalette(previous_palette)
             app.setStyleSheet(previous_stylesheet)
 
-    def test_the_system_theme_files_follow_the_accent(self) -> None:
+    def test_the_system_theme_file_follows_the_accent(self) -> None:
         import tempfile
 
         from oxide_theme_qt import write_theme
 
         with tempfile.TemporaryDirectory() as directory:
             written = write_theme("#e66100", config_home=directory)
-            self.assertEqual(len(written), 3)
+            self.assertEqual(len(written), 1)
             qss = (Path(directory) / "oxide-desktop" / "oxide.qss").read_text()
             self.assertIn("#e66100", qss)
-            for version in ("3.0", "4.0"):
-                gtk = (Path(directory) / f"gtk-{version}" / "gtk.css").read_text()
-                self.assertIn("@define-color theme_bg_color #1c1c1c;", gtk)
-                self.assertIn("@define-color accent_color #e66100;", gtk)
-                self.assertIn("border-radius: 0;", gtk)
-                # GTK's rgba() alpha is 0..1, not Qt's 0..255. An integer
-                # alpha in GTK CSS clamps to opaque, which turns every hairline
-                # and translucent fill solid white.
-                self.assertNotIn("rgba(255, 255, 255, 36)", gtk)
-                self.assertIn("rgba(255, 255, 255, 0.1412)", gtk)
-                self.assertIn("headerbar button", gtk)
-                self.assertIn("border-color: transparent;", gtk)
-            gtk3 = (Path(directory) / "gtk-3.0" / "gtk.css").read_text()
-            gtk4 = (Path(directory) / "gtk-4.0" / "gtk.css").read_text()
-            self.assertNotIn("windowcontrols > button", gtk3)
-            self.assertIn("popover > contents", gtk4)
-            self.assertIn("windowcontrols > button", gtk4)
+            self.assertFalse((Path(directory) / "gtk-3.0" / "gtk.css").exists())
+            self.assertFalse((Path(directory) / "gtk-4.0" / "gtk.css").exists())
 
-    def test_gtk_named_colors_cover_libadwaita_widgets(self) -> None:
-        from oxide_theme_qt import gtk_stylesheet
+    def test_legacy_gtk_files_are_removed_only_when_ours(self) -> None:
+        import tempfile
 
-        css = gtk_stylesheet("#e66100")
-        for name in (
-            "window_bg_color",
-            "view_bg_color",
-            "headerbar_bg_color",
-            "sidebar_bg_color",
-            "popover_bg_color",
-            "card_bg_color",
-            "dialog_bg_color",
-            "destructive_bg_color",
-        ):
-            self.assertIn(f"@define-color {name} ", css)
+        from oxide_theme_qt.system import GENERATED_MARKER, write_theme
 
-    def test_the_switches_skip_and_remove_our_files_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ours3 = root / "gtk-3.0" / "gtk.css"
+            ours4 = root / "gtk-4.0" / "gtk.css"
+            theirs = root / "gtk-3.0" / "custom.css"
+            for path in (ours3, ours4):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"/* {GENERATED_MARKER} */\nbody {{}}", encoding="utf-8")
+            # A hand-edited gtk.css without the marker is left alone.
+            write_theme("#e66100", config_home=root)
+            self.assertFalse(ours3.exists())
+            self.assertFalse(ours4.exists())
+            ours4.parent.mkdir(parents=True, exist_ok=True)
+            ours4.write_text("/* my own gtk theme */", encoding="utf-8")
+            write_theme("#e66100", config_home=root)
+            self.assertTrue(ours4.exists())
+            self.assertFalse(theirs.exists())
+
+    def test_the_qt_switch_skips_and_removes_our_file_only(self) -> None:
         import tempfile
 
         from oxide_theme_qt.system import GENERATED_MARKER, write_theme
@@ -255,26 +247,18 @@ class StylesheetTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             write_theme("#e66100", config_home=root)
-            self.assertTrue((root / "oxide-desktop" / "oxide.qss").is_file())
-            self.assertTrue((root / "gtk-3.0" / "gtk.css").is_file())
-            self.assertTrue((root / "gtk-4.0" / "gtk.css").is_file())
+            qss = root / "oxide-desktop" / "oxide.qss"
+            self.assertTrue(qss.is_file())
 
-            # GTK off: those files are removed, the Qt one stays.
-            write_theme("#e66100", gtk=False, config_home=root)
-            self.assertFalse((root / "gtk-3.0" / "gtk.css").exists())
-            self.assertFalse((root / "gtk-4.0" / "gtk.css").exists())
-            self.assertTrue((root / "oxide-desktop" / "oxide.qss").is_file())
+            # Qt off: our file goes, a hand-edited one is spared.
+            qss.write_text("/* my own */", encoding="utf-8")
+            write_theme("#e66100", qt=False, config_home=root)
+            self.assertTrue(qss.exists(), "not ours, not removed")
+            qss.write_text(f"/* {GENERATED_MARKER} */", encoding="utf-8")
+            write_theme("#e66100", qt=False, config_home=root)
+            self.assertFalse(qss.exists())
 
-            # Qt off: the Qt file goes too, and a hand-edited file is spared.
-            edited = root / "oxide-desktop" / "oxide.qss"
-            edited.write_text("/* my own */", encoding="utf-8")
-            write_theme("#e66100", gtk=False, qt=False, config_home=root)
-            self.assertTrue(edited.exists(), "not ours, not removed")
-            edited.write_text(f"/* {GENERATED_MARKER} */", encoding="utf-8")
-            write_theme("#e66100", gtk=False, qt=False, config_home=root)
-            self.assertFalse(edited.exists())
-
-    def test_install_from_the_command_line_writes_the_system_files(self) -> None:
+    def test_install_from_the_command_line_writes_only_the_qt_file(self) -> None:
         import tempfile
         from unittest import mock
 
@@ -287,7 +271,7 @@ class StylesheetTest(unittest.TestCase):
             self.assertTrue(
                 (Path(directory) / "oxide-desktop" / "oxide.qss").is_file()
             )
-            self.assertTrue((Path(directory) / "gtk-4.0" / "gtk.css").is_file())
+            self.assertFalse((Path(directory) / "gtk-4.0" / "gtk.css").exists())
 
     def test_the_stylesheet_can_be_exported_for_any_qt_app(self) -> None:
         import tempfile

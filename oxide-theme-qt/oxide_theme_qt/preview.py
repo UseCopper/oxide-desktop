@@ -267,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if install:
         # Write the files other toolkits read: oxide.qss for Qt apps started
-        # with -stylesheet, and gtk-3.0/gtk-4.0 gtk.css for GTK apps.
+        # with -stylesheet; GTK theming is not part of Oxide.
         for path in write_theme(accent):
             print(f"wrote {path}")
         if qss_out is None:
