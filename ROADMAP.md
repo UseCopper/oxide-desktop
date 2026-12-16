@@ -37,10 +37,11 @@ obvious, it ships later — not half-hidden.
 | Compositor (`src/`) | Wayland via smithay; SSD chrome, wallpaper, dim/blackout/lock curtain, panel IPC, tray watcher, PAM-backed lock protocol |
 | Shell (`oxide-panel-qt/`) | Bar, squares, quick settings, calendar, launcher, switcher, session dialog, tray — PySide6 |
 | Lock (`oxide-lock-qt/`) | Full-desktop plate, PAM via ctypes, wallpaper-accurate blurred backdrop, compositor-owned black curtain |
+| Greeter (`oxide-greeter/`) | Standalone greetd client: lock plate, generic auth loop, session env handoff, logind power confirmation, system look config |
 | Settings (`oxide-settings-qt/`, `oxide-settings/`) | Page-per-topic Qt app + Python backends (DBus/sysfs/pactl/nm) + CLI |
 | Theme (`oxide-theme-qt/`) | MeJ UI Style: tokens, QSS, palette, `OxideStyle` (QProxyStyle), system writer (`oxide.qss` + `gtk-3/4.css`), preview, live accent |
 | Core (`oxide-panel-core/`) | PyO3 framing seam (Rust-owned wire format) |
-| Missing | Display manager/greeter, session supervisor story, theming for *other* Qt apps without `-stylesheet`, OS assembly (image/installer/OOBE) |
+| Missing | Compositor greeter mode, session supervisor story, theming for *other* Qt apps without `-stylesheet`, OS assembly (image/installer/OOBE) |
 
 Three deep-dive reports on the shell (first-open lag, live state, hardware
 availability) and two on KDE's theming architecture and display managers are
@@ -116,10 +117,16 @@ greeter is a client. This is the COSMIC/Otto shape.
 - **Stopgap (config only):** greetd + cage + gtkgreet, `initial_session`
   autologin straight into Oxide. Boot → desktop; idle → the existing lock
   screen; the greeter only appears after logout.
-- **Target:** `oxide-greeter` — the lock screen's widgets + `oxide-theme-qt`,
-  speaking greetd's JSON IPC, hosted by the compositor in a new greeter mode.
-  Reuse the lock's *UI*, not its PAM: greetd owns authentication, and the
-  greeter's auth loop handles every prompt type, not just a password.
+- **Standalone greeter shipped:** `oxide-greeter/` — the lock plate +
+  `oxide-theme-qt`, speaking greetd's JSON IPC (`create_session` → generic
+  `secret`/`visible`/`info`/`error` loop → `start_session` with the Wayland
+  env → exit), with cancel-and-retry after failure, logind Restart/Shut Down
+  confirmation, and `/etc/oxide/greeter.conf` for the system look. Runs under
+  `cage -s` (`session/greetd-config-oxide.toml`).
+- **Target:** host `oxide-greeter` in the compositor's greeter mode (own VT,
+  system-only `/etc/oxide/greeter.conf`, spawn exactly one client, exit when it
+  exits, idle blanking). Reuse the lock's *UI*, not its PAM: greetd owns
+  authentication.
 - **Deferred:** a full `oxide-dm` — only if true multi-seat ever matters.
 
 Requirements checklist for whichever lands: runs before any session (own

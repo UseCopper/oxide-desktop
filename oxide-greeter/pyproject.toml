@@ -1,0 +1,10 @@
+[project]
+name = "oxide-greeter"
+version = "0.1.0"
+description = "The Oxide login greeter, in Qt (PySide6), speaking greetd's JSON IPC"
+requires-python = ">=3.12"
+dependencies = ["PySide6"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"

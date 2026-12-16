@@ -43,6 +43,11 @@ covers appearance, Wi-Fi, Ethernet, Bluetooth, local accounts, graphics drivers
 and system information. See [`oxide-settings-qt/README.md`](oxide-settings-qt/README.md)
 for how to run it.
 
+**The greeter.** A PySide6 login screen in [`oxide-greeter/`](oxide-greeter/README.md)
+over greetd's JSON IPC, with the lock screen's plate, a generic PAM prompt loop,
+session handoff and logind power buttons; it runs under cage until the
+compositor's own greeter mode lands.
+
 ## Building
 
 Rust 1.85 or newer (the workspace is edition 2024), a C toolchain, `pkg-config`, GLib,

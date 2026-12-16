@@ -1,0 +1,22 @@
+# /etc/greetd/config.toml using oxide-greeter under cage.
+#
+# This is the standalone greeter before the compositor gains its greeter mode:
+# greetd starts cage as the greeter session, cage runs oxide-greeter fullscreen.
+# Boot still autologins once per boot; logging out lands here. For a multi-user
+# machine, remove [initial_session].
+#
+# Replace <PATH> with the checkout (or installed prefix) that holds the
+# oxide-greeter launcher, and <USER> with the account the installer created.
+# The greeter runs as the unprivileged greetd user: the checkout, its Python
+# environment and /etc/oxide/greeter.conf must be readable by that account.
+
+[terminal]
+vt = 7
+
+[default_session]
+command = "cage -s -- <PATH>/oxide-greeter/oxide-greeter"
+user = "greetd"
+
+[initial_session]
+command = "/usr/bin/oxide-session"
+user = "<USER>"

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Start the Qt greeter that belongs to this checkout.
+#
+# greetd runs this with GREETD_SOCK set. Resolving the virtualenv from this
+# script's own location means a symlink on PATH still finds the checkout it
+# points into.
+set -eu
+HERE=$(dirname "$(readlink -f "$0")")
+ROOT=$(dirname "$HERE")
+REPO=$(dirname "$ROOT")
+PYTHONPATH="$HERE:$REPO/oxide-lock-qt:$REPO/oxide-settings:$REPO/oxide-theme-qt${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+QT_LOGGING_RULES="${QT_LOGGING_RULES:-qt.svg*=false;qt.qpa.services*=false}"
+export QT_LOGGING_RULES
+exec "$ROOT/.venv/bin/python" -m oxide_greeter "$@"
