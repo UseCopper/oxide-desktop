@@ -84,6 +84,9 @@ VIEWPORT_NO_SOUND = VIEWPORT_NO_BACKLIGHT - SLIDER_ROW_HEIGHT - PAGE_SPACING
 # While the menu is up, the truth keeps arriving at this cadence. Heavy reads
 # stay off the GUI thread; the serial guard makes late answers harmless.
 OPEN_POLL_MS = 3000
+# While the menu is closed, refresh the cache in the background so its first
+# frame on opening is current instead of the last time it was open.
+HIDDEN_REFRESH_MS = 4000
 # A tile is a button plus a fixed-width arrow strip. The strip never changes
 # width when the tile turns on: only its colour does, so the grid stays put.
 TILE_ARROW_WIDTH = 22
@@ -432,6 +435,10 @@ class QuickSettings(ShieldedSurface):
         self._poll = QTimer(self)
         self._poll.setInterval(OPEN_POLL_MS)
         self._poll.timeout.connect(self._poll_state)
+        self._hidden_refresh = QTimer(self)
+        self._hidden_refresh.setInterval(HIDDEN_REFRESH_MS)
+        self._hidden_refresh.timeout.connect(self.warm_cache)
+        self._hidden_refresh.start()
         # Last known default devices, refreshed with every snapshot. Slider
         # drags write through these names without paying for a snapshot.
         self._live_target: dict[str, str | None] = {}
@@ -544,6 +551,16 @@ class QuickSettings(ShieldedSurface):
         self.volume.valueChanged.connect(self._set_volume)
         self.volume_row = self._slider_strip(page, "volume.svg", self.volume, "sound")
         layout.addWidget(self.volume_row)
+
+        self.mic = self._slider()
+        self.mic.valueChanged.connect(self._set_input)
+        self.mic_row = self._slider_strip(
+            page, "microphone.svg", self.mic, "sound"
+        )
+        # Until a sound read says there is an input device, there is no
+        # microphone row to advertise.
+        self.mic_row.setVisible(False)
+        layout.addWidget(self.mic_row)
 
         self.backlight = self._slider()
         self.backlight.valueChanged.connect(self._set_backlight)
@@ -684,8 +701,6 @@ class QuickSettings(ShieldedSurface):
             "night": (self._toggle_night, None, True),
             "airplane": (self._toggle_airplane, None, True),
             "dnd": (self._toggle_dnd, None, True),
-            "output": (self._cycle_output, None, False),
-            "mic": (self._toggle_mic, "sound", True),
             "touchpad": (self._toggle_touchpad, None, True),
             "wwan": (self._toggle_wwan, None, True),
             "stay-awake": (self._toggle_stay_awake, None, True),
@@ -761,7 +776,9 @@ class QuickSettings(ShieldedSurface):
             backlight = _safe(_display.brightness) is not None
             sound = True
             rows = self._visible_main_rows()
-        self._fit_viewport(backlight, sound, rows=rows)
+        self._fit_viewport(
+            backlight, sound, rows=rows, mic=self._mic_present(state)
+        )
         if self.is_open():
             self.panel.update_mask()
 
@@ -1057,7 +1074,12 @@ class QuickSettings(ShieldedSurface):
             else _safe(_display.brightness) is not None
         )
         has_sound = state.get("sound_available", True) if state is not None else True
-        self._fit_viewport(has_backlight, has_sound, rows=self._rows_for_state(state))
+        self._fit_viewport(
+            has_backlight,
+            has_sound,
+            rows=self._rows_for_state(state),
+            mic=self._mic_present(state),
+        )
         # Activate the layout tree so the viewport rect is real; without this
         # the pages below are sized from its pre-layout width on first open.
         self.plate.adjustSize()
@@ -1086,7 +1108,12 @@ class QuickSettings(ShieldedSurface):
             else _safe(_display.brightness) is not None
         )
         has_sound = state.get("sound_available", True) if state is not None else True
-        self._fit_viewport(has_backlight, has_sound, rows=self._rows_for_state(state))
+        self._fit_viewport(
+            has_backlight,
+            has_sound,
+            rows=self._rows_for_state(state),
+            mic=self._mic_present(state),
+        )
         self.plate.adjustSize()
         for page in self.pages.values():
             page.setGeometry(0, 0, self.viewport.width(), self.viewport.height())
@@ -1187,8 +1214,14 @@ class QuickSettings(ShieldedSurface):
             return GRID_ROWS
         return sum(1 for row, _keys in self._tile_rows if not row.isHidden())
 
-    def _presence_for_state(self, state: dict) -> dict[str, bool]:
+    @staticmethod
+    def _mic_present(state: dict | None) -> bool:
+        if not state:
+            return False
         snapshot = state.get("snapshot")
+        return bool(snapshot is not None and getattr(snapshot, "inputs", None))
+
+    def _presence_for_state(self, state: dict) -> dict[str, bool]:
         return {
             "wifi": bool(state.get("wifi_available", True)),
             "bluetooth": bool(state.get("bt_available", True)),
@@ -1196,12 +1229,6 @@ class QuickSettings(ShieldedSurface):
             "night": True,
             "airplane": state.get("airplane") is not None,
             "dnd": True,
-            "output": bool(
-                snapshot is not None and getattr(snapshot, "outputs", None)
-            ),
-            "mic": bool(
-                snapshot is not None and getattr(snapshot, "inputs", None)
-            ),
             "touchpad": bool(state.get("touchpad_available", False)),
             "wwan": bool(state.get("wwan_available", False)),
             "stay-awake": True,
@@ -1219,12 +1246,16 @@ class QuickSettings(ShieldedSurface):
         )
 
     def _fit_viewport(
-        self, backlight: bool, sound: bool = True, rows: int | None = None
+        self,
+        backlight: bool,
+        sound: bool = True,
+        rows: int | None = None,
+        mic: bool = False,
     ) -> None:
         """Snap the plate to the main size: full width, height to fit."""
         if rows is None:
             rows = self._visible_main_rows()
-        height = self._main_height(backlight, sound, rows)
+        height = self._main_height(backlight, sound, rows, mic)
         if (
             self.plate.width() == WIDTH
             and self.viewport.height() == height
@@ -1236,7 +1267,10 @@ class QuickSettings(ShieldedSurface):
 
     @staticmethod
     def _main_height(
-        backlight: bool, sound: bool = True, rows: int | None = None
+        backlight: bool,
+        sound: bool = True,
+        rows: int | None = None,
+        mic: bool = False,
     ) -> int:
         """The main page's height for whichever slider rows and tile rows exist."""
         if rows is None:
@@ -1244,6 +1278,8 @@ class QuickSettings(ShieldedSurface):
         rows = max(0, int(rows))
         height = STATUS_HEIGHT
         if sound:
+            height += PAGE_SPACING + SLIDER_ROW_HEIGHT
+        if mic:
             height += PAGE_SPACING + SLIDER_ROW_HEIGHT
         if backlight:
             height += PAGE_SPACING + SLIDER_ROW_HEIGHT
@@ -1278,7 +1314,9 @@ class QuickSettings(ShieldedSurface):
             has_sound = True
             main_rows = self._visible_main_rows()
         rows = main_rows if name == "main" else max(GRID_ROWS, main_rows)
-        height = self._main_height(has_backlight, has_sound, rows)
+        height = self._main_height(
+            has_backlight, has_sound, rows, self._mic_present(state)
+        )
         return WIDTH, height
 
     def _anchor(self, plate_w: int, view_h: int) -> None:
@@ -1320,6 +1358,7 @@ class QuickSettings(ShieldedSurface):
         for row_widget, keys in self._tile_rows:
             row_widget.setVisible(any(presence.get(key, True) for key in keys))
         self.volume_row.setVisible(sound)
+        self.mic_row.setVisible(self._mic_present(state))
         self._page_availability = {
             "wifi": wifi,
             "bluetooth": bluetooth,
@@ -1352,6 +1391,11 @@ class QuickSettings(ShieldedSurface):
         # Hardware presence can change while the menu is open; let the main
         # page shrink or grow to match it.
         self._refresh_page(self._current, snap_sizes=self._current == "main")
+
+    def warm_cache(self) -> None:
+        """Refresh the closed menu's cache; harmless while it is open."""
+        if not self.isVisible() and not getattr(self, "_closing", False):
+            self._prefetch_state()
 
     def _prefetch_state(self) -> None:
         """Read the truth into the cache while the plate is closed.
@@ -1556,24 +1600,6 @@ class QuickSettings(ShieldedSurface):
             status_bar = getattr(self.panel, "bar", None)
             if status_bar is not None and hasattr(status_bar, "set_volume_icon"):
                 status_bar.set_volume_icon(icon_name)
-            output_tile = self._tiles.get("output")
-            if output_tile is not None and snapshot is not None:
-                output_device = next(
-                    (
-                        device
-                        for device in snapshot.outputs
-                        if device.name == output
-                    ),
-                    None,
-                )
-                if output_device is not None:
-                    detail = output_device.description or output_device.name
-                else:
-                    detail = "No output"
-                output_tile.set_subtitle(detail)
-                output_tile.setToolTip("Switch audio output")
-            # The microphone is the input side; its mute state is independent
-            # of the output slider.
             input_name = snapshot.default_input if snapshot is not None else None
             input_device = next(
                 (
@@ -1583,23 +1609,14 @@ class QuickSettings(ShieldedSurface):
                 ),
                 None,
             ) if snapshot is not None else None
-            input_muted = bool(input_device.muted) if input_device is not None else False
             input_percent = int(input_device.volume) if input_device is not None else 0
-            self._set_tile("mic", input_muted, "Microphone")
-            mic_tile = self._tiles.get("mic")
-            if mic_tile is not None and snapshot is not None:
-                mic_tile.set_subtitle(
-                    "Muted" if input_muted else f"Input {input_percent}%"
-                )
-                mic_tile.setToolTip(
-                    "Unmute microphone" if input_muted else "Mute microphone"
-                )
             # A cached snapshot predates the user's last volume change. Never
             # paint it over the sliders or the chosen device: only a fresh read
             # is allowed to move them. This is what made full volume jump back
             # to 99% every time the menu opened.
             if not cached:
                 self._live_target["volume"] = output
+                self._live_target["input"] = input_name
                 if not self.volume.isSliderDown():
                     self.volume.blockSignals(True)
                     self.volume.setValue(percent)
@@ -1608,6 +1625,12 @@ class QuickSettings(ShieldedSurface):
                     self._output.blockSignals(True)
                     self._output.setValue(percent)
                     self._output.blockSignals(False)
+                if snapshot is not None:
+                    for slider in (self.mic, self._input):
+                        if not slider.isSliderDown():
+                            slider.blockSignals(True)
+                            slider.setValue(input_percent)
+                            slider.blockSignals(False)
                 if name == "sound" and snapshot is not None:
                     self._fill_combo(
                         self._output_combo, snapshot.outputs, snapshot.default_output
@@ -1615,21 +1638,6 @@ class QuickSettings(ShieldedSurface):
                     self._fill_combo(
                         self._input_combo, snapshot.inputs, snapshot.default_input
                     )
-                    input_name = snapshot.default_input
-                    self._live_target["input"] = input_name
-                    if not self._input.isSliderDown():
-                        self._input.blockSignals(True)
-                        self._input.setValue(
-                            next(
-                                (
-                                    device.volume
-                                    for device in snapshot.inputs
-                                    if device.name == input_name
-                                ),
-                                0,
-                            )
-                        )
-                        self._input.blockSignals(False)
 
         self._apply_availability(state)
 
@@ -1647,6 +1655,7 @@ class QuickSettings(ShieldedSurface):
                 level is not None,
                 state.get("sound_available", True),
                 rows=self._rows_for_state(state),
+                mic=self._mic_present(state),
             )
 
         if name == "main":
@@ -1678,12 +1687,12 @@ class QuickSettings(ShieldedSurface):
                     "Tap to click on" if tap_on else "Tap to click off"
                 )
             wwan_on = bool(state.get("wwan_enabled", False))
-            self._set_tile("wwan", wwan_on, "Mobile Network")
+            self._set_tile("wwan", wwan_on, "Cellular Data")
             wwan_tile = self._tiles.get("wwan")
             if wwan_tile is not None:
                 wwan_tile.set_subtitle("On" if wwan_on else "Off")
                 wwan_tile.setToolTip(
-                    "Mobile data on" if wwan_on else "Mobile data off"
+                    "Cellular data on" if wwan_on else "Cellular data off"
                 )
             awake_on = bool(state.get("stay_awake", quick_settings.stay_awake()))
             self._set_tile("stay-awake", awake_on, "Stay Awake")
@@ -1837,37 +1846,6 @@ class QuickSettings(ShieldedSurface):
 
         self._backend_then_refresh("airplane", work)
 
-    def _cycle_output(self) -> None:
-        def work() -> None:
-            from oxide_settings import sound
-
-            snapshot = _safe(sound.snapshot)
-            if snapshot is None or not snapshot.outputs:
-                return
-            names = [device.name for device in snapshot.outputs]
-            if not names:
-                return
-            try:
-                index = names.index(snapshot.default_output)
-            except ValueError:
-                index = -1
-            next_name = names[(index + 1) % len(names)]
-            _safe(lambda: sound.set_default(sound.OUTPUT, next_name))
-
-        self._backend_then_refresh("output-cycle", work)
-
-    def _toggle_mic(self, checked: bool | None = None) -> None:
-        from oxide_settings import sound
-
-        tile = self._tiles.get("mic")
-        if checked is None:
-            checked = tile.body.isChecked() if tile is not None else True
-        self._set_tile("mic", bool(checked), "Microphone")
-        self._backend_then_refresh(
-            "mic-toggle",
-            lambda: _safe(lambda: sound.set_input_muted(bool(checked))),
-        )
-
     def _toggle_dnd(self, checked: bool | None = None) -> None:
         tile = self._tiles.get("dnd")
         if checked is None:
@@ -1913,10 +1891,10 @@ class QuickSettings(ShieldedSurface):
         if checked is None:
             checked = tile.body.isChecked() if tile is not None else True
         enabled = bool(checked)
-        self._set_tile("wwan", enabled, "Mobile Network")
+        self._set_tile("wwan", enabled, "Cellular Data")
         if tile is not None:
             tile.set_subtitle("On" if enabled else "Off")
-            tile.setToolTip("Mobile data on" if enabled else "Mobile data off")
+            tile.setToolTip("Cellular data on" if enabled else "Cellular data off")
         self._backend_then_refresh(
             "wwan-toggle",
             lambda: _safe(lambda: network.set_wwan_enabled(enabled)),
@@ -2052,8 +2030,13 @@ class QuickSettings(ShieldedSurface):
     def _set_input(self) -> None:
         source = self.sender()
         value = (
-            source.value() if isinstance(source, QSlider) else self._input.value()
+            source.value() if isinstance(source, QSlider) else self.mic.value()
         )
+        for slider in (self.mic, self._input):
+            if slider.value() != value:
+                slider.blockSignals(True)
+                slider.setValue(value)
+                slider.blockSignals(False)
         from oxide_settings import sound
 
         name = self._live_target.get("input")
@@ -2138,6 +2121,7 @@ class QuickSettings(ShieldedSurface):
         No prefetch here: nothing will open again after the session ends.
         """
         self._poll.stop()
+        self._hidden_refresh.stop()
         self.close_surface()
 
     def session_stayed(self) -> None:

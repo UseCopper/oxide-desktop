@@ -77,20 +77,6 @@ TILES: tuple[Tile, ...] = (
         "notifications",
     ),
     Tile(
-        "output",
-        "Audio Output",
-        "Switch the default speakers or headphones.",
-        "volume-2.svg",
-        "headphones",
-    ),
-    Tile(
-        "mic",
-        "Microphone",
-        "Mute or unmute the default microphone.",
-        "microphone.svg",
-        "microphone",
-    ),
-    Tile(
         "touchpad",
         "Touchpad",
         "Turn tap-to-click on or off for the touchpad.",
@@ -99,7 +85,7 @@ TILES: tuple[Tile, ...] = (
     ),
     Tile(
         "wwan",
-        "Mobile Network",
+        "Cellular Data",
         "Turn mobile data on or off.",
         "signal.svg",
         "signal",
@@ -123,6 +109,8 @@ REMOVED_TILES: tuple[str, ...] = (
     "settings",
     "logout",
     "shutdown",
+    "output",
+    "mic",
 )
 
 

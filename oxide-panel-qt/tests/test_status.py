@@ -183,7 +183,13 @@ class MonitorTests(unittest.TestCase):
 
     def test_the_monitor_reads_and_applies_before_any_menu_opens(self) -> None:
         bar = FakeBar()
-        panel = SimpleNamespace(bar=bar)
+        class Warm:
+            def __init__(self):
+                self.calls = 0
+            def warm_cache(self):
+                self.calls += 1
+        quick = Warm()
+        panel = SimpleNamespace(bar=bar, quick=quick)
         state = {"wifi_available": True, "wifi_icon": "wifi.svg"}
         monitor = StatusMonitor(
             panel,
@@ -195,6 +201,7 @@ class MonitorTests(unittest.TestCase):
         try:
             monitor.start()
             self.assertEqual(bar.states, [state])
+            self.assertEqual(quick.calls, 1)
             self.assertTrue(monitor._heartbeat.isActive())
         finally:
             monitor.stop()

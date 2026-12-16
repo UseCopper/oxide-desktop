@@ -472,27 +472,42 @@ def group_updates(
     )
 
 
+def _create_transaction(Gio, GLib, connection, created, failed) -> None:
+    """Ask PackageKit for a transaction without blocking the main loop."""
+
+    def finished(_connection, result, _user_data=None):
+        try:
+            path = _connection.call_finish(result).unpack()[0]
+        except GLib.Error as err:
+            failed(dbus.DBusError(err.message))
+            return
+        created(path)
+
+    connection.call(
+        PACKAGEKIT,
+        PACKAGEKIT_PATH,
+        PACKAGEKIT,
+        "CreateTransaction",
+        None,
+        Gio.DBusCallFlags.NONE,
+        3000,
+        None,
+        finished,
+        None,
+    )
+
+
 def available_updates(done, failed) -> None:
     """Collect every available update from PackageKit in one transaction.
 
-    `done` receives `UpdatePackage` rows, `failed` a `DBusError`. Like the
-    search helper, the transaction reports its results on the caller's main
-    loop.
+    `done` receives `UpdatePackage` rows, `failed` a `DBusError`. Both the
+    transaction setup and the query are asynchronous on the caller's main
+    loop, so entering the Updates page never blocks on PackageKit.
     """
     try:
         Gio, GLib = _gi()
         connection = dbus.bus(system=True)
-        path = dbus.call(
-            connection,
-            PACKAGEKIT,
-            PACKAGEKIT_PATH,
-            PACKAGEKIT,
-            "CreateTransaction",
-            None,
-            (),
-            "(o)",
-        ).unpack()[0]
-    except dbus.DBusError as err:
+    except Exception as err:  # noqa: BLE001 - reported to the page
         failed(err)
         return
 
@@ -530,22 +545,6 @@ def available_updates(done, failed) -> None:
             else:
                 done(packages)
 
-    try:
-        subscription = connection.signal_subscribe(
-            PACKAGEKIT,
-            TRANSACTION,
-            None,
-            path,
-            None,
-            Gio.DBusSignalFlags.NONE,
-            on_signal,
-            None,
-        )
-        _PENDING[subscription] = (connection, path)
-    except Exception as err:  # noqa: BLE001 - reported to the page
-        failed(err)
-        return
-
     def started(_connection, result, _user_data=None):
         try:
             _connection.call_finish(result)
@@ -554,43 +553,51 @@ def available_updates(done, failed) -> None:
             connection.signal_unsubscribe(subscription)
             failed(dbus.DBusError(err.message))
 
-    # The call is asynchronous, like the signals: completing it on the main
-    # loop would freeze the window while PackageKit resolved the updates.
-    connection.call(
-        PACKAGEKIT,
-        path,
-        TRANSACTION,
-        "GetUpdates",
-        GLib.Variant("(t)", (0,)),
-        None,
-        Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
-        10000,
-        None,
-        started,
-        None,
-    )
+    def begin(path: str) -> None:
+        nonlocal subscription
+        try:
+            subscription = connection.signal_subscribe(
+                PACKAGEKIT,
+                TRANSACTION,
+                None,
+                path,
+                None,
+                Gio.DBusSignalFlags.NONE,
+                on_signal,
+                None,
+            )
+            _PENDING[subscription] = (connection, path)
+        except Exception as err:  # noqa: BLE001 - reported to the page
+            failed(err)
+            return
+
+        connection.call(
+            PACKAGEKIT,
+            path,
+            TRANSACTION,
+            "GetUpdates",
+            GLib.Variant("(t)", (0,)),
+            None,
+            Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
+            10000,
+            None,
+            started,
+            None,
+        )
+
+    _create_transaction(Gio, GLib, connection, begin, failed)
 
 
 def search_driver_packages(vendor: str, done, failed) -> None:
     """Search the package manager for the vendor's driver variants.
 
     `done` is called with `DriverPackage` rows; `failed` with a `DBusError`.
-    The search runs on the caller's main loop.
+    The search runs asynchronously on the caller's main loop.
     """
     try:
-        Gio, _GLib = _gi()
+        Gio, GLib = _gi()
         connection = dbus.bus(system=True)
-        path = dbus.call(
-            connection,
-            PACKAGEKIT,
-            PACKAGEKIT_PATH,
-            PACKAGEKIT,
-            "CreateTransaction",
-            None,
-            (),
-            "(o)",
-        ).unpack()[0]
-    except dbus.DBusError as err:
+    except Exception as err:  # noqa: BLE001 - reported to the page
         failed(err)
         return
 
@@ -628,34 +635,47 @@ def search_driver_packages(vendor: str, done, failed) -> None:
             else:
                 done(_group(vendor, packages))
 
-    try:
-        subscription = connection.signal_subscribe(
-            PACKAGEKIT,
-            TRANSACTION,
-            None,
-            path,
-            None,
-            Gio.DBusSignalFlags.NONE,
-            on_signal,
-            None,
-        )
-        _PENDING[subscription] = (connection, path)
-        dbus.call(
-            connection,
+    def searched(_connection, result, _user_data=None):
+        try:
+            _connection.call_finish(result)
+        except GLib.Error as err:
+            if subscription:
+                _PENDING.pop(subscription, None)
+                connection.signal_unsubscribe(subscription)
+            failed(dbus.DBusError(err.message))
+
+    def begin(path: str) -> None:
+        nonlocal subscription
+        try:
+            subscription = connection.signal_subscribe(
+                PACKAGEKIT,
+                TRANSACTION,
+                None,
+                path,
+                None,
+                Gio.DBusSignalFlags.NONE,
+                on_signal,
+                None,
+            )
+            _PENDING[subscription] = (connection, path)
+        except Exception as err:  # noqa: BLE001 - reported to the page
+            failed(err)
+            return
+        connection.call(
             PACKAGEKIT,
             path,
             TRANSACTION,
             "SearchNames",
-            "(tas)",
-            (0, package_patterns(vendor)),
+            GLib.Variant("(tas)", (0, package_patterns(vendor))),
             None,
-            timeout=10000,
+            Gio.DBusCallFlags.NONE,
+            10000,
+            None,
+            searched,
+            None,
         )
-    except dbus.DBusError as err:
-        if subscription:
-            _PENDING.pop(subscription, None)
-            connection.signal_unsubscribe(subscription)
-        failed(err)
+
+    _create_transaction(Gio, GLib, connection, begin, failed)
 
 
 def _exit_message(code: int) -> str:

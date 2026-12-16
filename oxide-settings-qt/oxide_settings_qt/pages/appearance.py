@@ -3,7 +3,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QImage,
+    QImageReader,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -45,6 +54,15 @@ class WallpaperPreview(QWidget):
     def set_wallpaper(self, path: str | None, mode: str) -> None:
         self._pixmap = QPixmap(path) if path else QPixmap()
         self._mode = mode
+        self.update()
+
+    def set_image(self, image: QImage | None) -> None:
+        """Take an already-decoded preview image; never decode on this thread."""
+        self._pixmap = (
+            QPixmap.fromImage(image)
+            if image is not None and not image.isNull()
+            else QPixmap()
+        )
         self.update()
 
     def set_mode(self, mode: str) -> None:
@@ -197,6 +215,7 @@ class AppearancePage(Page):
         )
         self._current: appearance.Appearance | None = None
         self._mode = "fill"
+        self._preview_serial = 0
         self._panel_position = self._read_panel_position()
 
         self.status_notice = widgets.Notice(
@@ -318,10 +337,42 @@ class AppearancePage(Page):
         self.gtk_row.set_active(match_gtk)
         self.qt_row.set_active(match_qt)
         self.status_notice.setVisible(not current.live)
-        self.preview.set_wallpaper(current.wallpaper, current.mode)
+        self.preview.set_mode(current.mode)
+        self._load_preview(current.wallpaper)
         for mode, button in self.scaling_buttons.items():
             button.setChecked(mode == current.mode)
         self._set_accent(current.accent)
+
+    @staticmethod
+    def _preview_image(path: str) -> QImage | None:
+        """Decode the wallpaper down to preview size, off the GUI thread."""
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        size = reader.size()
+        if size.isValid() and size.width() > 0 and size.height() > 0:
+            limit = QSize(1600, 1200)
+            if size.width() > limit.width() or size.height() > limit.height():
+                scaled = size.scaled(limit, Qt.AspectRatioMode.KeepAspectRatio)
+                reader.setScaledSize(scaled)
+        image = reader.read()
+        return image if not image.isNull() else None
+
+    def _load_preview(self, path: str | None) -> None:
+        self._preview_serial += 1
+        serial = self._preview_serial
+        if not path:
+            self.preview.set_image(None)
+            return
+
+        def loaded(image) -> None:
+            if serial == self._preview_serial:
+                self.preview.set_image(image if isinstance(image, QImage) else None)
+
+        def failed(_err: BaseException) -> None:
+            if serial == self._preview_serial:
+                self.preview.set_image(None)
+
+        run_async(lambda: self._preview_image(path), loaded, failed)
 
     def _apply_theme_targets(self, match_gtk: bool, match_qt: bool) -> None:
         """Save the two switches and rewrite (or remove) the files right away."""

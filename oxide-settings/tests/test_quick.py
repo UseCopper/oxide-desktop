@@ -25,8 +25,9 @@ class QuickConfigTests(unittest.TestCase):
             ["wifi", "bluetooth", "power", "night", "airplane"],
         )
         self.assertEqual(quick.tiles(), quick.default_tiles())
-        for tile_id in ("dnd", "output", "mic", "touchpad", "wwan", "stay-awake"):
+        for tile_id in ("dnd", "touchpad", "wwan", "stay-awake"):
             self.assertIn(tile_id, quick.TILE_BY_ID)
+        self.assertEqual(quick.TILE_BY_ID["wwan"].title, "Cellular Data")
         # Tiles that duplicated the top strip or the upper menu's sliders are
         # gone from the catalog and ignored in an old config.
         for tile_id in quick.REMOVED_TILES:
@@ -35,13 +36,13 @@ class QuickConfigTests(unittest.TestCase):
     def test_tiles_are_saved_in_order_and_preserve_other_preferences(self) -> None:
         quick.set_pref("night-light", "on")
         quick.set_pref("dark-mode", "on")
-        result = quick.set_tiles(["dnd", "mic", "wifi"])
-        self.assertEqual(result, ["dnd", "mic", "wifi"])
-        self.assertEqual(quick.tiles(), ["dnd", "mic", "wifi"])
+        result = quick.set_tiles(["dnd", "touchpad", "wifi"])
+        self.assertEqual(result, ["dnd", "touchpad", "wifi"])
+        self.assertEqual(quick.tiles(), ["dnd", "touchpad", "wifi"])
         values = quick.read_values()
         self.assertEqual(values["night-light"], "on")
         self.assertEqual(values["dark-mode"], "on")
-        self.assertEqual(values["tiles"], "dnd,mic,wifi")
+        self.assertEqual(values["tiles"], "dnd,touchpad,wifi")
 
     def test_unknown_and_duplicate_ids_are_ignored(self) -> None:
         self.assertEqual(

@@ -302,12 +302,15 @@ class WifiPage(Page):
         # password would otherwise look like a successful join.
         deadline = time.monotonic() + 4
 
-        def check() -> None:
+        def probe() -> bool:
             try:
                 networks = network.wifi_networks()
             except Exception:  # noqa: BLE001 - the state comes with the next scan
-                networks = []
-            if any(net.ssid == found.ssid and net.active for net in networks):
+                return False
+            return any(net.ssid == found.ssid and net.active for net in networks)
+
+        def step(active: bool) -> None:
+            if active:
                 self._joining = None
                 self.reload()
                 return
@@ -319,6 +322,12 @@ class WifiPage(Page):
                 )
                 return
             QTimer.singleShot(500, check)
+
+        def check() -> None:
+            # Poll off the GUI thread: NetworkManager is a blocking D-Bus call
+            # and must not hold up the window while the user waits to see
+            # whether the join worked.
+            run_async(probe, step, lambda _err: step(False))
 
         check()
 

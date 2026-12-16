@@ -98,6 +98,7 @@ class ConfiguredTiles(unittest.TestCase):
     def tearDown(self) -> None:
         for quick in self.widgets:
             quick._poll.stop()
+            quick._hidden_refresh.stop()
             try:
                 quick._config_watch.removePaths(
                     quick._config_watch.files()
@@ -124,29 +125,50 @@ class ConfiguredTiles(unittest.TestCase):
         self.widgets.append(quick)
         return quick
 
-    def test_the_grid_follows_the_saved_order_and_checkability(self) -> None:
-        quick_settings.set_tiles(["wifi", "output", "dnd", "mic"])
+    def test_opening_shows_the_plate_immediately_while_it_slides(self) -> None:
+        quick_settings.set_tiles(["wifi"])
         quick = self.quick()
-        self.assertEqual(list(quick._tiles), ["wifi", "output", "dnd", "mic"])
+        quick._last_state = base_state()
+        quick.open_at()
+        self.assertEqual(quick._effect.opacity(), 1.0)
+        self.assertEqual(quick._slide, -20)
+        quick.dismissed()
+
+    def test_the_closed_menu_refreshes_its_cache(self) -> None:
+        quick = self.quick()
+        calls: list[int] = []
+        quick._prefetch_state = lambda: calls.append(1)  # type: ignore[method-assign]
+        quick.warm_cache()
+        self.assertEqual(calls, [1])
+        quick.show()
+        quick.warm_cache()
+        self.assertEqual(calls, [1])
+        quick.hide()
+
+    def test_the_grid_follows_the_saved_order_and_checkability(self) -> None:
+        quick_settings.set_tiles(["wifi", "dnd", "touchpad", "stay-awake"])
+        quick = self.quick()
+        self.assertEqual(
+            list(quick._tiles), ["wifi", "dnd", "touchpad", "stay-awake"]
+        )
         self.assertEqual(len(quick._tile_rows), 2)
         self.assertTrue(quick._tiles["wifi"].body.isCheckable())
         self.assertTrue(quick._tiles["dnd"].body.isCheckable())
-        self.assertFalse(quick._tiles["output"].body.isCheckable())
-        # Wi-Fi and Microphone have detail pages; Output and DND do not.
+        self.assertTrue(quick._tiles["stay-awake"].body.isCheckable())
+        # Wi-Fi has its detail page; the others are self-contained.
         self.assertIn("wifi", quick._arrows)
-        self.assertIn("mic", quick._arrows)
-        self.assertNotIn("output", quick._arrows)
         self.assertNotIn("dnd", quick._arrows)
 
     def test_changing_the_config_rebuilds_the_grid_live(self) -> None:
         quick_settings.set_tiles(["wifi", "bluetooth"])
         quick = self.quick()
         self.assertEqual(list(quick._tiles), ["wifi", "bluetooth"])
-        quick_settings.set_tiles(["output", "touchpad", "stay-awake"])
+        quick_settings.set_tiles(["wwan", "touchpad", "stay-awake"])
         quick._quick_config_changed(str(quick_settings.config_path().parent))
-        self.assertEqual(list(quick._tiles), ["output", "touchpad", "stay-awake"])
+        self.assertEqual(
+            list(quick._tiles), ["wwan", "touchpad", "stay-awake"]
+        )
         self.assertEqual(len(quick._tile_rows), 2)
-        self.assertFalse(quick._tiles["output"].body.isCheckable())
         self.assertTrue(quick._tiles["stay-awake"].body.isCheckable())
         self.assertNotIn("wifi", quick._tiles)
 
@@ -181,39 +203,6 @@ class ConfiguredTiles(unittest.TestCase):
             self.assertIsNone(quick._stay_awake_cookie)
         self.assertEqual(calls, [("inhibit", 7), ("release", 7)])
 
-    def test_audio_output_cycles_to_the_next_default_device(self) -> None:
-        quick_settings.set_tiles(["output"])
-        quick = self.quick()
-        snapshot = SimpleNamespace(
-            outputs=[
-                SimpleNamespace(name="speakers", description="Speakers",
-                                volume=50, muted=False),
-                SimpleNamespace(name="headphones", description="Headphones",
-                                volume=50, muted=False),
-            ],
-            inputs=[],
-            default_output="speakers",
-            default_input=None,
-        )
-        chosen: list[tuple] = []
-
-        def snapshot_fn():
-            return SimpleNamespace(
-                outputs=snapshot.outputs,
-                inputs=[],
-                default_output=snapshot.default_output,
-                default_input=None,
-            )
-
-        def set_default(kind, name):
-            chosen.append((kind, name))
-
-        with mock.patch("oxide_settings.sound.snapshot", side_effect=snapshot_fn), \
-                mock.patch("oxide_settings.sound.set_default", side_effect=set_default):
-            quick._cycle_output()
-            quick._writer.drain()
-            self.assertEqual(chosen, [("sink", "headphones")])
-
     def test_power_mode_tile_cycles_profiles(self) -> None:
         quick_settings.set_tiles(["power"])
         quick = self.quick()
@@ -232,32 +221,15 @@ class ConfiguredTiles(unittest.TestCase):
             quick._writer.drain()
         self.assertEqual(applied, ["performance"])
 
-    def test_new_hardware_tiles_hide_when_their_hardware_is_missing(self) -> None:
-        quick_settings.set_tiles(
-            ["output", "mic", "wwan", "touchpad", "dnd", "stay-awake"]
-        )
+    def test_the_microphone_gets_its_own_slider_row_under_volume(self) -> None:
         quick = self.quick()
-        state = base_state()
-        quick._last_state = state
-        quick._apply_state("main", state, snap_sizes=True)
-        self.app.processEvents()
-        for key in ("output", "mic", "wwan", "touchpad"):
-            self.assertTrue(quick._tiles[key].isHidden(), key)
-        self.assertFalse(quick._tiles["dnd"].isHidden())
-        self.assertFalse(quick._tiles["stay-awake"].isHidden())
-        self.assertEqual(
-            quick.viewport.height(), quick._main_height(False, False, 1)
-        )
-
-    def test_new_tile_states_are_painted_from_the_state(self) -> None:
-        quick_settings.set_tiles(
-            ["output", "mic", "wwan", "touchpad", "dnd", "stay-awake"]
-        )
-        quick = self.quick()
+        self.assertTrue(quick.mic_row.isHidden())
         output = SimpleNamespace(
-            name="out", description="Desk Speakers", volume=70, muted=False
+            name="out", description="Speakers", volume=60, muted=False
         )
-        mic = SimpleNamespace(name="in", description="Built-in Mic", volume=40, muted=True)
+        mic = SimpleNamespace(
+            name="in", description="Built-in Mic", volume=40, muted=False
+        )
         snapshot = SimpleNamespace(
             outputs=[output],
             inputs=[mic],
@@ -265,9 +237,54 @@ class ConfiguredTiles(unittest.TestCase):
             default_input="in",
         )
         state = base_state()
+        state.update(sound_available=True, snapshot=snapshot)
+        quick._last_state = state
+        quick._apply_state("main", state, snap_sizes=True)
+        self.assertFalse(quick.mic_row.isHidden())
+        self.assertEqual(quick.mic.value(), 40)
+        self.assertEqual(quick._input.value(), 40)
+        # It is a split slider row whose arrow opens the Sound page.
+        from PySide6.QtWidgets import QPushButton, QSlider
+
+        self.assertIsInstance(
+            quick.mic_row.findChild(QSlider, "QuickSlider") or quick.mic, QSlider
+        )
+        arrow = quick.mic_row.findChild(QPushButton, "QuickSliderArrow")
+        self.assertIsNotNone(arrow)
+        self.assertEqual(arrow.toolTip(), "Sound")
+
+        calls: list[tuple] = []
+        with mock.patch(
+            "oxide_settings.sound.set_volume",
+            side_effect=lambda *args: calls.append(args),
+        ):
+            quick.mic.setValue(55)
+            quick._writer.drain()
+        self.assertEqual(quick._input.value(), 55)
+        self.assertEqual(calls[-1], ("source", "in", 55))
+
+    def test_new_hardware_tiles_hide_when_their_hardware_is_missing(self) -> None:
+        quick_settings.set_tiles(["wwan", "touchpad", "dnd", "stay-awake"])
+        quick = self.quick()
+        state = base_state()
+        quick._last_state = state
+        quick._apply_state("main", state, snap_sizes=True)
+        self.app.processEvents()
+        for key in ("wwan", "touchpad"):
+            self.assertTrue(quick._tiles[key].isHidden(), key)
+        self.assertFalse(quick._tiles["dnd"].isHidden())
+        self.assertFalse(quick._tiles["stay-awake"].isHidden())
+        self.assertTrue(quick.mic_row.isHidden())
+        self.assertEqual(
+            quick.viewport.height(),
+            quick._main_height(False, False, 1, False),
+        )
+
+    def test_new_tile_states_are_painted_from_the_state(self) -> None:
+        quick_settings.set_tiles(["wwan", "touchpad", "dnd", "stay-awake"])
+        quick = self.quick()
+        state = base_state()
         state.update(
-            sound_available=True,
-            snapshot=snapshot,
             wwan_available=True,
             wwan_enabled=True,
             touchpad_available=True,
@@ -277,12 +294,8 @@ class ConfiguredTiles(unittest.TestCase):
         )
         quick._last_state = state
         quick._apply_state("main", state, snap_sizes=True)
-        self.assertEqual(
-            quick._tiles["output"].subtitle_label.text(), "Desk Speakers"
-        )
-        self.assertTrue(quick._tiles["mic"].body.isChecked())
-        self.assertEqual(quick._tiles["mic"].subtitle_label.text(), "Muted")
         self.assertTrue(quick._tiles["wwan"].body.isChecked())
+        self.assertEqual(quick._tiles["wwan"].title_label.text(), "Cellular Data")
         self.assertEqual(quick._tiles["wwan"].subtitle_label.text(), "On")
         self.assertFalse(quick._tiles["touchpad"].body.isChecked())
         self.assertEqual(quick._tiles["touchpad"].subtitle_label.text(), "Tap off")

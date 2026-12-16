@@ -133,7 +133,9 @@ class MousePage(Page):
         self.reload()
 
     def reload(self) -> None:
-        current = peripherals.current()
+        self.load(peripherals.current, self._loaded, self.show_error)
+
+    def _loaded(self, current) -> None:
         if self.has_mouse:
             self.speed.set_value(current.mouse_speed)
             self.mouse_natural.set_active(current.mouse_natural_scroll)

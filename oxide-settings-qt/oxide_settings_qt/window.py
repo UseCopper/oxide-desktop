@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
+from .tasks import run_async
 from .pages import (
     AboutPage,
     AppearancePage,
@@ -380,18 +381,14 @@ class SettingsWindow(QMainWindow):
         splitter.setSizes([228, 752])
 
         self.pages: list = []
+        self._page_items: list[tuple[object, QTreeWidgetItem]] = []
+        self._groups: list[tuple[QTreeWidgetItem, list[QTreeWidgetItem]]] = []
+        self._page_availability: dict[int, bool] = {}
         index = 0
         for group, page_types in GROUPS:
             group_item = None
+            children: list[QTreeWidgetItem] = []
             for page_type in page_types:
-                available = getattr(page_type, "available", None)
-                if callable(available):
-                    try:
-                        present = available()
-                    except Exception:  # noqa: BLE001 - a broken probe is not a missing page
-                        present = True
-                    if not present:
-                        continue
                 if group_item is None:
                     group_item = QTreeWidgetItem([group])
                     group_item.setFlags(Qt.ItemIsEnabled)
@@ -407,7 +404,12 @@ class SettingsWindow(QMainWindow):
                 item.setIcon(0, icons.icon(page.icon_name, 18))
                 item.setData(0, Qt.UserRole, index)
                 group_item.addChild(item)
+                children.append(item)
+                self._page_items.append((page_type, item))
+                self._page_availability[index] = True
                 index += 1
+            if group_item is not None:
+                self._groups.append((group_item, children))
         self.tree.expandAll()
         self.tree.currentItemChanged.connect(self._current_changed)
         self.search.textChanged.connect(self._filter)
@@ -415,6 +417,53 @@ class SettingsWindow(QMainWindow):
         first = self.tree.topLevelItem(0).child(0)
         self.tree.setCurrentItem(first)
         self._current_changed(first, None)
+        # Probe service availability off the GUI thread: the probes call
+        # subprocesses and D-Bus, and running them in the constructor froze
+        # the window before it ever showed.
+        types = [page_type for page_type, _item in self._page_items]
+        run_async(
+            lambda: self._probe_availability(types),
+            self._availability_ready,
+            lambda _error: None,
+        )
+
+    @staticmethod
+    def _probe_availability(page_types) -> list[bool]:
+        result: list[bool] = []
+        for page_type in page_types:
+            available = getattr(page_type, "available", None)
+            if callable(available):
+                try:
+                    present = bool(available())
+                except Exception:  # noqa: BLE001 - a broken probe is not missing
+                    present = True
+            else:
+                present = True
+            result.append(present)
+        return result
+
+    def _availability_ready(self, result: list[bool]) -> None:
+        for (page_type, item), present in zip(self._page_items, result):
+            index = item.data(0, Qt.UserRole)
+            if isinstance(index, int):
+                self._page_availability[index] = present
+            if not present:
+                item.setHidden(True)
+        for group_item, children in self._groups:
+            if all(child.isHidden() for child in children):
+                group_item.setHidden(True)
+        current = self.tree.currentItem()
+        if current is not None and current.isHidden():
+            self._select_first_visible()
+
+    def _select_first_visible(self) -> None:
+        for group_item, children in self._groups:
+            if group_item.isHidden():
+                continue
+            for child in children:
+                if not child.isHidden():
+                    self.tree.setCurrentItem(child)
+                    return
 
     # ------------------------------------------------------------- navigation
 
@@ -438,22 +487,17 @@ class SettingsWindow(QMainWindow):
                 index = child.data(0, Qt.UserRole)
                 if not isinstance(index, int):
                     continue
-                match = self.pages[index].matches(text)
+                match = (
+                    self._page_availability.get(index, True)
+                    and self.pages[index].matches(text)
+                )
                 child.setHidden(not match)
                 if match:
                     visible += 1
             group.setHidden(visible == 0)
         current = self.tree.currentItem()
         if current is not None and current.isHidden():
-            for i in range(self.tree.topLevelItemCount()):
-                group = self.tree.topLevelItem(i)
-                if group.isHidden():
-                    continue
-                for j in range(group.childCount()):
-                    child = group.child(j)
-                    if not child.isHidden():
-                        self.tree.setCurrentItem(child)
-                        return
+            self._select_first_visible()
 
     # ------------------------------------------------------------------ misc
 

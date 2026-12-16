@@ -899,7 +899,7 @@ class PreviewMenu(QWidget):
             entry.alpha = 1.0
             entry.motion = Motion.SETTLED
             entry.elapsed = 0.0
-        self._opacity = 0.0
+        self._opacity = 1.0
         # `top` is added under the bar and `bottom` subtracted above it, so the
         # same negative slide tucks the surface behind its bar on either edge.
         self._slide = -MENU_SLIDE
@@ -922,19 +922,16 @@ class PreviewMenu(QWidget):
             self._slide = round(start_slide * (1.0 - value))
             self._relayout()
 
+        def finished() -> None:
+            self._set_slide(0)
+            self._open_finished()
+
         Animate(
             self.driver,
             MENU_FADE_MS,
             easings.ease_out,
             moved,
-            on_done=lambda: self._set_slide(0),
-        )
-        Animate(
-            self.driver,
-            MENU_FADE_MS,
-            easings.ease_out,
-            self._set_opacity,
-            on_done=self._open_finished,
+            on_done=finished,
         )
 
     def _open_finished(self) -> None:

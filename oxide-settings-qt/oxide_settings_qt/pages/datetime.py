@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from oxide_settings import clock, oxide
 
 from .. import widgets
-from ..tasks import run_async
+from ..tasks import error_text, run_async
 from .base import Page
 
 
@@ -209,7 +209,11 @@ class DateTimePage(Page):
         listing = QListWidget()
         listing.setMinimumHeight(300)
         dialog.add(listing)
-        zones = clock.timezones()
+        zones: list[str] = []
+        loading = QListWidgetItem("Loading time zones…")
+        loading.setFlags(Qt.ItemFlag.NoItemFlags)
+        listing.addItem(loading)
+        search.setEnabled(False)
 
         def fill(query: str = "") -> None:
             listing.clear()
@@ -220,8 +224,23 @@ class DateTimePage(Page):
                 item = QListWidgetItem(zone.replace("_", " "))
                 item.setData(Qt.UserRole, zone)
                 listing.addItem(item)
+            if not listing.count():
+                empty = QListWidgetItem("No matching time zones")
+                empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                listing.addItem(empty)
 
-        fill()
+        def loaded(found: list[str]) -> None:
+            zones.extend(found)
+            search.setEnabled(True)
+            fill(search.text())
+
+        def failed(err: BaseException) -> None:
+            listing.clear()
+            item = QListWidgetItem(error_text(err))
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            listing.addItem(item)
+
+        run_async(clock.timezones, loaded, failed)
         search.textChanged.connect(fill)
 
         def activated(item: QListWidgetItem) -> None:

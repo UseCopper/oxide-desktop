@@ -188,17 +188,18 @@ class ShieldedSurface(QWidget):
         self._fade(self._effect.opacity(), 0.0, duration, easings.ease_in, on_done)
 
     def open_at(self) -> None:
-        """Show with a fade and the panel's slide in from its edge."""
+        """Show at full opacity and slide in from the bar's edge.
+
+        Starting the fade at zero left the first frames of every menu fully
+        transparent. The plate is already laid out and painted, so it arrives
+        visible from the first frame and only slides the last 20px into place.
+        """
         self._closing = False
         self._refresh_effect()
-        self._effect.setOpacity(0.0)
+        self._effect.setOpacity(1.0)
         self.show()
         self.raise_()
         self.panel.update_mask()
-        # Popups are small plates on a full-output transparent window. A full
-        # frame on open means a plate resized for this showing cannot inherit
-        # stale pixels from whatever was in that part of the window before.
-        self._fade(0.0, 1.0, SLIDE_MS, easings.ease_out)
         # Tucked under the bar first, then slid out of it — the old panel's
         # direction on both edges.
         distance = -MENU_SLIDE if self.panel.panel_position == "top" else MENU_SLIDE

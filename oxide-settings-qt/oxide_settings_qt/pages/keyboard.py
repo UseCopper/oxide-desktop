@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QLineEdit, QListWidget, QListWidgetItem, QPushButt
 from oxide_settings import keyboard, peripherals
 
 from .. import widgets
-from ..tasks import run_async
+from ..tasks import error_text, run_async
 from .base import Page
 
 
@@ -109,8 +109,12 @@ class KeyboardPage(Page):
         listing = QListWidget()
         listing.setMinimumHeight(300)
         dialog.add(listing)
-        layouts = keyboard.layouts()
-        current = keyboard.current()
+        layouts: list[str] = []
+        current = ""
+        loading = QListWidgetItem("Loading layouts…")
+        loading.setFlags(Qt.ItemFlag.NoItemFlags)
+        listing.addItem(loading)
+        search.setEnabled(False)
 
         def fill(query: str = "") -> None:
             listing.clear()
@@ -124,8 +128,30 @@ class KeyboardPage(Page):
                 listing.addItem(item)
                 if code == current:
                     listing.setCurrentItem(item)
+            if not listing.count():
+                empty = QListWidgetItem("No matching layouts")
+                empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                listing.addItem(empty)
 
-        fill()
+        def loaded(result) -> None:
+            nonlocal current
+            found, selected = result
+            layouts.extend(found)
+            current = selected
+            search.setEnabled(True)
+            fill(search.text())
+
+        def failed(err: BaseException) -> None:
+            listing.clear()
+            item = QListWidgetItem(error_text(err))
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            listing.addItem(item)
+
+        run_async(
+            lambda: (keyboard.layouts(), keyboard.current()),
+            loaded,
+            failed,
+        )
         search.textChanged.connect(fill)
 
         def activated(item: QListWidgetItem) -> None:

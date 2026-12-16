@@ -54,13 +54,15 @@ class QuickSettingsPageTests(unittest.TestCase):
             ["Wi-Fi", "Bluetooth", "Power Mode", "Night Light", "Airplane Mode"],
         )
         available = titles(page.available_group)
-        self.assertIn("Audio Output", available)
-        self.assertIn("Microphone", available)
         self.assertIn("Do Not Disturb", available)
-        self.assertIn("Mobile Network", available)
+        self.assertIn("Touchpad", available)
+        self.assertIn("Cellular Data", available)
         self.assertIn("Stay Awake", available)
-        # No duplicates of the top strip or upper-menu sliders.
-        for duplicate in ("Mute", "Battery", "Battery Saver", "Lock", "Settings", "Log Out", "Shut Down"):
+        # No duplicates of the top strip or upper-menu controls.
+        for duplicate in (
+            "Audio Output", "Microphone", "Mute", "Battery", "Battery Saver",
+            "Lock", "Settings", "Log Out", "Shut Down",
+        ):
             self.assertNotIn(duplicate, available)
 
     def test_adding_a_tile_saves_it_and_moves_it_between_groups(self) -> None:
@@ -100,7 +102,7 @@ class QuickSettingsPageTests(unittest.TestCase):
 
         page = QuickSettingsPage()
         page._remove("wifi")
-        page._add("mic")
+        page._add("wwan")
         page._reset()
         self.assertEqual(quick.tiles(), quick.default_tiles())
         self.assertEqual(

@@ -215,6 +215,13 @@ class StatusMonitor(QObject):
             apply_status = getattr(bar, "apply_status", None)
             if apply_status is not None:
                 apply_status(state)
+        # A signal also means something in the quick menu's closed cache may
+        # have changed (volume, radio, network): refresh it while hidden.
+        quick = getattr(self.panel, "quick", None)
+        if quick is not None:
+            warm = getattr(quick, "warm_cache", None)
+            if warm is not None:
+                warm()
 
     # ------------------------------------------------------------- watchers
 

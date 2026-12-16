@@ -56,6 +56,7 @@ def close_stray_menus() -> None:
     for widget in QApplication.allWidgets():
         if isinstance(widget, QuickSettings):
             widget._poll.stop()
+            widget._hidden_refresh.stop()
             widget.hide()
 
 
@@ -792,7 +793,9 @@ class QuickSession(unittest.TestCase):
         quick._apply_state("main", state, snap_sizes=True)
         self._settle()
         # Only the Power Mode / Night Light row survives: one tile row.
-        expected = quick._main_height(False, True, 1)
+        expected = quick._main_height(
+            False, True, 1, quick._mic_present(state)
+        )
         self.assertEqual(quick.viewport.height(), expected)
         self.assertEqual(
             quick.plate.height(), expected + 2 * quick_module.PLATE_MARGIN
@@ -808,11 +811,11 @@ class QuickSession(unittest.TestCase):
 
         # A machine with neither sound nor a power profile still has the
         # Night Light row: no sliders, one row.
-        state.update(power_available=False, sound_available=False)
+        state.update(power_available=False, sound_available=False, snapshot=None)
         quick._last_state = state
         quick._apply_state("main", state, snap_sizes=True)
         self._settle()
-        expected = quick._main_height(False, False, 1)
+        expected = quick._main_height(False, False, 1, False)
         self.assertEqual(quick.viewport.height(), expected)
         self.assertEqual(
             quick.plate.height(), expected + 2 * quick_module.PLATE_MARGIN
