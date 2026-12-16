@@ -72,13 +72,7 @@ def _volume_percent(volume: dict) -> int:
     return round(sum(values) / len(values) * 100 / FULL_SCALE)
 
 
-def _devices(kind: str, default: str | None) -> list[Device]:
-    raw = _run("--format=json", "list", f"{kind}s")
-    try:
-        entries = json.loads(raw)
-    except json.JSONDecodeError as err:
-        raise RuntimeError("The sound server returned something unreadable.") from err
-
+def _parse_devices(entries: list, default: str | None) -> list[Device]:
     devices: list[Device] = []
     for entry in entries:
         properties = entry.get("properties") or {}
@@ -103,6 +97,35 @@ def _devices(kind: str, default: str | None) -> list[Device]:
             )
         )
     return devices
+
+
+def _devices(kind: str, default: str | None) -> list[Device]:
+    raw = _run("--format=json", "list", f"{kind}s")
+    try:
+        entries = json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise RuntimeError("The sound server returned something unreadable.") from err
+    return _parse_devices(entries, default)
+
+
+def output_status() -> tuple[bool, bool, int] | None:
+    """The default output's (available, muted, volume), or None if no server.
+
+    Just the two things the bar's volume glyph follows, without reading the
+    input side or the device descriptions the quick menu lists. A running
+    server with no outputs is still present: ``(True, False, 0)``.
+    """
+    try:
+        default = _run("get-default-sink").strip() or None
+        raw = _run("--format=json", "list", "sinks")
+        entries = json.loads(raw)
+    except (RuntimeError, json.JSONDecodeError):
+        return None
+    devices = _parse_devices(entries, default)
+    chosen = next((device for device in devices if device.is_default), None)
+    if chosen is None:
+        return True, False, 0
+    return True, chosen.muted, chosen.volume
 
 
 def _default(kind: str) -> str | None:

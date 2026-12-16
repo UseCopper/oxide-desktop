@@ -69,15 +69,16 @@ the report's order:
 
 Acceptance: first open of every menu costs the same as the second open.
 
-**0.2 The menu knows the truth.** State paints only on open/page-change today;
-bar icons are snapshots; the airplane tile is never painted at all; battery
-presence is a construction-time one-shot.
-- Add a slim poll while the quick menu is open (the full `_collect_state` is too
-  heavy — 4× pactl + 2× BlueZ dumps) and drive the **bar** icons from the async
-  state, with proper `wifi/volume/battery` presence flags.
-- Paint the airplane tile from real rfkill state.
-- Later (Phase 2 infra): NM/BlueZ/PipeWire signal subscriptions for
-  always-live, menu-closed updates.
+**0.2 The menu knows the truth.** **Done.**
+- The quick menu polls while it is open and paints the airplane tile from real
+  rfkill state.
+- The bar has its own always-on `StatusMonitor`: NetworkManager/UPower D-Bus
+  signals and `pactl subscribe` wake a debounced refresh, with a 5 s heartbeat
+  for everything without a signal. It reads only the lightweight status
+  (`network.wifi_status`, `sound.output_status`, battery sysfs) off the GUI
+  thread and applies Wi-Fi/volume/battery glyphs and presence flags whether or
+  not the menu is open. Signal strength, mute/level and radio state follow
+  media keys, NetworkManager roaming and sound-server changes live.
 
 **0.3 No ghosts.** Hardware that isn't there doesn't get a tile: Wi-Fi
 (`network.wifi_available`), Bluetooth (adapter list — already fetched, then

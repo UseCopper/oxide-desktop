@@ -407,3 +407,50 @@ def wifi_available() -> bool:
         return bool(_wifi_device_paths())
     except dbus.DBusError:
         return False
+
+
+def wifi_status() -> tuple[bool, bool, str, int]:
+    """(hardware present, radio enabled, active SSID, strength) in one read.
+
+    The bar's status glyph needs the radio state and the connected network's
+    strength, not the full access-point scan the quick menu lists. This asks
+    only the properties that answer those four things so a live watcher can
+    call it on every NetworkManager signal and on its idle heartbeat.
+    """
+    if not available():
+        return False, False, "", 0
+    try:
+        connection = _bus()
+        paths = _wifi_device_paths()
+        if not paths:
+            return False, False, "", 0
+        enabled = bool(
+            dbus.get_property(connection, NM, NM_PATH, NM, "WirelessEnabled")
+        )
+        if not enabled:
+            return True, False, "", 0
+        for device in paths:
+            try:
+                active_ap = dbus.get_property(
+                    connection, NM, device, WIRELESS, "ActiveAccessPoint"
+                )
+            except dbus.DBusError:
+                continue
+            if not active_ap or active_ap == "/":
+                continue
+            try:
+                ssid = ssid_text(
+                    dbus.get_property(connection, NM, active_ap, ACCESS_POINT, "Ssid")
+                )
+                strength = int(
+                    dbus.get_property(
+                        connection, NM, active_ap, ACCESS_POINT, "Strength"
+                    )
+                )
+            except dbus.DBusError:
+                continue
+            if ssid:
+                return True, True, ssid, strength
+        return True, True, "", 0
+    except dbus.DBusError:
+        return False, False, "", 0

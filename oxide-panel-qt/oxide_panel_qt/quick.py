@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import config, images, tasks, theme
+from .status import _volume_icon, _wifi_icon
 from .surfaces import ShieldedSurface
 
 WIDTH = 360
@@ -124,28 +125,6 @@ def _warm_settings_imports() -> None:
         # No bus bindings installed: the daemon reads already degrade to
         # their defaults through _safe, same as a missing daemon.
         pass
-
-
-def _wifi_icon(enabled: bool, active: str, strength: int) -> str:
-    """The glyph for the radio's current state, used on the bar and the tile."""
-    if not enabled or not active:
-        return "wifi-off.svg"
-    if strength >= 67:
-        return "wifi.svg"
-    if strength >= 34:
-        return "wifi-2.svg"
-    return "wifi-1.svg"
-
-
-def _volume_icon(muted: bool, percent: int) -> str:
-    """The glyph for the output's level, used on the bar."""
-    if muted or percent <= 0:
-        return "volume-off.svg"
-    if percent < 34:
-        return "volume-1.svg"
-    if percent < 67:
-        return "volume-2.svg"
-    return "volume.svg"
 
 
 def _pref(key: str, default: str = "") -> str:

@@ -462,8 +462,10 @@ class Bar(QWidget):
         except Exception:  # noqa: BLE001 - no model, no battery row
             has_battery = False
         self._battery_present = has_battery
-        self._wifi_present = True
-        self._volume_present = True
+        # Until the live monitor reports, do not invent radios the machine
+        # may not have; the first status read fills these in.
+        self._wifi_present = False
+        self._volume_present = False
         self._wifi_icon = "wifi-off.svg"
         self._volume_icon = "volume.svg"
         self._status = StatusCluster(self.panel, self)
@@ -524,6 +526,43 @@ class Bar(QWidget):
                 self._volume_icon if self._volume_present else None,
             )
         )
+        # The glyph strip's width changes when hardware appears or leaves;
+        # keep it pinned to the right edge in the same frame, not at the next
+        # clock tick.
+        if hasattr(self, "tray") and hasattr(self, "_clock"):
+            self._place_right()
+
+    def apply_status(self, state: dict) -> None:
+        """Apply a bar status read in one repaint.
+
+        The live monitor calls this whether or not the quick menu is open, so
+        the glyphs follow the machine all the time. Missing keys keep the
+        current value, which lets a test or a partial read update one part.
+        """
+        wanted = (
+            bool(state.get("wifi_available", self._wifi_present)),
+            str(state.get("wifi_icon", self._wifi_icon)),
+            bool(state.get("sound_available", self._volume_present)),
+            str(state.get("volume_icon", self._volume_icon)),
+            bool(state.get("battery_present", self._battery_present)),
+        )
+        current = (
+            self._wifi_present,
+            self._wifi_icon,
+            self._volume_present,
+            self._volume_icon,
+            self._battery_present,
+        )
+        if wanted == current:
+            return
+        (
+            self._wifi_present,
+            self._wifi_icon,
+            self._volume_present,
+            self._volume_icon,
+            self._battery_present,
+        ) = wanted
+        self._refresh_status_icon()
 
     def set_wifi_icon(self, name: str) -> None:
         """Follow the radio: full, weaker, or crossed out when disconnected."""

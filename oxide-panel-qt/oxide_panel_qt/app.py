@@ -44,6 +44,7 @@ from .launcher import Launcher
 from .menu import PreviewMenu
 from .quick import Calendar, QuickSettings
 from .session import SessionDialog
+from .status import StatusMonitor
 from .surfaces import ShieldedSurface
 from .switcher import Switcher
 
@@ -681,6 +682,11 @@ class PanelApplication(QApplication):
         self.setStyleSheet(theme.stylesheet(accent))
         _sync_system_theme(accent)
         self.window = PanelWindow()
+        # The bar's Wi-Fi/volume/battery glyphs follow the machine all the
+        # time, not only while the quick menu is open.
+        self.live_status = StatusMonitor(self.window)
+        self.live_status.start()
+        self.aboutToQuit.connect(self.live_status.stop)
         self._watch_position()
         self._glib_timer = QTimer(self)
         self._glib_timer.setInterval(10)
