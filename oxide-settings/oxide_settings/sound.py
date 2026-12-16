@@ -164,6 +164,15 @@ def set_output_muted(muted: bool) -> bool:
     return True
 
 
+def set_input_muted(muted: bool) -> bool:
+    """Mute or unmute the default microphone; False when there is no default."""
+    default = _default(INPUT)
+    if default is None:
+        return False
+    set_mute(INPUT, default, muted)
+    return True
+
+
 def set_default(kind: str, name: str) -> None:
     _run(f"set-default-{kind}", name)
 

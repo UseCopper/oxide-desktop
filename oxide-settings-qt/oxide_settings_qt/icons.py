@@ -59,12 +59,10 @@ ALIASES: dict[str, tuple[str, str]] = {
     "phone": ("smartphone", "phone-symbolic"),
     "airplane": ("airplane", "airplane-mode-symbolic"),
     "notifications": ("notifications", "preferences-system-notifications-symbolic"),
-    "leaf": ("leaf", "battery-saver-symbolic"),
     "moon": ("moon", "night-light-symbolic"),
-    "battery": ("battery", "battery-symbolic"),
+    "signal": ("signal", "network-cellular-signal-good-symbolic"),
+    "sun": ("sun", "weather-clear-symbolic"),
     "lock": ("lock", "system-lock-screen-symbolic"),
-    "logout": ("login", "system-log-out-symbolic"),
-    "shutdown": ("power_settings_new", "system-shutdown-symbolic"),
 }
 
 

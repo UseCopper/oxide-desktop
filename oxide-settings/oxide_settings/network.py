@@ -409,6 +409,40 @@ def wifi_available() -> bool:
         return False
 
 
+def _modem_device_paths() -> list[str]:
+    connection = _bus()
+    paths: list[str] = []
+    for path in _device_paths():
+        try:
+            kind = int(dbus.get_property(connection, NM, path, DEVICE, "DeviceType"))
+        except dbus.DBusError:
+            continue
+        if kind == DEVICE_TYPE_MODEM:
+            paths.append(path)
+    return paths
+
+
+def wwan_status() -> tuple[bool, bool]:
+    """(modem present, mobile data enabled) from NetworkManager."""
+    if not available():
+        return False, False
+    try:
+        connection = _bus()
+        if not _modem_device_paths():
+            return False, False
+        enabled = bool(
+            dbus.get_property(connection, NM, NM_PATH, NM, "WwanEnabled")
+        )
+        return True, enabled
+    except dbus.DBusError:
+        return False, False
+
+
+def set_wwan_enabled(enabled: bool) -> None:
+    connection = _bus()
+    dbus.set_property(connection, NM, NM_PATH, NM, "WwanEnabled", "b", enabled)
+
+
 def wifi_status() -> tuple[bool, bool, str, int]:
     """(hardware present, radio enabled, active SSID, strength) in one read.
 

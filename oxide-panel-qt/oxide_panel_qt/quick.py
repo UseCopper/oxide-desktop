@@ -415,6 +415,7 @@ class QuickSettings(ShieldedSurface):
         self._arrows: dict[str, QPushButton] = {}
         self._tile_rows: list[tuple[QWidget, tuple[str, ...]]] = []
         self._tiles_order = tuple(quick_settings.tiles())
+        self._stay_awake_cookie: int | None = None
         # Which pages their hardware allows; everything is available until a
         # real answer says otherwise.
         self._page_availability: dict[str, bool] = {}
@@ -447,6 +448,9 @@ class QuickSettings(ShieldedSurface):
         except OSError:
             pass
         self._config_watch.directoryChanged.connect(self._quick_config_changed)
+        # A panel respawn should restore an inhibitor the person left on.
+        if quick_settings.stay_awake():
+            self._restore_stay_awake()
         # The first open must show real values, not the sliders' construction
         # defaults. Warm the cache while the menu is still hidden; opening
         # later paints this snapshot instantly and only corrects it in the
@@ -679,15 +683,12 @@ class QuickSettings(ShieldedSurface):
             "power": (self._cycle_profile, "power", True),
             "night": (self._toggle_night, None, True),
             "airplane": (self._toggle_airplane, None, True),
-            "mute": (self._toggle_mute, "sound", True),
-            "battery": (self._open_power_page, None, False),
-            "saver": (self._toggle_saver, None, True),
             "dnd": (self._toggle_dnd, None, True),
+            "output": (self._cycle_output, None, False),
+            "mic": (self._toggle_mic, "sound", True),
             "touchpad": (self._toggle_touchpad, None, True),
-            "lock": (self._lock, None, False),
-            "settings": (self._open_settings, None, False),
-            "logout": (self._tile_logout, None, False),
-            "shutdown": (self._tile_shutdown, None, False),
+            "wwan": (self._toggle_wwan, None, True),
+            "stay-awake": (self._toggle_stay_awake, None, True),
         }
         action, page, checkable = definitions.get(
             key, (self._no_tile_action, None, False)
@@ -1187,23 +1188,23 @@ class QuickSettings(ShieldedSurface):
         return sum(1 for row, _keys in self._tile_rows if not row.isHidden())
 
     def _presence_for_state(self, state: dict) -> dict[str, bool]:
-        sound = bool(state.get("sound_available", True))
-        power = bool(state.get("power_available", True))
+        snapshot = state.get("snapshot")
         return {
             "wifi": bool(state.get("wifi_available", True)),
             "bluetooth": bool(state.get("bt_available", True)),
-            "power": power,
-            "saver": power,
+            "power": bool(state.get("power_available", True)),
             "night": True,
             "airplane": state.get("airplane") is not None,
-            "mute": sound,
-            "battery": state.get("battery_pct") is not None,
             "dnd": True,
+            "output": bool(
+                snapshot is not None and getattr(snapshot, "outputs", None)
+            ),
+            "mic": bool(
+                snapshot is not None and getattr(snapshot, "inputs", None)
+            ),
             "touchpad": bool(state.get("touchpad_available", False)),
-            "lock": True,
-            "settings": True,
-            "logout": True,
-            "shutdown": True,
+            "wwan": bool(state.get("wwan_available", False)),
+            "stay-awake": True,
         }
 
     def _rows_for_state(self, state: dict | None) -> int:
@@ -1419,6 +1420,10 @@ class QuickSettings(ShieldedSurface):
             False,
         )
         touchpad_input = _safe(peripherals.current)
+        wwan_available, wwan_enabled = _safe(network.wwan_status, (False, False)) or (
+            False,
+            False,
+        )
         active_network = next((item for item in networks if item.active), None)
         return {
             # Hardware presence, decided from data this read already had
@@ -1447,12 +1452,14 @@ class QuickSettings(ShieldedSurface):
             "snapshot": snapshot,
             "brightness": _safe(display.brightness),
             "battery_pct": battery.percent if battery is not None else None,
-            "battery_state": battery.state_text if battery is not None else "",
             "dnd": _safe(quick_settings.do_not_disturb, False),
             "touchpad_available": bool(touchpad),
             "touchpad_tap": bool(
                 getattr(touchpad_input, "touchpad_tap_to_click", True)
             ),
+            "wwan_available": bool(wwan_available),
+            "wwan_enabled": bool(wwan_enabled),
+            "stay_awake": _safe(quick_settings.stay_awake, False),
         }
 
     def _apply_state(
@@ -1512,14 +1519,7 @@ class QuickSettings(ShieldedSurface):
             power_tile = self._tiles.get("power")
             if power_tile is not None:
                 power_tile.set_subtitle(label)
-            saver = active == "power-saver"
-            self._set_tile("saver", saver, "Battery Saver")
-            saver_tile = self._tiles.get("saver")
-            if saver_tile is not None:
-                saver_tile.set_subtitle("On" if saver else "Off")
-                saver_tile.setToolTip(
-                    "Using Power Saver" if saver else "Using Balanced"
-                )
+                power_tile.setToolTip(f"Power Mode: {label}")
             if name == "power":
                 for key, button in self._profiles.items():
                     button.setChecked(key == active)
@@ -1556,18 +1556,44 @@ class QuickSettings(ShieldedSurface):
             status_bar = getattr(self.panel, "bar", None)
             if status_bar is not None and hasattr(status_bar, "set_volume_icon"):
                 status_bar.set_volume_icon(icon_name)
-            self._set_tile("mute", muted, "Mute")
-            mute_tile = self._tiles.get("mute")
-            if mute_tile is not None and snapshot is not None:
-                mute_tile.set_icon_pixmap(
-                    images.asset_pixmap(
-                        "volume-off.svg" if muted else "volume.svg", 22
-                    )
+            output_tile = self._tiles.get("output")
+            if output_tile is not None and snapshot is not None:
+                output_device = next(
+                    (
+                        device
+                        for device in snapshot.outputs
+                        if device.name == output
+                    ),
+                    None,
                 )
-                mute_tile.set_subtitle(
-                    "Muted" if muted else f"Volume {percent}%"
+                if output_device is not None:
+                    detail = output_device.description or output_device.name
+                else:
+                    detail = "No output"
+                output_tile.set_subtitle(detail)
+                output_tile.setToolTip("Switch audio output")
+            # The microphone is the input side; its mute state is independent
+            # of the output slider.
+            input_name = snapshot.default_input if snapshot is not None else None
+            input_device = next(
+                (
+                    device
+                    for device in snapshot.inputs
+                    if device.name == input_name
+                ),
+                None,
+            ) if snapshot is not None else None
+            input_muted = bool(input_device.muted) if input_device is not None else False
+            input_percent = int(input_device.volume) if input_device is not None else 0
+            self._set_tile("mic", input_muted, "Microphone")
+            mic_tile = self._tiles.get("mic")
+            if mic_tile is not None and snapshot is not None:
+                mic_tile.set_subtitle(
+                    "Muted" if input_muted else f"Input {input_percent}%"
                 )
-                mute_tile.setToolTip("Unmute" if muted else "Mute")
+                mic_tile.setToolTip(
+                    "Unmute microphone" if input_muted else "Mute microphone"
+                )
             # A cached snapshot predates the user's last volume change. Never
             # paint it over the sliders or the chosen device: only a fresh read
             # is allowed to move them. This is what made full volume jump back
@@ -1629,14 +1655,6 @@ class QuickSettings(ShieldedSurface):
             if pct is not None:
                 self.battery.setText(f" {pct}%")
                 self.battery.setIcon(images.asset_pixmap("battery.svg", 14))
-            battery_tile = self._tiles.get("battery")
-            if battery_tile is not None:
-                state_text = state.get("battery_state", "")
-                detail = f"{pct}%" if pct is not None else ""
-                if pct is not None and state_text:
-                    detail = f"{pct}% · {state_text}"
-                battery_tile.set_subtitle(detail)
-                battery_tile.setToolTip(detail or "Battery")
             night_on = quick_settings.night_light()
             self._set_tile("night", night_on, "Night Light")
             night_tile = self._tiles.get("night")
@@ -1658,6 +1676,22 @@ class QuickSettings(ShieldedSurface):
                 touchpad_tile.set_subtitle("Tap to click" if tap_on else "Tap off")
                 touchpad_tile.setToolTip(
                     "Tap to click on" if tap_on else "Tap to click off"
+                )
+            wwan_on = bool(state.get("wwan_enabled", False))
+            self._set_tile("wwan", wwan_on, "Mobile Network")
+            wwan_tile = self._tiles.get("wwan")
+            if wwan_tile is not None:
+                wwan_tile.set_subtitle("On" if wwan_on else "Off")
+                wwan_tile.setToolTip(
+                    "Mobile data on" if wwan_on else "Mobile data off"
+                )
+            awake_on = bool(state.get("stay_awake", quick_settings.stay_awake()))
+            self._set_tile("stay-awake", awake_on, "Stay Awake")
+            awake_tile = self._tiles.get("stay-awake")
+            if awake_tile is not None:
+                awake_tile.set_subtitle("On" if awake_on else "Off")
+                awake_tile.setToolTip(
+                    "Screen stays on" if awake_on else "Normal screen timeout"
                 )
 
     def _transition_running(self) -> bool:
@@ -1748,7 +1782,20 @@ class QuickSettings(ShieldedSurface):
         self._backend_then_refresh("bluetooth-connect", work)
 
     def _cycle_profile(self, _checked: bool = False) -> None:
-        self._show_page("power")
+        def work() -> None:
+            from oxide_settings import power
+
+            profiles, active = _safe(power.profiles, ([], None)) or ([], None)
+            names = [profile.name for profile in profiles]
+            if not names:
+                return
+            if active in names:
+                next_name = names[(names.index(active) + 1) % len(names)]
+            else:
+                next_name = names[0]
+            _safe(lambda: power.set_profile(next_name))
+
+        self._backend_then_refresh("power-cycle", work)
 
     def _set_profile(self, mode: str) -> None:
         from oxide_settings import power
@@ -1756,22 +1803,18 @@ class QuickSettings(ShieldedSurface):
         # Same pair as the other tiles: the main button and its arrow change
         # on the click, before the daemon confirms the profile.
         self._set_tile("power", mode != "balanced")
-        self._set_tile("saver", mode == "power-saver")
         self._backend_then_refresh(
             "power-profile",
             lambda: _safe(lambda: power.set_profile(mode)),
             snap_sizes=True,
         )
 
-    def _open_power_page(self) -> None:
-        self._show_page("power")
-
     def _toggle_night(self, checked: bool | None = None) -> None:
         tile = self._tiles.get("night")
         if checked is None:
-            checked = tile.body.isChecked() if tile is not None else not _pref(
-                "night-light"
-            ) == "on"
+            checked = tile.body.isChecked() if tile is not None else (
+                _pref("night-light") != "on"
+            )
         _set_pref("night-light", "on" if checked else "off")
         self._set_tile("night", bool(checked), "Night Light")
         if tile is not None:
@@ -1794,32 +1837,35 @@ class QuickSettings(ShieldedSurface):
 
         self._backend_then_refresh("airplane", work)
 
-    def _toggle_mute(self, checked: bool | None = None) -> None:
+    def _cycle_output(self) -> None:
+        def work() -> None:
+            from oxide_settings import sound
+
+            snapshot = _safe(sound.snapshot)
+            if snapshot is None or not snapshot.outputs:
+                return
+            names = [device.name for device in snapshot.outputs]
+            if not names:
+                return
+            try:
+                index = names.index(snapshot.default_output)
+            except ValueError:
+                index = -1
+            next_name = names[(index + 1) % len(names)]
+            _safe(lambda: sound.set_default(sound.OUTPUT, next_name))
+
+        self._backend_then_refresh("output-cycle", work)
+
+    def _toggle_mic(self, checked: bool | None = None) -> None:
         from oxide_settings import sound
 
-        tile = self._tiles.get("mute")
+        tile = self._tiles.get("mic")
         if checked is None:
             checked = tile.body.isChecked() if tile is not None else True
-        self._set_tile("mute", bool(checked), "Mute")
+        self._set_tile("mic", bool(checked), "Microphone")
         self._backend_then_refresh(
-            "mute-toggle",
-            lambda: _safe(lambda: sound.set_output_muted(bool(checked))),
-        )
-
-    def _toggle_saver(self, checked: bool | None = None) -> None:
-        from oxide_settings import power
-
-        tile = self._tiles.get("saver")
-        if checked is None:
-            checked = tile.body.isChecked() if tile is not None else True
-        self._set_tile("saver", bool(checked), "Battery Saver")
-        self._backend_then_refresh(
-            "saver-toggle",
-            lambda: _safe(
-                lambda: power.set_profile(
-                    "power-saver" if bool(checked) else "balanced"
-                )
-            ),
+            "mic-toggle",
+            lambda: _safe(lambda: sound.set_input_muted(bool(checked))),
         )
 
     def _toggle_dnd(self, checked: bool | None = None) -> None:
@@ -1858,6 +1904,99 @@ class QuickSettings(ShieldedSurface):
             lambda: _safe(
                 lambda: peripherals.set_value("touchpad-tap-to-click", enabled)
             ),
+        )
+
+    def _toggle_wwan(self, checked: bool | None = None) -> None:
+        from oxide_settings import network
+
+        tile = self._tiles.get("wwan")
+        if checked is None:
+            checked = tile.body.isChecked() if tile is not None else True
+        enabled = bool(checked)
+        self._set_tile("wwan", enabled, "Mobile Network")
+        if tile is not None:
+            tile.set_subtitle("On" if enabled else "Off")
+            tile.setToolTip("Mobile data on" if enabled else "Mobile data off")
+        self._backend_then_refresh(
+            "wwan-toggle",
+            lambda: _safe(lambda: network.set_wwan_enabled(enabled)),
+        )
+
+    def _restore_stay_awake(self) -> None:
+        def work():
+            from oxide_settings import power
+
+            return power.inhibit_idle()
+
+        def done(cookie) -> None:
+            if cookie is None:
+                self._stay_awake_cookie = None
+                try:
+                    quick_settings.set_stay_awake(False)
+                except OSError:
+                    pass
+                self._set_tile("stay-awake", False, "Stay Awake")
+                awake_tile = self._tiles.get("stay-awake")
+                if awake_tile is not None:
+                    awake_tile.set_subtitle("Off")
+                if self._last_state is not None:
+                    self._last_state = {**self._last_state, "stay_awake": False}
+                return
+            self._stay_awake_cookie = int(cookie)
+
+        tasks.run_async(work, done, lambda _error: done(None))
+
+    def _toggle_stay_awake(self, checked: bool | None = None) -> None:
+        tile = self._tiles.get("stay-awake")
+        if checked is None:
+            checked = tile.body.isChecked() if tile is not None else True
+        enabled = bool(checked)
+        self._set_tile("stay-awake", enabled, "Stay Awake")
+        if tile is not None:
+            tile.set_subtitle("On" if enabled else "Off")
+            tile.setToolTip(
+                "Screen stays on" if enabled else "Normal screen timeout"
+            )
+        outcome: dict[str, int | None] = {"cookie": None}
+
+        def work() -> None:
+            from oxide_settings import power
+
+            if enabled:
+                outcome["cookie"] = _safe(power.inhibit_idle)
+                return
+            cookie = self._stay_awake_cookie
+            self._stay_awake_cookie = None
+            if cookie is not None:
+                _safe(lambda: power.release_idle(cookie))
+
+        def done(_result) -> None:
+            actual = False
+            if enabled:
+                cookie = outcome["cookie"]
+                if cookie is None:
+                    self._stay_awake_cookie = None
+                    self._set_tile("stay-awake", False, "Stay Awake")
+                    failed_tile = self._tiles.get("stay-awake")
+                    if failed_tile is not None:
+                        failed_tile.set_subtitle("Off")
+                        failed_tile.setToolTip("Normal screen timeout")
+                else:
+                    self._stay_awake_cookie = int(cookie)
+                    actual = True
+            try:
+                quick_settings.set_stay_awake(actual)
+            except OSError:
+                pass
+            if self._last_state is not None:
+                self._last_state = {**self._last_state, "stay_awake": actual}
+
+        self._writer.submit(
+            "stay-awake",
+            work,
+            coalesce=False,
+            done=done,
+            failed=lambda _error: done(None),
         )
 
     def _set_volume(self) -> None:
@@ -1970,12 +2109,6 @@ class QuickSettings(ShieldedSurface):
         # the closing dialog only appears if something stalls.
         self._set_confirming(True)
         self.panel.confirm_session(what, None)
-
-    def _tile_logout(self) -> None:
-        self._ask_confirm("logout")
-
-    def _tile_shutdown(self) -> None:
-        self._ask_confirm("shutdown")
 
     def _open_settings(self) -> None:
         import subprocess

@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import dbus
+
 POWER_PROFILES = "net.hadess.PowerProfiles"
 POWER_PROFILES_PATH = "/net/hadess/PowerProfiles"
 POWER_PROFILES_INTERFACE = "net.hadess.PowerProfiles"
@@ -144,6 +146,52 @@ def profiles() -> tuple[list[Profile], str | None]:
             )
         )
     return found, active
+
+
+SCREENSAVER_NAME = "org.freedesktop.ScreenSaver"
+SCREENSAVER_PATH = "/ScreenSaver"
+
+
+def inhibit_idle(reason: str = "Stay awake") -> int | None:
+    """Ask the session's screensaver to keep the screen and session awake.
+
+    The returned cookie belongs to the caller's bus name; keep it until
+    ``release_idle``. The compositor owns the interface, and without a session
+    the call fails cleanly with ``None``.
+    """
+    try:
+        reply = dbus.call(
+            dbus.bus(system=False),
+            SCREENSAVER_NAME,
+            SCREENSAVER_PATH,
+            SCREENSAVER_NAME,
+            "Inhibit",
+            "(ss)",
+            ("Oxide Desktop", reason),
+            "(u)",
+            timeout=2000,
+        )
+        return int(reply.unpack()[0])
+    except (dbus.DBusError, ValueError, TypeError):
+        return None
+
+
+def release_idle(cookie: int) -> None:
+    """Release an idle inhibitor obtained with ``inhibit_idle``."""
+    try:
+        dbus.call(
+            dbus.bus(system=False),
+            SCREENSAVER_NAME,
+            SCREENSAVER_PATH,
+            SCREENSAVER_NAME,
+            "UnInhibit",
+            "(u)",
+            (int(cookie),),
+            None,
+            timeout=2000,
+        )
+    except (dbus.DBusError, ValueError, TypeError):
+        pass
 
 
 def set_profile(name: str) -> None:

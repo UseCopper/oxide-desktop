@@ -54,18 +54,23 @@ class QuickSettingsPageTests(unittest.TestCase):
             ["Wi-Fi", "Bluetooth", "Power Mode", "Night Light", "Airplane Mode"],
         )
         available = titles(page.available_group)
-        self.assertIn("Mute", available)
+        self.assertIn("Audio Output", available)
+        self.assertIn("Microphone", available)
         self.assertIn("Do Not Disturb", available)
-        self.assertIn("Battery", available)
+        self.assertIn("Mobile Network", available)
+        self.assertIn("Stay Awake", available)
+        # No duplicates of the top strip or upper-menu sliders.
+        for duplicate in ("Mute", "Battery", "Battery Saver", "Lock", "Settings", "Log Out", "Shut Down"):
+            self.assertNotIn(duplicate, available)
 
     def test_adding_a_tile_saves_it_and_moves_it_between_groups(self) -> None:
         from oxide_settings_qt.pages.quick import QuickSettingsPage
 
         page = QuickSettingsPage()
-        page._add("mute")
-        self.assertEqual(quick.tiles()[-1], "mute")
-        self.assertIn("Mute", titles(page.active_group))
-        self.assertNotIn("Mute", titles(page.available_group))
+        page._add("dnd")
+        self.assertEqual(quick.tiles()[-1], "dnd")
+        self.assertIn("Do Not Disturb", titles(page.active_group))
+        self.assertNotIn("Do Not Disturb", titles(page.available_group))
 
     def test_removing_a_tile_saves_it_and_returns_it_available(self) -> None:
         from oxide_settings_qt.pages.quick import QuickSettingsPage
@@ -95,7 +100,7 @@ class QuickSettingsPageTests(unittest.TestCase):
 
         page = QuickSettingsPage()
         page._remove("wifi")
-        page._add("dnd")
+        page._add("mic")
         page._reset()
         self.assertEqual(quick.tiles(), quick.default_tiles())
         self.assertEqual(

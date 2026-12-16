@@ -48,7 +48,7 @@ TILES: tuple[Tile, ...] = (
     Tile(
         "power",
         "Power Mode",
-        "Choose Balanced, Power Saver or Performance.",
+        "Switch between Balanced, Power Saver and Performance.",
         "bolt.svg",
         "power",
         default=True,
@@ -70,32 +70,25 @@ TILES: tuple[Tile, ...] = (
         default=True,
     ),
     Tile(
-        "mute",
-        "Mute",
-        "Mute or unmute the default audio output.",
-        "volume-off.svg",
-        "sound",
-    ),
-    Tile(
-        "battery",
-        "Battery",
-        "Show battery level and charging state.",
-        "battery.svg",
-        "battery",
-    ),
-    Tile(
-        "saver",
-        "Battery Saver",
-        "Switch between Power Saver and Balanced.",
-        "leaf.svg",
-        "leaf",
-    ),
-    Tile(
         "dnd",
         "Do Not Disturb",
         "Silence notification banners and sounds.",
         "notifications.svg",
         "notifications",
+    ),
+    Tile(
+        "output",
+        "Audio Output",
+        "Switch the default speakers or headphones.",
+        "volume-2.svg",
+        "headphones",
+    ),
+    Tile(
+        "mic",
+        "Microphone",
+        "Mute or unmute the default microphone.",
+        "microphone.svg",
+        "microphone",
     ),
     Tile(
         "touchpad",
@@ -105,37 +98,32 @@ TILES: tuple[Tile, ...] = (
         "touchpad",
     ),
     Tile(
-        "lock",
-        "Lock",
-        "Lock the screen now.",
-        "lock.svg",
-        "lock",
+        "wwan",
+        "Mobile Network",
+        "Turn mobile data on or off.",
+        "signal.svg",
+        "signal",
     ),
     Tile(
-        "settings",
-        "Settings",
-        "Open Oxide Settings.",
-        "settings.svg",
-        "settings",
-    ),
-    Tile(
-        "logout",
-        "Log Out",
-        "Close apps and return to the login screen.",
-        "logout.svg",
-        "logout",
-    ),
-    Tile(
-        "shutdown",
-        "Shut Down",
-        "Close apps and power off the computer.",
-        "power.svg",
-        "shutdown",
+        "stay-awake",
+        "Stay Awake",
+        "Keep the screen on and stop the session from sleeping.",
+        "sun.svg",
+        "sun",
     ),
 )
 
 TILE_BY_ID: dict[str, Tile] = {tile.id: tile for tile in TILES}
 DEFAULT_TILES: tuple[str, ...] = tuple(tile.id for tile in TILES if tile.default)
+REMOVED_TILES: tuple[str, ...] = (
+    "mute",
+    "battery",
+    "saver",
+    "lock",
+    "settings",
+    "logout",
+    "shutdown",
+)
 
 
 def config_path() -> Path:
@@ -250,3 +238,11 @@ def night_light() -> bool:
 
 def set_night_light(enabled: bool) -> None:
     set_pref("night-light", "on" if enabled else "off")
+
+
+def stay_awake() -> bool:
+    return _flag("stay-awake", False)
+
+
+def set_stay_awake(enabled: bool) -> None:
+    set_pref("stay-awake", "on" if enabled else "off")
