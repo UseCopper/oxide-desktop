@@ -44,6 +44,7 @@ from .pages import (
     NetworkPage,
     PowerPage,
     PrintersPage,
+    QuickSettingsPage,
     SoundPage,
     UsersPage,
     WifiPage,
@@ -316,7 +317,7 @@ class SidebarTree(QTreeWidget):
 
 
 GROUPS: list[tuple[str, list[type]]] = [
-    ("Desktop", [AppearancePage]),
+    ("Desktop", [AppearancePage, QuickSettingsPage]),
     ("Connectivity", [NetworkPage, WifiPage, BluetoothPage]),
     ("Peripherals", [DisplayPage, SoundPage, MousePage, KeyboardPage]),
     ("System", [UsersPage, PowerPage, DriversPage, DateTimePage]),

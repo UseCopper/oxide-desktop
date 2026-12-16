@@ -15,6 +15,7 @@ from PySide6.QtCore import (
     QAbstractAnimation,
     QDate,
     QEasingCurve,
+    QFileSystemWatcher,
     QPoint,
     QPropertyAnimation,
     QSize,
@@ -40,6 +41,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from oxide_settings import quick as quick_settings
 
 from . import config, images, tasks, theme
 from .status import _volume_icon, _wifi_icon
@@ -111,6 +114,7 @@ def _warm_settings_imports() -> None:
         bluetooth,
         display,
         network,
+        peripherals,
         power,
         sound,
     )
@@ -128,35 +132,16 @@ def _warm_settings_imports() -> None:
 
 
 def _pref(key: str, default: str = "") -> str:
-    path = config.config_dir() / "quick.conf"
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            name, separator, value = line.partition("=")
-            if separator and name.strip() == key:
-                return value.strip()
-    except OSError:
-        pass
-    return default
+        return quick_settings.pref(key, default)
+    except Exception:  # noqa: BLE001 - a broken file is no preference
+        return default
 
 
 def _set_pref(key: str, value: str) -> None:
-    path = config.config_dir() / "quick.conf"
-    values: dict[str, str] = {}
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            name, separator, item = line.partition("=")
-            if separator:
-                values[name.strip()] = item.strip()
-    except OSError:
-        pass
-    values[key] = value
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            "".join(f"{name}={item}\n" for name, item in sorted(values.items())),
-            encoding="utf-8",
-        )
-    except OSError:
+        quick_settings.set_pref(key, value)
+    except Exception:  # noqa: BLE001 - a read-only config is not a crash
         pass
 
 
@@ -200,6 +185,7 @@ class QuickTile(QFrame):
         icon_name: str,
         action,
         parent=None,
+        checkable: bool = True,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("QuickTile")
@@ -217,7 +203,7 @@ class QuickTile(QFrame):
         # the icon and labels ride along with it as one piece.
         self.body = QPushButton(self)
         self.body.setObjectName("QuickTileBody")
-        self.body.setCheckable(True)
+        self.body.setCheckable(checkable)
         # A button with a layout gets a Fixed vertical policy; the body must
         # fill the row instead.
         self.body.setSizePolicy(
@@ -275,7 +261,8 @@ class QuickTile(QFrame):
         line.addWidget(self.body, 1)
 
     def set_checked(self, checked: bool) -> None:
-        self.body.setChecked(checked)
+        if self.body.isCheckable():
+            self.body.setChecked(checked)
 
     def _press_tile(self) -> None:
         # Only the main button dips, content riding along with it; the arrow
@@ -426,6 +413,8 @@ class QuickSettings(ShieldedSurface):
         self._page_serial = 0
         self._tiles: dict[str, QuickTile] = {}
         self._arrows: dict[str, QPushButton] = {}
+        self._tile_rows: list[tuple[QWidget, tuple[str, ...]]] = []
+        self._tiles_order = tuple(quick_settings.tiles())
         # Which pages their hardware allows; everything is available until a
         # real answer says otherwise.
         self._page_availability: dict[str, bool] = {}
@@ -448,6 +437,16 @@ class QuickSettings(ShieldedSurface):
         # The volume slider rows' icons, kept so they can follow the level.
         self._volume_icons: list = []
         self._build()
+        # Settings -> Quick Settings owns this file; watch its directory so
+        # adding, removing or reordering tiles shows up live.
+        self._config_watch = QFileSystemWatcher(self)
+        self._config_dir = quick_settings.config_path().parent
+        try:
+            self._config_dir.mkdir(parents=True, exist_ok=True)
+            self._config_watch.addPath(str(self._config_dir))
+        except OSError:
+            pass
+        self._config_watch.directoryChanged.connect(self._quick_config_changed)
         # The first open must show real values, not the sliders' construction
         # defaults. Warm the cache while the menu is still hidden; opening
         # later paints this snapshot instantly and only corrects it in the
@@ -547,38 +546,13 @@ class QuickSettings(ShieldedSurface):
         self.backlight_row = self._slider_strip(page, "sun.svg", self.backlight)
         layout.addWidget(self.backlight_row)
 
-        grid = QVBoxLayout()
-        # Air between rows keeps each button's bottom outline separate from
-        # the next row's top outline.
-        grid.setSpacing(TILE_GAP)
-        # Rows are widgets of their own so an empty row can leave the layout
-        # entirely (with its gap) when the hardware behind it is missing.
-        self._tile_rows: list[tuple[QWidget, tuple[str, ...]]] = []
-        for row in (
-            (
-                ("wifi", "Wi-Fi", "wifi.svg", self._toggle_wifi, "wifi"),
-                ("bluetooth", "Bluetooth", "bluetooth.svg", self._toggle_bluetooth, "bluetooth"),
-            ),
-            (
-                ("power", "Power Mode", "bolt.svg", self._cycle_profile, "power"),
-                ("night", "Night Light", "moon.svg", self._toggle_night, None),
-            ),
-            (
-                ("airplane", "Airplane Mode", "airplane.svg", self._toggle_airplane, None),
-            ),
-        ):
-            row_widget = QWidget(page)
-            row_widget.setObjectName("QuickTileRow")
-            line = QHBoxLayout(row_widget)
-            line.setContentsMargins(0, 0, 0, 0)
-            line.setSpacing(TILE_GAP)
-            keys: list[str] = []
-            for spec in row:
-                keys.append(spec[0])
-                line.addWidget(self._tile(*spec), 1)
-            grid.addWidget(row_widget)
-            self._tile_rows.append((row_widget, tuple(keys)))
-        layout.addLayout(grid)
+        self._tile_grid_widget = QWidget(page)
+        self._tile_grid_widget.setObjectName("QuickTileGrid")
+        self._tile_grid_layout = QVBoxLayout(self._tile_grid_widget)
+        self._tile_grid_layout.setContentsMargins(0, 0, 0, 0)
+        self._tile_grid_layout.setSpacing(TILE_GAP)
+        layout.addWidget(self._tile_grid_widget)
+        self._populate_tiles()
         return page
 
     @staticmethod
@@ -673,8 +647,11 @@ class QuickSettings(ShieldedSurface):
         icon_name: str,
         action,
         page: str | None,
+        checkable: bool = True,
     ) -> QWidget:
-        item = QuickTile(key, text, icon_name, action, self.viewport)
+        item = QuickTile(
+            key, text, icon_name, action, self.viewport, checkable=checkable
+        )
         item.setFixedHeight(TILE_HEIGHT)
         self._tiles[key] = item
 
@@ -689,6 +666,104 @@ class QuickSettings(ShieldedSurface):
             self._arrows[key] = arrow
         return item
 
+    def _tile_spec(
+        self, key: str
+    ) -> tuple[str, str, object, str | None, bool] | None:
+        """The panel behaviour behind one catalog tile id."""
+        tile = quick_settings.TILE_BY_ID.get(key)
+        if tile is None:
+            return None
+        definitions = {
+            "wifi": (self._toggle_wifi, "wifi", True),
+            "bluetooth": (self._toggle_bluetooth, "bluetooth", True),
+            "power": (self._cycle_profile, "power", True),
+            "night": (self._toggle_night, None, True),
+            "airplane": (self._toggle_airplane, None, True),
+            "mute": (self._toggle_mute, "sound", True),
+            "battery": (self._open_power_page, None, False),
+            "saver": (self._toggle_saver, None, True),
+            "dnd": (self._toggle_dnd, None, True),
+            "touchpad": (self._toggle_touchpad, None, True),
+            "lock": (self._lock, None, False),
+            "settings": (self._open_settings, None, False),
+            "logout": (self._tile_logout, None, False),
+            "shutdown": (self._tile_shutdown, None, False),
+        }
+        action, page, checkable = definitions.get(
+            key, (self._no_tile_action, None, False)
+        )
+        return tile.title, tile.icon, action, page, checkable
+
+    def _no_tile_action(self) -> None:
+        pass
+
+    def _populate_tiles(self) -> None:
+        """(Re)build the tile grid from the remembered order."""
+        for row_widget, _keys in self._tile_rows:
+            self._tile_grid_layout.removeWidget(row_widget)
+            row_widget.hide()
+            row_widget.setParent(None)
+            row_widget.deleteLater()
+        self._tile_rows = []
+        self._tiles = {}
+        self._arrows = {}
+
+        specs = []
+        for key in quick_settings.tiles():
+            spec = self._tile_spec(key)
+            if spec is not None:
+                title, icon_name, action, page, checkable = spec
+                specs.append((key, title, icon_name, action, page, checkable))
+        for start in range(0, len(specs), 2):
+            row_specs = specs[start : start + 2]
+            row_widget = QWidget(self._tile_grid_widget)
+            row_widget.setObjectName("QuickTileRow")
+            line = QHBoxLayout(row_widget)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(TILE_GAP)
+            keys: list[str] = []
+            for key, title, icon_name, action, page, checkable in row_specs:
+                keys.append(key)
+                line.addWidget(
+                    self._tile(
+                        key, title, icon_name, action, page, checkable=checkable
+                    ),
+                    1,
+                )
+            self._tile_grid_layout.addWidget(row_widget)
+            self._tile_rows.append((row_widget, tuple(keys)))
+        self._tile_grid_widget.setVisible(bool(specs))
+
+    def _quick_config_changed(self, _directory: str = "") -> None:
+        if str(self._config_dir) not in self._config_watch.directories():
+            try:
+                self._config_watch.addPath(str(self._config_dir))
+            except OSError:
+                pass
+        order = tuple(quick_settings.tiles())
+        if order == self._tiles_order:
+            return
+        self._tiles_order = order
+        self._reload_tiles()
+
+    def _reload_tiles(self) -> None:
+        self._populate_tiles()
+        state = self._last_state
+        if state is not None:
+            self._apply_state("main", state, snap_sizes=False, cached=True)
+            backlight = state.get("brightness") is not None
+            sound = state.get("sound_available", True)
+            rows = self._rows_for_state(state)
+        else:
+            from oxide_settings import display as _display
+
+            backlight = _safe(_display.brightness) is not None
+            sound = True
+            rows = self._visible_main_rows()
+        self._fit_viewport(backlight, sound, rows=rows)
+        if self.is_open():
+            self.panel.update_mask()
+
     def _subpage(
         self, title: str, switch: QuickSwitch | None = None
     ) -> tuple[QWidget, QVBoxLayout]:
@@ -701,7 +776,7 @@ class QuickSettings(ShieldedSurface):
 
     def _wifi_page(self) -> QWidget:
         self.wifi_switch = QuickSwitch()
-        self.wifi_switch.toggled.connect(lambda _checked: self._toggle_wifi())
+        self.wifi_switch.toggled.connect(self._toggle_wifi)
         page, layout = self._subpage("Wi-Fi", self.wifi_switch)
         self._wifi_networks = QListWidget()
         self._wifi_networks.setObjectName("QuickList")
@@ -713,9 +788,7 @@ class QuickSettings(ShieldedSurface):
 
     def _bluetooth_page(self) -> QWidget:
         self.bluetooth_switch = QuickSwitch()
-        self.bluetooth_switch.toggled.connect(
-            lambda _checked: self._toggle_bluetooth()
-        )
+        self.bluetooth_switch.toggled.connect(self._toggle_bluetooth)
         page, layout = self._subpage("Bluetooth", self.bluetooth_switch)
         self._bluetooth_devices = QListWidget()
         self._bluetooth_devices.setObjectName("QuickList")
@@ -1094,9 +1167,12 @@ class QuickSettings(ShieldedSurface):
             )
 
     def _set_tile(self, key: str, checked: bool, text: str | None = None) -> None:
-        self._tiles[key].set_checked(checked)
+        tile = self._tiles.get(key)
+        if tile is None:
+            return
+        tile.set_checked(checked)
         if text is not None:
-            self._tiles[key].set_title(text)
+            tile.set_title(text)
         arrow = self._arrows.get(key)
         if arrow is not None:
             arrow.setProperty("active", "true" if checked else "false")
@@ -1106,22 +1182,35 @@ class QuickSettings(ShieldedSurface):
 
     def _visible_main_rows(self) -> int:
         """How many tile rows are actually on the main page right now."""
-        rows = getattr(self, "_tile_rows", None)
-        if not rows:
+        if not hasattr(self, "_tile_rows"):
             return GRID_ROWS
-        return sum(1 for row, _keys in rows if not row.isHidden())
+        return sum(1 for row, _keys in self._tile_rows if not row.isHidden())
+
+    def _presence_for_state(self, state: dict) -> dict[str, bool]:
+        sound = bool(state.get("sound_available", True))
+        power = bool(state.get("power_available", True))
+        return {
+            "wifi": bool(state.get("wifi_available", True)),
+            "bluetooth": bool(state.get("bt_available", True)),
+            "power": power,
+            "saver": power,
+            "night": True,
+            "airplane": state.get("airplane") is not None,
+            "mute": sound,
+            "battery": state.get("battery_pct") is not None,
+            "dnd": True,
+            "touchpad": bool(state.get("touchpad_available", False)),
+            "lock": True,
+            "settings": True,
+            "logout": True,
+            "shutdown": True,
+        }
 
     def _rows_for_state(self, state: dict | None) -> int:
         """How many tile rows a state's hardware leaves visible."""
         if state is None:
             return self._visible_main_rows()
-        present = {
-            "wifi": bool(state.get("wifi_available", True)),
-            "bluetooth": bool(state.get("bt_available", True)),
-            "power": bool(state.get("power_available", True)),
-            "airplane": state.get("airplane") is not None,
-            "night": True,
-        }
+        present = self._presence_for_state(state)
         return sum(
             1
             for _row, keys in self._tile_rows
@@ -1151,7 +1240,7 @@ class QuickSettings(ShieldedSurface):
         """The main page's height for whichever slider rows and tile rows exist."""
         if rows is None:
             rows = GRID_ROWS
-        rows = max(0, min(GRID_ROWS, int(rows)))
+        rows = max(0, int(rows))
         height = STATUS_HEIGHT
         if sound:
             height += PAGE_SPACING + SLIDER_ROW_HEIGHT
@@ -1182,11 +1271,12 @@ class QuickSettings(ShieldedSurface):
         if state is not None:
             has_backlight = state.get("brightness") is not None
             has_sound = state.get("sound_available", True)
-            rows = self._rows_for_state(state) if name == "main" else GRID_ROWS
+            main_rows = self._rows_for_state(state)
         else:
             has_backlight = _safe(display.brightness) is not None
             has_sound = True
-            rows = self._visible_main_rows() if name == "main" else GRID_ROWS
+            main_rows = self._visible_main_rows()
+        rows = main_rows if name == "main" else max(GRID_ROWS, main_rows)
         height = self._main_height(has_backlight, has_sound, rows)
         return WIDTH, height
 
@@ -1217,24 +1307,16 @@ class QuickSettings(ShieldedSurface):
         bluetooth = state.get("bt_available", True)
         power = state.get("power_available", True)
         sound = state.get("sound_available", True)
-        airplane = state.get("airplane") is not None
-        presence = {
-            "wifi": wifi,
-            "bluetooth": bluetooth,
-            "power": power,
-            "airplane": airplane,
-            "night": True,
-        }
-        for key, present in presence.items():
-            tile = self._tiles.get(key)
-            if tile is not None:
-                tile.setVisible(present)
+        presence = self._presence_for_state(state)
+        for key, tile in self._tiles.items():
+            present = presence.get(key, True)
+            tile.setVisible(present)
             arrow = self._arrows.get(key)
             if arrow is not None:
                 arrow.setVisible(present)
         # An empty row must leave the layout too, otherwise its fixed tile
         # height still reserves a blank band in the plate.
-        for row_widget, keys in getattr(self, "_tile_rows", []):
+        for row_widget, keys in self._tile_rows:
             row_widget.setVisible(any(presence.get(key, True) for key in keys))
         self.volume_row.setVisible(sound)
         self._page_availability = {
@@ -1323,7 +1405,7 @@ class QuickSettings(ShieldedSurface):
     @staticmethod
     def _collect_state() -> dict:
         """Every daemon read for one refresh; runs off the GUI thread."""
-        from oxide_settings import bluetooth, display, network, power, sound
+        from oxide_settings import bluetooth, display, network, peripherals, power, sound
 
         networks = _safe(lambda: network.wifi_networks(False), []) or []
         adapters = _safe(bluetooth.adapters, []) or []
@@ -1332,6 +1414,11 @@ class QuickSettings(ShieldedSurface):
         snapshot = _safe(sound.snapshot)
         battery = _safe(_battery)
         airplane = _safe(network.airplane_mode)
+        _mouse, touchpad = _safe(peripherals.hardware, (False, False)) or (
+            False,
+            False,
+        )
+        touchpad_input = _safe(peripherals.current)
         active_network = next((item for item in networks if item.active), None)
         return {
             # Hardware presence, decided from data this read already had
@@ -1360,6 +1447,12 @@ class QuickSettings(ShieldedSurface):
             "snapshot": snapshot,
             "brightness": _safe(display.brightness),
             "battery_pct": battery.percent if battery is not None else None,
+            "battery_state": battery.state_text if battery is not None else "",
+            "dnd": _safe(quick_settings.do_not_disturb, False),
+            "touchpad_available": bool(touchpad),
+            "touchpad_tap": bool(
+                getattr(touchpad_input, "touchpad_tap_to_click", True)
+            ),
         }
 
     def _apply_state(
@@ -1369,13 +1462,15 @@ class QuickSettings(ShieldedSurface):
             enabled = state["wifi_enabled"]
             active = state["wifi_active"]
             icon = _wifi_icon(enabled, active, state["wifi_strength"])
-            self._tiles["wifi"].set_icon_pixmap(images.asset_pixmap(icon, 22))
+            wifi_tile = self._tiles.get("wifi")
+            if wifi_tile is not None:
+                wifi_tile.set_icon_pixmap(images.asset_pixmap(icon, 22))
+                self._set_tile("wifi", enabled, "Wi-Fi")
+                wifi_tile.set_subtitle(active)
+                wifi_tile.setToolTip(active or "Wi-Fi off")
             status_bar = getattr(self.panel, "bar", None)
             if status_bar is not None and hasattr(status_bar, "set_wifi_icon"):
                 status_bar.set_wifi_icon(icon)
-            self._set_tile("wifi", enabled, "Wi-Fi")
-            self._tiles["wifi"].set_subtitle(active)
-            self._tiles["wifi"].setToolTip(active or "Wi-Fi off")
             self.wifi_switch.set_checked(enabled)
             if name == "wifi":
                 self._wifi_networks.clear()
@@ -1385,17 +1480,21 @@ class QuickSettings(ShieldedSurface):
         if name == "main":
             airplane = state.get("airplane")
             self._set_tile("airplane", bool(airplane), "Airplane Mode")
-            self._tiles["airplane"].set_subtitle("All radios off" if airplane else "")
-            self._tiles["airplane"].setToolTip(
-                "Radios are off" if airplane else "Airplane Mode"
-            )
+            airplane_tile = self._tiles.get("airplane")
+            if airplane_tile is not None:
+                airplane_tile.set_subtitle("All radios off" if airplane else "")
+                airplane_tile.setToolTip(
+                    "Radios are off" if airplane else "Airplane Mode"
+                )
 
         if name in ("main", "bluetooth"):
             powered = state["bt_powered"]
             connected = state["bt_connected"]
             self._set_tile("bluetooth", powered, "Bluetooth")
-            self._tiles["bluetooth"].set_subtitle(connected)
-            self._tiles["bluetooth"].setToolTip(connected or "Bluetooth off")
+            bluetooth_tile = self._tiles.get("bluetooth")
+            if bluetooth_tile is not None:
+                bluetooth_tile.set_subtitle(connected)
+                bluetooth_tile.setToolTip(connected or "Bluetooth off")
             self.bluetooth_switch.set_checked(powered)
             if name == "bluetooth":
                 self._bluetooth_devices.clear()
@@ -1410,7 +1509,17 @@ class QuickSettings(ShieldedSurface):
                 "performance": "Performance",
             }.get(active or "", "Balanced")
             self._set_tile("power", active not in (None, "balanced"), "Power Mode")
-            self._tiles["power"].set_subtitle(label)
+            power_tile = self._tiles.get("power")
+            if power_tile is not None:
+                power_tile.set_subtitle(label)
+            saver = active == "power-saver"
+            self._set_tile("saver", saver, "Battery Saver")
+            saver_tile = self._tiles.get("saver")
+            if saver_tile is not None:
+                saver_tile.set_subtitle("On" if saver else "Off")
+                saver_tile.setToolTip(
+                    "Using Power Saver" if saver else "Using Balanced"
+                )
             if name == "power":
                 for key, button in self._profiles.items():
                     button.setChecked(key == active)
@@ -1447,6 +1556,18 @@ class QuickSettings(ShieldedSurface):
             status_bar = getattr(self.panel, "bar", None)
             if status_bar is not None and hasattr(status_bar, "set_volume_icon"):
                 status_bar.set_volume_icon(icon_name)
+            self._set_tile("mute", muted, "Mute")
+            mute_tile = self._tiles.get("mute")
+            if mute_tile is not None and snapshot is not None:
+                mute_tile.set_icon_pixmap(
+                    images.asset_pixmap(
+                        "volume-off.svg" if muted else "volume.svg", 22
+                    )
+                )
+                mute_tile.set_subtitle(
+                    "Muted" if muted else f"Volume {percent}%"
+                )
+                mute_tile.setToolTip("Unmute" if muted else "Mute")
             # A cached snapshot predates the user's last volume change. Never
             # paint it over the sliders or the chosen device: only a fresh read
             # is allowed to move them. This is what made full volume jump back
@@ -1496,7 +1617,11 @@ class QuickSettings(ShieldedSurface):
         # transition preloads the next page's data first and animates to its
         # size, so a snap here would undo the morph mid-flight.
         if snap_sizes and not self._transition_running():
-            self._fit_viewport(level is not None, state.get("sound_available", True))
+            self._fit_viewport(
+                level is not None,
+                state.get("sound_available", True),
+                rows=self._rows_for_state(state),
+            )
 
         if name == "main":
             pct = state["battery_pct"]
@@ -1504,7 +1629,36 @@ class QuickSettings(ShieldedSurface):
             if pct is not None:
                 self.battery.setText(f" {pct}%")
                 self.battery.setIcon(images.asset_pixmap("battery.svg", 14))
-            self._set_tile("night", _pref("night-light") == "on")
+            battery_tile = self._tiles.get("battery")
+            if battery_tile is not None:
+                state_text = state.get("battery_state", "")
+                detail = f"{pct}%" if pct is not None else ""
+                if pct is not None and state_text:
+                    detail = f"{pct}% · {state_text}"
+                battery_tile.set_subtitle(detail)
+                battery_tile.setToolTip(detail or "Battery")
+            night_on = quick_settings.night_light()
+            self._set_tile("night", night_on, "Night Light")
+            night_tile = self._tiles.get("night")
+            if night_tile is not None:
+                night_tile.set_subtitle("On" if night_on else "Off")
+                night_tile.setToolTip("Night Light on" if night_on else "Night Light off")
+            dnd_on = bool(state.get("dnd", quick_settings.do_not_disturb()))
+            self._set_tile("dnd", dnd_on, "Do Not Disturb")
+            dnd_tile = self._tiles.get("dnd")
+            if dnd_tile is not None:
+                dnd_tile.set_subtitle("On" if dnd_on else "Off")
+                dnd_tile.setToolTip(
+                    "Silencing notifications" if dnd_on else "Notifications on"
+                )
+            tap_on = bool(state.get("touchpad_tap", True))
+            self._set_tile("touchpad", tap_on, "Touchpad")
+            touchpad_tile = self._tiles.get("touchpad")
+            if touchpad_tile is not None:
+                touchpad_tile.set_subtitle("Tap to click" if tap_on else "Tap off")
+                touchpad_tile.setToolTip(
+                    "Tap to click on" if tap_on else "Tap to click off"
+                )
 
     def _transition_running(self) -> bool:
         """Whether a page slide or size morph is still playing."""
@@ -1532,16 +1686,22 @@ class QuickSettings(ShieldedSurface):
         # both reach the daemon, in order, instead of collapsing latest-wins.
         self._writer.submit(key, work, coalesce=False, done=refresh, failed=refresh)
 
-    def _toggle_wifi(self, _checked: bool = False) -> None:
+    def _toggle_wifi(self, checked: bool | None = None) -> None:
         from oxide_settings import network
 
+        tile = self._tiles.get("wifi")
+        if checked is None:
+            checked = (
+                tile.body.isChecked()
+                if tile is not None
+                else not _safe(network.wifi_enabled, False)
+            )
         # Qt has already flipped the checkable main button; bring its
         # connected arrow along now, not a daemon read later.
-        self._set_tile("wifi", self._tiles["wifi"].body.isChecked())
+        self._set_tile("wifi", bool(checked))
 
         def work() -> None:
-            value = not _safe(network.wifi_enabled, False)
-            _safe(lambda: network.set_wifi_enabled(value))
+            _safe(lambda: network.set_wifi_enabled(bool(checked)))
 
         self._backend_then_refresh("wifi-toggle", work, snap_sizes=True)
 
@@ -1552,19 +1712,20 @@ class QuickSettings(ShieldedSurface):
             "wifi-connect", lambda: _safe(lambda: network.connect_wifi(ssid))
         )
 
-    def _toggle_bluetooth(self, _checked: bool = False) -> None:
+    def _toggle_bluetooth(self, checked: bool | None = None) -> None:
         from oxide_settings import bluetooth
 
+        tile = self._tiles.get("bluetooth")
+        if checked is None:
+            checked = tile.body.isChecked() if tile is not None else True
         # The body and its connected arrow change together, on the click.
-        self._set_tile("bluetooth", self._tiles["bluetooth"].body.isChecked())
+        self._set_tile("bluetooth", bool(checked))
 
         def work() -> None:
             adapters = _safe(bluetooth.adapters, []) or []
             if adapters:
                 _safe(
-                    lambda: bluetooth.set_powered(
-                        adapters[0].path, not bool(adapters[0].powered)
-                    )
+                    lambda: bluetooth.set_powered(adapters[0].path, bool(checked))
                 )
 
         self._backend_then_refresh("bluetooth-toggle", work, snap_sizes=True)
@@ -1595,24 +1756,109 @@ class QuickSettings(ShieldedSurface):
         # Same pair as the other tiles: the main button and its arrow change
         # on the click, before the daemon confirms the profile.
         self._set_tile("power", mode != "balanced")
+        self._set_tile("saver", mode == "power-saver")
         self._backend_then_refresh(
             "power-profile",
             lambda: _safe(lambda: power.set_profile(mode)),
             snap_sizes=True,
         )
 
-    def _toggle_night(self, _checked: bool = False) -> None:
-        _set_pref("night-light", "off" if _pref("night-light") == "on" else "on")
-        self._set_tile("night", _pref("night-light") == "on")
+    def _open_power_page(self) -> None:
+        self._show_page("power")
 
-    def _toggle_airplane(self, _checked: bool = False) -> None:
+    def _toggle_night(self, checked: bool | None = None) -> None:
+        tile = self._tiles.get("night")
+        if checked is None:
+            checked = tile.body.isChecked() if tile is not None else not _pref(
+                "night-light"
+            ) == "on"
+        _set_pref("night-light", "on" if checked else "off")
+        self._set_tile("night", bool(checked), "Night Light")
+        if tile is not None:
+            tile.set_subtitle("On" if checked else "Off")
+            tile.setToolTip("Night Light on" if checked else "Night Light off")
+
+    def _toggle_airplane(self, checked: bool | None = None) -> None:
         from oxide_settings import network
 
+        tile = self._tiles.get("airplane")
+        if checked is None:
+            checked = (
+                tile.body.isChecked()
+                if tile is not None
+                else not bool(_safe(network.airplane_mode, False))
+            )
+
         def work() -> None:
-            enabled = bool(_safe(network.airplane_mode, False))
-            _safe(lambda: network.set_airplane_mode(not enabled))
+            _safe(lambda: network.set_airplane_mode(bool(checked)))
 
         self._backend_then_refresh("airplane", work)
+
+    def _toggle_mute(self, checked: bool | None = None) -> None:
+        from oxide_settings import sound
+
+        tile = self._tiles.get("mute")
+        if checked is None:
+            checked = tile.body.isChecked() if tile is not None else True
+        self._set_tile("mute", bool(checked), "Mute")
+        self._backend_then_refresh(
+            "mute-toggle",
+            lambda: _safe(lambda: sound.set_output_muted(bool(checked))),
+        )
+
+    def _toggle_saver(self, checked: bool | None = None) -> None:
+        from oxide_settings import power
+
+        tile = self._tiles.get("saver")
+        if checked is None:
+            checked = tile.body.isChecked() if tile is not None else True
+        self._set_tile("saver", bool(checked), "Battery Saver")
+        self._backend_then_refresh(
+            "saver-toggle",
+            lambda: _safe(
+                lambda: power.set_profile(
+                    "power-saver" if bool(checked) else "balanced"
+                )
+            ),
+        )
+
+    def _toggle_dnd(self, checked: bool | None = None) -> None:
+        tile = self._tiles.get("dnd")
+        if checked is None:
+            checked = tile.body.isChecked() if tile is not None else True
+        enabled = bool(checked)
+        self._set_tile("dnd", enabled, "Do Not Disturb")
+        if tile is not None:
+            tile.set_subtitle("On" if enabled else "Off")
+            tile.setToolTip(
+                "Silencing notifications" if enabled else "Notifications on"
+            )
+        try:
+            quick_settings.set_do_not_disturb(enabled)
+        except OSError:
+            pass
+        if self._last_state is not None:
+            self._last_state = {**self._last_state, "dnd": enabled}
+
+    def _toggle_touchpad(self, checked: bool | None = None) -> None:
+        from oxide_settings import peripherals
+
+        tile = self._tiles.get("touchpad")
+        if checked is None:
+            checked = tile.body.isChecked() if tile is not None else True
+        enabled = bool(checked)
+        self._set_tile("touchpad", enabled, "Touchpad")
+        if tile is not None:
+            tile.set_subtitle("Tap to click" if enabled else "Tap off")
+            tile.setToolTip(
+                "Tap to click on" if enabled else "Tap to click off"
+            )
+        self._backend_then_refresh(
+            "touchpad-tap",
+            lambda: _safe(
+                lambda: peripherals.set_value("touchpad-tap-to-click", enabled)
+            ),
+        )
 
     def _set_volume(self) -> None:
         # Live, like GNOME's StreamSlider: the thumb mirrors instantly on the
@@ -1724,6 +1970,12 @@ class QuickSettings(ShieldedSurface):
         # the closing dialog only appears if something stalls.
         self._set_confirming(True)
         self.panel.confirm_session(what, None)
+
+    def _tile_logout(self) -> None:
+        self._ask_confirm("logout")
+
+    def _tile_shutdown(self) -> None:
+        self._ask_confirm("shutdown")
 
     def _open_settings(self) -> None:
         import subprocess

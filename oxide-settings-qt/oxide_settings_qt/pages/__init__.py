@@ -9,6 +9,7 @@ from .mouse import MousePage
 from .network import NetworkPage
 from .power import PowerPage
 from .printers import PrintersPage
+from .quick import QuickSettingsPage
 from .sound import SoundPage
 from .users import UsersPage
 from .wifi import WifiPage
@@ -25,6 +26,7 @@ __all__ = [
     "NetworkPage",
     "PowerPage",
     "PrintersPage",
+    "QuickSettingsPage",
     "SoundPage",
     "UsersPage",
     "WifiPage",

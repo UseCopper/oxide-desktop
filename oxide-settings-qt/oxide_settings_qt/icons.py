@@ -57,6 +57,14 @@ ALIASES: dict[str, tuple[str, str]] = {
     "input-mouse": ("mouse", "input-mouse-symbolic"),
     "input-keyboard": ("keyboard", "input-keyboard-symbolic"),
     "phone": ("smartphone", "phone-symbolic"),
+    "airplane": ("airplane", "airplane-mode-symbolic"),
+    "notifications": ("notifications", "preferences-system-notifications-symbolic"),
+    "leaf": ("leaf", "battery-saver-symbolic"),
+    "moon": ("moon", "night-light-symbolic"),
+    "battery": ("battery", "battery-symbolic"),
+    "lock": ("lock", "system-lock-screen-symbolic"),
+    "logout": ("login", "system-log-out-symbolic"),
+    "shutdown": ("power_settings_new", "system-shutdown-symbolic"),
 }
 
 

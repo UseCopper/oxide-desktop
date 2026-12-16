@@ -155,6 +155,15 @@ def set_mute(kind: str, name: str, muted: bool) -> None:
     _run(f"set-{kind}-mute", name, "1" if muted else "0")
 
 
+def set_output_muted(muted: bool) -> bool:
+    """Mute or unmute the default output; False when there is no default."""
+    default = _default(OUTPUT)
+    if default is None:
+        return False
+    set_mute(OUTPUT, default, muted)
+    return True
+
+
 def set_default(kind: str, name: str) -> None:
     _run(f"set-default-{kind}", name)
 

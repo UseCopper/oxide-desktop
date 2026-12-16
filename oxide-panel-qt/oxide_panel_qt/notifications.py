@@ -294,6 +294,16 @@ class NotificationServer:
             identifier = self.next_id
             self.next_id = identifier + 1 if identifier != 0xFFFFFFFF else 1
 
+        # Do Not Disturb silences the banner and its sound; the caller still
+        # receives a real id so it can replace or close it without error.
+        try:
+            from oxide_settings import quick as quick_settings
+
+            if quick_settings.do_not_disturb():
+                return identifier
+        except Exception:  # noqa: BLE001 - a missing config never blocks notices
+            pass
+
         urgency = 1
         if "urgency" in hints:
             try:

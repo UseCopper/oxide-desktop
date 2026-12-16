@@ -4,7 +4,10 @@ The desktop's panel, in PySide6. It is one window, started by the compositor as
 `oxide-panel-qt`, that draws everything the desktop puts on the screen around
 its windows:
 
-- the bar: the launcher square, the apps that are open, and the clock;
+- the bar: the launcher square, the apps that are open, the live status glyphs
+  (Wi-Fi, volume, battery) and the clock;
+- the quick-settings tile grid, arranged in Settings → Quick Settings and
+  rebuilt live from `~/.config/oxide-desktop/quick.conf`;
 - the app launcher (the square, or Super), with search and the session's two
   exits;
 - the preview cards for an app's windows, and the right-click menu;
