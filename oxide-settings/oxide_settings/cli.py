@@ -10,7 +10,7 @@ import sys
 import time
 from typing import Any
 
-from . import appearance, bluetooth, dbus, drivers, network, oxide, system, users
+from . import appearance, bluetooth, dbus, drivers, network, oxide, storage, system, users
 
 
 def _dump(value: Any) -> Any:
@@ -339,6 +339,30 @@ def _drivers(args) -> None:
     print("  Installing or removing driver packages is not part of this prototype.")
 
 
+def _storage(args) -> None:
+    filesystems = storage.filesystems()
+    if args.json:
+        _print([dataclasses.asdict(item) for item in filesystems], True)
+        return
+    if not filesystems:
+        print("  (no mounted storage)")
+        return
+    print(
+        _table(
+            [
+                (
+                    item.mountpoint,
+                    f"{storage.format_size(item.used_bytes)} / "
+                    f"{storage.format_size(item.total_bytes)}  {item.percent}%"
+                    f"  {item.device} ({item.filesystem}"
+                    f"{', read-only' if item.read_only else ''})",
+                )
+                for item in filesystems
+            ]
+        )
+    )
+
+
 def _appearance(args) -> None:
     changed = False
     if args.accent:
@@ -378,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("info", help="host, OS, CPU, memory, GPUs and interfaces")
     commands.add_parser("gpus", help="display adapters and their drivers")
     commands.add_parser("drivers", help="GPU driver state (read only)")
+    commands.add_parser("storage", help="mounted filesystems and free space")
     users_parser = commands.add_parser("users", help="local user accounts")
     users_parser.add_argument(
         "action",
@@ -438,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
             _gpus(args)
         elif args.command == "drivers":
             _drivers(args)
+        elif args.command == "storage":
+            _storage(args)
         elif args.command == "users":
             _users(args)
         elif args.command == "appearance":

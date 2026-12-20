@@ -47,6 +47,7 @@ from .pages import (
     PrintersPage,
     QuickSettingsPage,
     SoundPage,
+    StoragePage,
     UsersPage,
     WifiPage,
 )
@@ -321,7 +322,7 @@ GROUPS: list[tuple[str, list[type]]] = [
     ("Desktop", [AppearancePage, QuickSettingsPage]),
     ("Connectivity", [NetworkPage, WifiPage, BluetoothPage]),
     ("Peripherals", [DisplayPage, SoundPage, MousePage, KeyboardPage]),
-    ("System", [UsersPage, PowerPage, DriversPage, DateTimePage]),
+    ("System", [UsersPage, PowerPage, StoragePage, DriversPage, DateTimePage]),
     ("Other", [PrintersPage, AboutPage]),
 ]
 

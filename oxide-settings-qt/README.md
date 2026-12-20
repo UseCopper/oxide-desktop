@@ -20,7 +20,7 @@ Gio. The `__main__` module adds `../oxide-settings` to `sys.path`.
 - Sidebar groups, search, stacked pages, error toasts and the dark accent theme.
 - Appearance, Quick Settings (add, remove and arrange panel tiles), Network,
   Wi-Fi, Bluetooth, Display, Sound, Mouse/Trackpad, Keyboard, Users, Power,
-  Updates & Drivers, Date & Time, Printers, About.
+  Storage, Updates & Drivers, Date & Time, Printers, About.
 - Privileged changes go through polkit. The authentication prompt is the
   compositor's (the panel process is the session's polkit agent), not a dialog
   of this app's.

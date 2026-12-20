@@ -32,6 +32,7 @@ ALIASES: dict[str, tuple[str, str]] = {
     "date-time": ("schedule", "preferences-system-time-symbolic"),
     "printers": ("print", "printer-symbolic"),
     "drivers": ("developer_board", "video-display-symbolic"),
+    "storage": ("storage", "drive-harddisk-symbolic"),
     "about": ("info", "help-about-symbolic"),
     "add": ("add", "list-add-symbolic"),
     "copy": ("content_copy", "edit-copy-symbolic"),

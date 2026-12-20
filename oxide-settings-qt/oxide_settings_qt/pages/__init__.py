@@ -11,6 +11,7 @@ from .power import PowerPage
 from .printers import PrintersPage
 from .quick import QuickSettingsPage
 from .sound import SoundPage
+from .storage import StoragePage
 from .users import UsersPage
 from .wifi import WifiPage
 
@@ -28,6 +29,7 @@ __all__ = [
     "PrintersPage",
     "QuickSettingsPage",
     "SoundPage",
+    "StoragePage",
     "UsersPage",
     "WifiPage",
 ]

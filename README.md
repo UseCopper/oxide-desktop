@@ -40,7 +40,8 @@ session through winit or X11, and handles both server-side and client-side decor
 **The settings app.** A PySide6 system settings window in
 `oxide-settings-qt/`, over the Python model and CLI in `oxide-settings/`. It
 covers appearance, quick-settings tile add/remove/arrange, Wi-Fi, Ethernet,
-Bluetooth, local accounts, graphics drivers and system information. See
+Bluetooth, display, sound, local accounts, power, storage, graphics drivers
+and system information. See
 [`oxide-settings-qt/README.md`](oxide-settings-qt/README.md) for how to run it.
 
 **The greeter.** A PySide6 login screen in [`oxide-greeter/`](oxide-greeter/README.md)

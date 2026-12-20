@@ -39,7 +39,7 @@ obvious, it ships later — not half-hidden.
 | Lock (`oxide-lock-qt/`) | Full-desktop plate, PAM via ctypes, wallpaper-accurate blurred backdrop, compositor-owned black curtain |
 | Greeter (`oxide-greeter/`) | Standalone greetd client: lock plate, generic auth loop, session env handoff, logind power confirmation, system look config |
 | Settings (`oxide-settings-qt/`, `oxide-settings/`) | Page-per-topic Qt app + Python backends (DBus/sysfs/pactl/nm) + CLI |
-| Theme (`oxide-theme-qt/`) | MeJ UI Style: tokens, QSS, palette, `OxideStyle` (QProxyStyle), system writer (`oxide.qss` + `gtk-3/4.css`), preview, live accent |
+| Theme (`oxide-theme-qt/`) | MeJ UI Style: tokens, QSS, palette, `OxideStyle` (QProxyStyle), Qt-only system writer (`oxide.qss`), preview, live accent |
 | Core (`oxide-panel-core/`) | PyO3 framing seam (Rust-owned wire format) |
 | Missing | Compositor greeter mode, session supervisor story, theming for *other* Qt apps without `-stylesheet`, OS assembly (image/installer/OOBE) |
 
@@ -165,10 +165,14 @@ GTK apps):
 ## Phase 3 — Settings completeness
 
 Audit `oxide-settings-qt` pages against the OS-needs list (users, network,
-sound, date/time, display, power, printers, drivers exist today). Fill the gaps
-that an OS buyer would notice first: boot/updates, storage, about-this-machine,
-first-run flow. The XP rule applies: plain names, live apply, nothing nested
-three dialogs deep.
+sound, date/time, display, power, storage, printers, drivers exist today).
+Fill the gaps that an OS buyer would notice first: boot/updates, storage,
+about-this-machine, first-run flow. The XP rule applies: plain names, live
+apply, nothing nested three dialogs deep.
+
+Done: Updates & Drivers and About (system details); Storage reads mounted
+filesystems from `/proc/self/mounts` + `statvfs` in the background and shows
+usage per mount.
 
 ---
 

@@ -18,6 +18,7 @@ the GUI say so.
 | `bluetooth` | `org.bluez` | adapters, devices, power, discovery, pair/connect |
 | `users` | `org.freedesktop.Accounts` | list, create, rename, delete accounts; passwords, account type, lock and automatic login |
 | `drivers` | sysfs, `/proc/modules`, `lspci`, PackageKit | cards by their real name, kernel module, available driver versions |
+| `storage` | `/proc/self/mounts`, `statvfs` | mounted filesystems, used and free space |
 | `appearance` | `org.oxide.Desktop`, XDG portal | accent, wallpaper and scaling, theme for display |
 | `oxide` | `~/.config/oxide-desktop/settings.conf` | reading the desktop's own settings |
 
@@ -61,6 +62,7 @@ python3 -m oxide_settings users password ada
 python3 -m oxide_settings users delete ada [--remove-files]
 python3 -m oxide_settings appearance
 python3 -m oxide_settings drivers
+python3 -m oxide_settings storage
 ```
 
 or install the console script:
@@ -94,5 +96,5 @@ python3 -m unittest discover -s tests
 
 They cover the parts that can be dishonest if they are wrong: os-release
 parsing that may or may not quote, sysfs GPU discovery, hardware presence,
-interface state, `lspci` names, the settings-file round trip, and SSID
-decoding. There are thirty-five of them.
+interface state, `lspci` names, the settings-file round trip, SSID decoding,
+and mount-table parsing with statvfs capacity maths.
