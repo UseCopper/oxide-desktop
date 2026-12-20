@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import tempfile
@@ -75,9 +76,12 @@ def setUpModule() -> None:
 
 def tearDownModule() -> None:
     global _ENV_DIR
+    # See test_panel_intro: finish collecting half-dead Python widget
+    # wrappers before PySide walks its widget list.
+    gc.collect()
     app = QApplication.instance()
     if app is not None:
-        for widget in QApplication.allWidgets():
+        for widget in list(QApplication.allWidgets()):
             timer = getattr(widget, "_clock_timer", None)
             if timer is not None:
                 timer.stop()
@@ -106,6 +110,7 @@ def close_stray_menus() -> None:
     installed. The real app only ever has one menu open; the tests are the
     only place strays happen.
     """
+    gc.collect()
     app = QApplication.instance()
     for widget in list(QApplication.allWidgets()):
         if isinstance(widget, QuickSettings):

@@ -9,6 +9,7 @@ the first frame.
 
 from __future__ import annotations
 
+import gc
 import os
 import tempfile
 import unittest
@@ -53,6 +54,10 @@ def setUpModule() -> None:
 
 def tearDownModule() -> None:
     global _ENV_DIR
+    # Collect test-created widget cycles before asking Qt for its widget list:
+    # a half-collected Python subclass wrapper makes PySide's allWidgets()
+    # wrapper lookup crash while recreating it.
+    gc.collect()
     app = QApplication.instance()
     if app is not None:
         for widget in list(QApplication.allWidgets()):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import socket
@@ -63,6 +64,8 @@ def setUpModule() -> None:
 
 def tearDownModule() -> None:
     global _ENV_DIR
+    # Finish collecting Python widget wrappers before PySide walks its list.
+    gc.collect()
     app = QApplication.instance()
     if app is not None:
         for widget in list(QApplication.allWidgets()):
